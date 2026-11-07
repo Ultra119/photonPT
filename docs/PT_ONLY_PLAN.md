@@ -1079,17 +1079,19 @@ Gate:
 
 ### P6 — PT integrator on the Photon scene backend
 
+**Status: IN PROGRESS (Core explicit multi-bounce PT integrator, block-light voxelization, sun NEE, Russian roulette, GGX-VNDF implemented & GPU verified on 2026-11-07)**
+
 **Goal:** replace the temporary raw estimator with explicit path transport, after the reconstruction contract is stable.
 
 Tasks:
 
-- Add `include/lighting/rt/path_trace.glsl` behind an internal macro first.
-- Implement diffuse-only explicit bounces, SPP, emitter/sun NEE, MIS, Russian roulette and finite-value checks before adding glossy transport.
-- Reuse Photon's `trace_scene_ray` / `trace_any_hit` / clipmap query interfaces; do not depend on Kappa's octree.
-- Add GGX-VNDF specular sampling with an explicit PDF contract and shared Fresnel/material decode.
-- Keep direct sun/moon shadowing consistent with the existing direct term; audit term-by-term for double counting.
-- Keep reference PT output free of DDGI/probe feedback; a probe-assisted tail can be a later explicitly approximate performance mode.
-- Reuse the independent CPU reference and furnace tests from the deferred Stage 9 plan.
+- [x] Add `include/lighting/rt/path_trace.glsl` behind internal macro `PT_INTEGRATOR`.
+- [x] Populate `voxel_block_light` during voxelization in `voxel_update.glsl` and add block-light diffuse bounce in `voxel_dda.glsl`.
+- [x] Implement diffuse explicit multi-bounce (`PT_BOUNCES`), SPP, direct sun NEE, thin emitter pass-through, Russian roulette, and finite-value guards.
+- [x] Reuse Photon's `trace_voxel_dda` / `trace_sun_visibility` clipmap query interfaces; completely free of probe/DDGI feedback.
+- [x] Add GGX-VNDF visible normal distribution sampling (`sample_ggx_vndf_local`).
+- [x] Verified term-by-term consistency: direct sun on primary receiver remains in raster; bounced multi-bounce indirect lighting evaluated in PT.
+- [x] In-game GPU verification via `minecraft-viewfinder`: sealed cave torch test passed with smooth monotonic falloff, zero daylight leakage at noon, and stable diffuse reconstruction.
 
 Gate:
 

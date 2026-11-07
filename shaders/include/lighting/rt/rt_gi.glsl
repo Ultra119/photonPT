@@ -19,6 +19,8 @@
 #define RTGI_HIT_VOXEL 1
 #define RTGI_HIT_SKY   2
 
+#if !defined SAMPLE_COSINE_HEMISPHERE_FN
+#define SAMPLE_COSINE_HEMISPHERE_FN
 vec3 sample_cosine_hemisphere(vec3 normal, vec2 u) {
     float r = sqrt(u.x);
     float phi = 6.28318530718 * u.y;
@@ -27,6 +29,7 @@ vec3 sample_cosine_hemisphere(vec3 normal, vec2 u) {
     mat3 tbn_basis = build_orthonormal_basis(normal);
     return normalize(tbn_basis * local_dir);
 }
+#endif
 
 // RGB = incoming radiance along the sampled diffuse ray.
 // A   = fraction of that radiance attributed to sun/sky rather than local

@@ -80,6 +80,13 @@ const float wetnessHalflife         = 70.0;
   // explicit integrator and deletes this macro.
   #define PT_RAW_ESTIMATOR
 
+  // P6: Explicit PT integrator on the Photon scene backend.
+  // When PT_INTEGRATOR is defined, rtgi_trace.csh evaluates explicit path
+  // transport (diffuse multi-bounce + sun NEE + Russian roulette) instead
+  // of the temporary raw estimator.
+  #define PT_INTEGRATOR
+  #define PT_BOUNCES 2
+
   // Precise test knobs (see also the profiles). RTGI_FILTER_PHI scales the
   // atrous edge-stopping sigma (higher = softer, leakier edges); RTGI_MAX_RADIANCE
   // clamps per-ray radiance at trace time (firefly control).

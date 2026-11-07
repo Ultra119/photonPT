@@ -83,6 +83,7 @@ uniform vec2 taa_offset;
 #include "/include/utility/space_conversion.glsl"
 #include "/include/utility/random.glsl"
 #include "/include/lighting/rt/rt_gi.glsl"
+#include "/include/lighting/rt/path_trace.glsl"
 #include "/include/lighting/rt/pt_state.glsl"
 
 void main() {
@@ -175,6 +176,26 @@ void main() {
 
     for (int r = 0; r < RTGI_RAY_COUNT; ++r) {
         vec2 u = r2(r, dither);
+
+#if defined PT_INTEGRATOR
+        int hit_source = RTGI_HIT_NONE;
+        vec4 radiance = evaluate_path_trace(
+            scene_pos,
+            world_normal,
+            mapped_normal,
+            u,
+            receiver_skylight,
+            voxel_sampler,
+            voxel_mid_sampler,
+            voxel_coarse_sampler,
+            colortex4,
+            direct_light_col,
+            sky_irradiance_col,
+            light_dir,
+            r,
+            hit_source
+        );
+#else
         vec3 ray_dir = sample_cosine_hemisphere(mapped_normal, u);
 
         // Prevent ray from shooting into geometric surface
@@ -198,6 +219,7 @@ void main() {
             light_dir,
             hit_source
         );
+#endif
 
 #if GI_DEBUG == GI_DEBUG_HIT
         if (hit_source == RTGI_HIT_VOXEL) {
