@@ -28,7 +28,7 @@ uniform sampler2D DEBUG_SAMPLER;
 uniform float viewHeight;
 uniform float frameTimeCounter;
 
-#if LIGHTING_MODE == LIGHTING_MODE_PT && (defined WORLD_NETHER || !defined SHADOW)
+#if defined WORLD_NETHER || !defined SHADOW
 uniform sampler2D shadowtex0;
 #endif
 
@@ -81,11 +81,6 @@ uniform sampler2D depthtex1;
 
 #include "/include/utility/space_conversion.glsl"
 
-// The RTGI images and voxel scene are always declared in shaders.properties
-// now that PT is the only lighting path (every view here except the voxel ones
-// needs the radiance buffers). The guard below is the temporary LIGHTING_MODE
-// compile guard and is folded away with the rest of them.
-#if LIGHTING_MODE == LIGHTING_MODE_PT
 #include "/include/lighting/rt/voxel_samplers.glsl"
 
 uniform sampler2D rtgi_raw_sampler;
@@ -112,7 +107,6 @@ uniform sampler2D rtgi_state_sampler;
 #endif
 
 #include "/include/debug/gi_debug.glsl"
-#endif
 #endif
 
 const int debug_text_scale = 2;
@@ -247,7 +241,7 @@ void main() {
         : vec3(clamp01(dist * rcp(DISTANCE_VIEW_MAX_DISTANCE)));
 #endif
 
-#if LIGHTING_MODE == LIGHTING_MODE_PT && (defined WORLD_NETHER || !defined SHADOW)
+#if defined WORLD_NETHER || !defined SHADOW
     // Must sample shadowtex0 so that the shadow map is rendered
     if (uv.x < 0.0) {
         fragment_color = texture(shadowtex0, uv).rgb;

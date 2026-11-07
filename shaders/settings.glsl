@@ -59,32 +59,8 @@ const float wetnessHalflife         = 70.0;
 //   Ray Tracing & Global Illumination
 // ------------------------------------
 
-  // PT-only contract (P0): the fork ships one lighting path. There is no RT
-  // gameplay mode, no OFF / HYBRID mode and no GI-off placeholder profile;
-  // every profile in shaders.properties is a PT quality tier.
-  //
-  // LIGHTING_MODE_PT / LIGHTING_MODE is a temporary compile guard, not a
-  // product switch: it is never exposed in the menu. It exists so the pass-
-  // and resource-guard sites inherited from the RT/PT split can be folded
-  // into unconditional code one at a time and reviewed in isolation. Delete
-  // the enum once the last `LIGHTING_MODE == LIGHTING_MODE_PT` guard is gone
-  // (P7 cleanup).
-  #define LIGHTING_MODE_PT 1
-  #define LIGHTING_MODE LIGHTING_MODE_PT
-
-  // Temporary internal estimator contract (P0 → P6): the shipped PT path
-  // resolves indirect light with the cosine-hemisphere voxel estimator in
-  // program/rtgi/rtgi_trace.csh. That pass is the raw signal the
-  // reconstruction stack (P1–P3) is rebuilt against; it is not a second
-  // shipped lighting mode and never a menu entry. P6 replaces it with the
-  // explicit integrator and deletes this macro.
-  #define PT_RAW_ESTIMATOR
-
   // P6: Explicit PT integrator on the Photon scene backend.
-  // When PT_INTEGRATOR is defined, rtgi_trace.csh evaluates explicit path
-  // transport (diffuse multi-bounce + sun NEE + Russian roulette) instead
-  // of the temporary raw estimator.
-  #define PT_INTEGRATOR
+  // Evaluates explicit diffuse multi-bounce path transport + sun NEE + Russian roulette.
   #define PT_BOUNCES 2
 
   // Precise test knobs (see also the profiles). RTGI_FILTER_PHI scales the
@@ -131,10 +107,10 @@ const float wetnessHalflife         = 70.0;
   // change. 0 restores the P1 behaviour; 1.0 is measured clean too.
   #define RTGI_ADAPT_STRENGTH 0.5 // [0.0 0.25 0.5 0.75 1.0]
   #define RTGI_MAX_RADIANCE 12.0 // [2.0 3.0 4.0 6.0 8.0 12.0 16.0 32.0]
-  // Voxel Irradiance Volume settings: 1:1 block-aligned dense irradiance volume
-  // matching Level 0 clipmaps with directional L1 Spherical Harmonics.
-  #define VOXEL_CACHE_ENABLED
-  #define VOXEL_CACHE_MULTIBOUNCE // Enables recursive secondary bounces in the voxel irradiance volume
+  // Voxel Irradiance Volume settings: disabled under explicit path tracing (P6),
+  // which traces physical multi-bounce transport directly without 64 MiB 3D volume overhead.
+  //#define VOXEL_CACHE_ENABLED
+  //#define VOXEL_CACHE_MULTIBOUNCE
   // Emission radiance anchor (light-15 emitter radiance before EMISSION_STRENGTH).
   // Matches the raster blocklight_scale at level 15; keep it under
   // RTGI_MAX_RADIANCE so legitimate emitter hits do not saturate the firefly cap.

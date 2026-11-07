@@ -15,12 +15,7 @@
 
 #include "/include/global.glsl"
 
-// Contract marker for the temporary raw estimator: if the macro disappears
-// before the estimator is replaced, the build must fail here rather than
-// silently ship an unowned lighting path.
-#if !defined PT_RAW_ESTIMATOR
-    #error "PT_RAW_ESTIMATOR is required: program/rtgi/rtgi_trace.csh is the temporary internal raw estimator for the PT path"
-#endif
+
 
 #if RTGI_RESOLUTION == 0
 const vec2 workGroupsRender = vec2(0.25, 0.25);
@@ -82,7 +77,6 @@ uniform vec2 taa_offset;
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/space_conversion.glsl"
 #include "/include/utility/random.glsl"
-#include "/include/lighting/rt/rt_gi.glsl"
 #include "/include/lighting/rt/path_trace.glsl"
 #include "/include/lighting/rt/pt_state.glsl"
 
@@ -177,7 +171,6 @@ void main() {
     for (int r = 0; r < RTGI_RAY_COUNT; ++r) {
         vec2 u = r2(r, dither);
 
-#if defined PT_INTEGRATOR
         int hit_source = RTGI_HIT_NONE;
         vec4 radiance = evaluate_path_trace(
             scene_pos,
@@ -195,31 +188,6 @@ void main() {
             r,
             hit_source
         );
-#else
-        vec3 ray_dir = sample_cosine_hemisphere(mapped_normal, u);
-
-        // Prevent ray from shooting into geometric surface
-        if (dot(ray_dir, world_normal) <= 0.0) {
-            ray_dir = reflect(ray_dir, world_normal);
-        }
-
-        int hit_source = RTGI_HIT_NONE;
-        vec4 radiance = evaluate_rtgi_ray(
-            scene_pos,
-            world_normal,
-            ray_dir,
-            dither.x,
-            receiver_skylight,
-            voxel_sampler,
-            voxel_mid_sampler,
-            voxel_coarse_sampler,
-            colortex4,
-            direct_light_col,
-            sky_irradiance_col,
-            light_dir,
-            hit_source
-        );
-#endif
 
 #if GI_DEBUG == GI_DEBUG_HIT
         if (hit_source == RTGI_HIT_VOXEL) {

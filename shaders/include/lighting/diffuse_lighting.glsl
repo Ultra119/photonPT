@@ -20,7 +20,6 @@
 //   occlusion test the PT trace uses, so they can no longer read the cache
 //   through walls (L1). There is no analytic sky/block/cave fallback and no
 //   GI-off path.
-#if LIGHTING_MODE == LIGHTING_MODE_PT
 #include "/include/lighting/rt/voxel_cache.glsl"
 #if defined PROGRAM_DEFERRED4
 #define DIFFUSE_USE_RTGI
@@ -38,7 +37,6 @@ uniform sampler2D rtgi_sky_history_sampler;
 #include "/include/utility/space_conversion.glsl"
 #include "/include/lighting/voxel/voxel_constants.glsl"
 #endif
-#endif // LIGHTING_MODE_PT
 
 const float sss_density = 14.0;
 const float sss_scale = 5.0 * SSS_INTENSITY;

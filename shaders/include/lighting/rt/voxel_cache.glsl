@@ -22,10 +22,12 @@
 #include "/include/lighting/rt/voxel_samplers.glsl"
 
 #ifndef VOXEL_CACHE_WRITE_ONLY
+#if defined VOXEL_CACHE_ENABLED
 uniform sampler3D voxel_cache_sh_sampler;
 uniform sampler3D voxel_cache_aux_sampler;
 uniform sampler3D voxel_cache_flip_sh_sampler;
 uniform sampler3D voxel_cache_flip_aux_sampler;
+#endif
 #endif
 
 // L1 Spherical Harmonics projection constants
@@ -69,6 +71,9 @@ vec4 sample_voxel_cache_irradiance(
     vec3 normal,
     vec3 cam_pos
 ) {
+#if !defined VOXEL_CACHE_ENABLED
+    return vec4(0.0);
+#else
     vec3 query_scene_pos = scene_pos + normal * 0.2;
     vec3 voxel_coord = scene_to_voxel_space(query_scene_pos);
 
@@ -131,6 +136,7 @@ vec4 sample_voxel_cache_irradiance(
 
     vec3 final_irradiance = accum_rgb * dir_ratio;
     return vec4(final_irradiance, accum_sky);
+#endif
 }
 
 // Queries the previous-frame flip cache for recursive multi-bounce transport.
@@ -138,6 +144,9 @@ vec4 sample_voxel_cache_irradiance_flip(
     vec3 scene_pos,
     vec3 normal
 ) {
+#if !defined VOXEL_CACHE_ENABLED
+    return vec4(0.0);
+#else
     vec3 query_scene_pos = scene_pos + normal * 0.2;
     vec3 voxel_coord = scene_to_voxel_space(query_scene_pos);
 
@@ -196,6 +205,7 @@ vec4 sample_voxel_cache_irradiance_flip(
     float dir_ratio = clamp(E_Y / dc_Y, 0.15, 2.5);
 
     return vec4(accum_rgb * dir_ratio, accum_sky);
+#endif
 }
 #endif // VOXEL_CACHE_WRITE_ONLY
 

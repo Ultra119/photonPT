@@ -15,9 +15,7 @@
 // allocated in the PT-only fork; the transport itself guards shadow-map
 // availability.
 #include "/include/lighting/rt/rt_reflections.glsl"
-#if LIGHTING_MODE == LIGHTING_MODE_PT
 #include "/include/lighting/rt/voxel_samplers.glsl"
-#endif
 
 // ----------------------
 //   Specular Highlight
@@ -196,7 +194,6 @@ vec3 trace_specular_ray(
     vec3 ray_dir,
     float dither
 ) {
-#if RT_REFLECTION_CAN_TRACE_VOXEL
     return trace_rt_reflection(
         world_pos - cameraPosition,
         surface_normal,
@@ -213,10 +210,6 @@ vec3 trace_specular_ray(
         light_dir,
         colortex4
     );
-#else
-    // No shadow map to shade voxel hits: environment-only RT reflection.
-    return get_rt_reflection_environment(ray_dir, colortex4);
-#endif
 }
 
 vec3 get_specular_reflections(
