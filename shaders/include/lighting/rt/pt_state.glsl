@@ -71,7 +71,7 @@
 // independent *samples*, but they are samples of a signal that varies across
 // the neighbourhood, so treating 16 taps as 16 samples would overstate the
 // evidence and under-report the variance to the a-trous filter.
-#define PT_SPATIAL_MAX_WEIGHT 6.0
+#define PT_SPATIAL_MAX_WEIGHT 12.0
 
 // --- P2 adaptive rejection thresholds --------------------------------------
 //

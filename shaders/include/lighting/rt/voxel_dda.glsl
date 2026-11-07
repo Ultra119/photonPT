@@ -203,6 +203,7 @@ struct VoxelHit {
     // point-light field remnant.)
     vec3 passed_emission;
     vec3 albedo;
+    bool is_emitter;
 };
 
 // Camera-independent sun visibility: march the hit level's voxel grid toward
@@ -306,6 +307,208 @@ float trace_sun_visibility(
 }
 
 // ---------------------------------------------------------------------------
+// Voxel Emitter NEE: Next-Event Estimation for local light sources
+// ---------------------------------------------------------------------------
+
+#ifndef RTGI_MAX_RADIANCE
+#define RTGI_MAX_RADIANCE 8.0
+#endif
+
+float trace_emitter_visibility(
+    usampler3D voxel_grid,
+    int level,
+    vec3 start_scene,
+    vec3 target_scene
+) {
+    vec3 dir = target_scene - start_scene;
+    float max_dist = length(dir);
+    if (max_dist < 0.1) return 1.0;
+    vec3 l_dir = safe_ray_dir(dir / max_dist);
+
+    float scale = rt_clip_scale(level);
+    vec3 origin_scene = rt_clip_origin_scene(level);
+
+    vec3 start_level = (start_scene - origin_scene) / scale;
+    vec3 dir_level = l_dir / scale;
+    vec3 inv_dir_level = 1.0 / dir_level;
+
+    vec3 t0 = (vec3(0.0) - start_level) * inv_dir_level;
+    vec3 t1 = (rt_clipmap_size_f - start_level) * inv_dir_level;
+    vec3 tnear = min(t0, t1);
+    vec3 tfar = max(t0, t1);
+    float tenter = max(max(tnear.x, tnear.y), tnear.z);
+    float texit = min(min(tfar.x, tfar.y), tfar.z);
+    // Don't test within the target emitter voxel itself (back off by 0.15 blocks)
+    float seg_end = min(texit, max(0.0, max_dist - 0.15) / scale);
+    if (seg_end < max(tenter, 0.0)) {
+        return 1.0;
+    }
+
+    float t = max(tenter, 0.0) + 1e-4;
+    ivec3 current_voxel = ivec3(floor(start_level + dir_level * t));
+
+    vec3 step_dir = sign(dir_level);
+    vec3 delta_t = abs(inv_dir_level);
+    vec3 t_max =
+        (step_dir * (vec3(current_voxel) - start_level) + step_dir * 0.5 + 0.5)
+        * delta_t;
+    vec3 mask;
+
+    int max_steps = min(int(max_dist / scale) + 2, 24);
+    for (int i = 0; i < max_steps; ++i) {
+        if (!is_inside_voxel_grid(current_voxel) || t > seg_end) break;
+
+        if (i > 0) {
+            uint packed = texelFetch(voxel_grid, rt_clip_texel(current_voxel), 0).r;
+            if (packed != 0u) {
+                VoxelSample sample_data = unpack_voxel_data(packed);
+                if (sample_data.block_id != 0u) {
+                    VoxelMaterial mat = get_voxel_material(sample_data.block_id, sample_data.color);
+                    if (mat.is_solid) {
+                        uint shape = (level == 0) ? sample_data.shape_class : VOXEL_SHAPE_CUBE;
+                        float shape_t;
+                        vec3 shape_n;
+                        if (test_voxel_shape_hit(
+                            shape, current_voxel, start_level, inv_dir_level,
+                            t, seg_end, -sign(dir_level), shape_t, shape_n
+                        )) {
+                            return 0.0;
+                        }
+                    }
+                }
+            }
+        }
+
+        float next_t = min(min(t_max.x, t_max.y), t_max.z);
+        if (next_t > seg_end) break;
+        if (t_max.x < t_max.y) {
+            mask = (t_max.x < t_max.z) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+        } else {
+            mask = (t_max.y < t_max.z) ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+        }
+        t = next_t;
+        t_max += mask * delta_t;
+        current_voxel += ivec3(mask * step_dir);
+    }
+
+    return 1.0;
+}
+
+vec3 evaluate_voxel_emitter_nee(
+    usampler3D voxel_grid,
+    vec3 surface_pos_scene,
+    vec3 surface_normal
+) {
+    vec3 start_vpos = scene_to_voxel_space(surface_pos_scene + surface_normal * 0.15);
+    ivec3 start_coord = ivec3(floor(start_vpos));
+    if (!is_inside_voxel_grid(start_coord)) return vec3(0.0);
+
+    uint start_packed = texelFetch(voxel_grid, rt_clip_texel(start_coord), 0).r;
+    if (start_packed == 0u) return vec3(0.0);
+    VoxelSample start_s = unpack_voxel_data(start_packed);
+    if (start_s.block_light < 0.01) {
+        return vec3(0.0);
+    }
+
+    const ivec3 offsets[6] = ivec3[6](
+        ivec3( 1,  0,  0), ivec3(-1,  0,  0),
+        ivec3( 0,  1,  0), ivec3( 0, -1,  0),
+        ivec3( 0,  0,  1), ivec3( 0,  0, -1)
+    );
+
+    ivec3 curr_coord = start_coord;
+    float curr_light = start_s.block_light;
+    VoxelSample curr_s = start_s;
+
+    ivec3 emitter_coord = curr_coord;
+    VoxelSample emitter_sample = curr_s;
+    bool found_emitter = false;
+
+    for (int step = 0; step < 8; ++step) {
+        if (curr_s.is_emitter) {
+            emitter_coord = curr_coord;
+            emitter_sample = curr_s;
+            found_emitter = true;
+            break;
+        }
+
+        ivec3 best_neighbor = curr_coord;
+        float best_light = curr_light;
+        VoxelSample best_s = curr_s;
+
+        for (int k = 0; k < 6; ++k) {
+            ivec3 n_pos = curr_coord + offsets[k];
+            if (!is_inside_voxel_grid(n_pos)) continue;
+            uint n_packed = texelFetch(voxel_grid, rt_clip_texel(n_pos), 0).r;
+            if (n_packed == 0u) continue;
+            VoxelSample n_s = unpack_voxel_data(n_packed);
+            if (n_s.is_emitter) {
+                emitter_coord = n_pos;
+                emitter_sample = n_s;
+                found_emitter = true;
+                break;
+            }
+            if (n_s.block_light > best_light) {
+                best_light = n_s.block_light;
+                best_neighbor = n_pos;
+                best_s = n_s;
+            }
+        }
+
+        if (found_emitter) break;
+        if (best_light <= curr_light) {
+            break;
+        }
+
+        curr_coord = best_neighbor;
+        curr_light = best_light;
+        curr_s = best_s;
+    }
+
+    if (!found_emitter) {
+        emitter_coord = curr_coord;
+        emitter_sample = curr_s;
+    }
+
+    vec3 emitter_center_voxel = vec3(emitter_coord) + vec3(0.5);
+    vec3 emitter_scene = voxel_to_scene_space(emitter_center_voxel);
+
+    vec3 to_emitter = emitter_scene - surface_pos_scene;
+    float dist = length(to_emitter);
+    if (dist < 0.1) return vec3(0.0);
+    vec3 l_dir = to_emitter / dist;
+
+    float NoL = max(0.0, dot(surface_normal, l_dir));
+    if (NoL <= 0.0) return vec3(0.0);
+
+    vec3 shadow_start = surface_pos_scene + surface_normal * 0.05 + l_dir * 0.02;
+    float vis = trace_emitter_visibility(voxel_grid, 0, shadow_start, emitter_scene);
+    if (vis <= 0.0) return vec3(0.0);
+
+    vec3 emit_rad = vec3(0.0);
+    if (emitter_sample.block_id >= 32u && emitter_sample.block_id < 80u) {
+        VoxelMaterial mat = get_voxel_material(emitter_sample.block_id, emitter_sample.color);
+        emit_rad = mat.emission;
+    }
+    if (dot(emit_rad, emit_rad) < 1e-4) {
+        emit_rad = blocklight_color * (EMISSION_ANCHOR * voxel_light_response(curr_light * 15.0));
+    }
+
+    float dist_sq = max(dist * dist, 1.0);
+    float dist_atten = 1.0 / dist_sq;
+    float range_fade = clamp01(1.0 - (dist * (1.0 / 16.0)));
+    range_fade *= range_fade;
+
+    vec3 direct_irr = emit_rad * (NoL * dist_atten * range_fade * vis);
+    float irr_lum = dot(direct_irr, luminance_weights);
+    if (irr_lum > RTGI_MAX_RADIANCE) {
+        direct_irr *= RTGI_MAX_RADIANCE / irr_lum;
+    }
+
+    return direct_irr;
+}
+
+// ---------------------------------------------------------------------------
 // R7 nested clipmap traversal
 // ---------------------------------------------------------------------------
 
@@ -320,6 +523,7 @@ VoxelHit make_miss_voxel_hit(vec3 ray_origin_scene, vec3 ray_dir, float max_dist
     result.sky_weight = 0.0;
     result.passed_emission = vec3(0.0);
     result.albedo = vec3(0.0);
+    result.is_emitter = false;
     return result;
 }
 
@@ -340,6 +544,7 @@ void shade_voxel_hit(
     result.hit_normal = hit_norm;
     result.hit_pos = hit_face_scene;
     result.transmittance = ray_transmittance;
+    result.is_emitter = sample_data.is_emitter;
 
     float NoL = max(0.0, dot(hit_norm, l_dir));
     float sun_vis = 0.0;
@@ -369,19 +574,20 @@ void shade_voxel_hit(
     }
     result.albedo = bounce_albedo;
 
-    // Skylight bounce is naturally gathered by the Voxel Irradiance Volume
-    // through rays escaping openings to the sky dome with true geometrical solid
-    // angles. The legacy 1D vertical (0,1,0) march erroneously injected 100% of
-    // full outdoor hemispherical sky irradiance onto any surface under a narrow
-    // slit or window, causing massive artificial color bounce on unlit floors.
-
     // Solid voxels never inject analytic block ambient. Emission is
     // intrinsic radiance and is not divided by pi.
     vec3 emission_radiance = mat.emission;
 
-    vec3 bounce_radiance = bounce_albedo * sun_irradiance * voxel_bounce_rcp_pi;
-    vec3 sky_lit = bounce_radiance;
-    vec3 local_lit = emission_radiance;
+    // Direct voxel emitter NEE for reflected bounce
+    vec3 emitter_irr = vec3(0.0);
+    if (level == 0 && !sample_data.is_emitter) {
+        emitter_irr = evaluate_voxel_emitter_nee(voxel_grid, hit_face_scene, hit_norm);
+    }
+    vec3 emitter_bounce = bounce_albedo * emitter_irr * voxel_bounce_rcp_pi;
+
+    vec3 bounce_radiance = bounce_albedo * sun_irradiance * voxel_bounce_rcp_pi + emitter_bounce;
+    vec3 sky_lit = bounce_albedo * sun_irradiance * voxel_bounce_rcp_pi;
+    vec3 local_lit = emission_radiance + emitter_bounce;
     float sky_lum = dot(sky_lit, luminance_weights);
     float local_lum = dot(local_lit, luminance_weights);
     result.sky_weight = clamp01(sky_lum / max(sky_lum + local_lum, eps));

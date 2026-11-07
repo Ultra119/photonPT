@@ -106,6 +106,7 @@ void pt_spatial_fallback(
     ivec2 target_res,
     float current_dist,
     vec3 current_normal,
+    vec3 current_view_pos,
     out vec4 radiance_and_sky,
     out float second_moment,
     out float weight
@@ -113,6 +114,8 @@ void pt_spatial_fallback(
     vec4 sum = vec4(0.0);
     float sum_lum2 = 0.0;
     float sum_weight = 0.0;
+
+    vec3 current_view_norm = mat3(gbufferModelView) * current_normal;
 
     for (int sy = -3; sy <= 3; sy += 2) {
         for (int sx = -3; sx <= 3; sx += 2) {
@@ -123,37 +126,6 @@ void pt_spatial_fallback(
             float n_depth = texelFetch(depthtex1, n_full, 0).x;
             if (n_depth >= 1.0) {
                 continue; // sky: no surface to share lighting with
-            }
-
-            // Only gather from texels that are as clueless as this one.
-            //
-            // A neighbour that still has good history is a texel of the frame
-            // that was visible before this surface was revealed -- precisely
-            // the lighting we must not inherit. Depth and normal cannot tell
-            // them apart: on one flat wall a lit patch and the unlit patch
-            // next to it have the same depth and the same normal, so the
-            // geometric edge-stopping below passes on both sides and the
-            // gather averages across the lighting boundary. Measured on a
-            // lit/unlit wall pair, a texel revealed next to the boundary came
-            // out 10.5x too bright, and 5.7x two texels away; credited as six
-            // samples and then held for the next hundred frames, that is the
-            // trail behind a moving block and the room that fills with light
-            // evenly once you stop.
-            //
-            // Restricting the gather to texels the previous frame had to reset
-            // makes it self-limiting: it averages freely when a large region
-            // appears at once (first frame, resize, fast pan -- where it is
-            // wanted) and leaves a slow pan's one-texel-wide reveal strip to
-            // fend for itself rather than borrowing from the wall beside it.
-            // Reading a neighbour's reason while this pass writes its own is a
-            // race in principle; in practice a texel read either carries last
-            // frame's reason or this frame's, and both are non-zero exactly
-            // when the texel is disturbed, so the classification holds.
-            float n_reason = pt_state_reset(
-                texelFetch(rtgi_state_sampler, n_coord, 0)
-            );
-            if (n_reason < 0.5) {
-                continue; // PT_RESET_NONE: converged history, not ours to take
             }
 
             vec3 n_view_pos = screen_to_view_space(
@@ -172,7 +144,12 @@ void pt_spatial_fallback(
             // 8th power: a 30 degree tilt already halves the weight.
             float w_normal = pow(max(dot(n_normal, current_normal), 0.0), 8.0);
 
-            float w = w_depth * w_normal;
+            // Plane consistency: reject neighbors that do not lie on the same flat surface tangent plane
+            float plane_dist = abs(dot(current_view_norm, n_view_pos - current_view_pos));
+            float plane_tolerance = max(current_dist * 0.05, 0.12);
+            float w_plane = exp(-plane_dist / plane_tolerance);
+
+            float w = w_depth * w_normal * w_plane;
             if (w < 1e-3) {
                 continue;
             }
@@ -374,34 +351,20 @@ void main() {
         reset_reason = PT_RESET_OFFSCREEN;
     }
 
+    const vec2 search_taps[9] = vec2[9](
+        vec2( 0.0,  0.0),
+        vec2( 0.5, -0.5), vec2(-0.5,  0.5), vec2( 0.5,  0.5), vec2(-0.5, -0.5),
+        vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0)
+    );
+
+    bool history_valid = false;
+    bool center_diagnosed = false;
+    float total_confidence = 0.0;
+    vec4 prev_sample = vec4(0.0);
+    vec4 prev_aux = vec4(0.0);
+    vec2 history_uv = prev_framebuffer_uv;
+
     if (inside_prev_screen) {
-        // Neighborhood reprojection search (educational Minecraft-PTGI
-        // concept, modernized): the reprojected point-sample is sub-pixel
-        // accurate, but TAAU jitter and round-off can land the fetch half a
-        // texel off — at depth/normal edges that fails the disocclusion
-        // tests and resets the whole pixel to raw dots. Search the center
-        // plus a 1-texel ring in the previous buffer and take the first tap
-        // that passes both tests. History fetches stay point-sampled:
-        // bilinear filtering would interpolate the packed sky/age bytes,
-        // the octahedral normal and the stored distance, corrupting every
-        // disocclusion test.
-        const vec2 search_taps[9] = vec2[9](
-            vec2( 0.0,  0.0),
-            vec2( 0.5, -0.5), vec2(-0.5,  0.5), vec2( 0.5,  0.5), vec2(-0.5, -0.5),
-            vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0)
-        );
-
-        bool history_valid = false;
-        // The centre tap carries the diagnosis; the ring only recovers from
-        // jitter, so a failure there is the honest reason for the reset.
-        bool center_diagnosed = false;
-        float total_confidence = 0.0;
-        vec4 prev_sample = vec4(0.0);
-        vec4 prev_aux = vec4(0.0);
-        // Resample position for the radiance blend: the analytic reprojection
-        // point normally, or the search tap that passed the tests.
-        vec2 history_uv = prev_framebuffer_uv;
-
         for (int tap = 0; tap < 9 && !history_valid; ++tap) {
             vec2 tap_uv = prev_framebuffer_uv + search_taps[tap] / vec2(target_res);
             bool tap_inside = clamp01(tap_uv) == tap_uv
@@ -448,8 +411,9 @@ void main() {
                 history_uv = tap_uv;
             }
         }
+    }
 
-        if (history_valid) {
+    if (history_valid) {
             // P1: unpack the previous accumulated SAMPLE COUNT and sky weight.
             vec2 prev_sky_count = unpack_sky_count(prev_aux.g);
             float prev_sky = prev_sky_count.x;
@@ -642,7 +606,8 @@ void main() {
             // Confidence keeps freshly-disoccluded pixels responsive. The
             // rejection survives the mix: a pixel whose geometry is fine but
             // whose lighting changed still has to react.
-            alpha = clamp(mix(1.0, alpha_temporal, total_confidence), min_alpha, 1.0);
+            float conf_weight = smoothstep(0.0, 0.75, total_confidence);
+            alpha = clamp(mix(0.20, alpha_temporal, conf_weight), min_alpha, 1.0);
 
             accumulated_radiance = mix(prev_rad, current_radiance, alpha);
             accumulated_sky = mix(prev_sky, current_sky_weight, alpha);
@@ -672,22 +637,6 @@ void main() {
             history_accepted = 1.0;
 #endif
         } else {
-            // Soft disocclusion instead of a hard reset: keep 10% of the
-            // nearest-tap history and take 90% fresh. A hard reset snapped
-            // the pixel from a converged field straight to raw single-frame
-            // noise — the visible "the light on the wall shifts and
-            // recalculates" jump after sustained motion. Age restarts at 2
-            // so the new surface re-converges within a few frames.
-            ivec2 center_prev = clamp(
-                ivec2(prev_framebuffer_uv * vec2(target_res)),
-                ivec2(0), ivec2(target_res) - 1
-            );
-            vec4 soft_prev = ping ? texelFetch(rtgi_history_sampler, center_prev, 0)
-                                  : texelFetch(rtgi_accum_sampler, center_prev, 0);
-            vec4 soft_aux = ping ? texelFetch(rtgi_sky_history_sampler, center_prev, 0)
-                                 : texelFetch(rtgi_sky_accum_sampler, center_prev, 0);
-            vec2 soft_sky_count = unpack_sky_count(soft_aux.g);
-
 #if RTGI_SPATIAL_FALLBACK != 0
             // P2 spatial preaccumulation: a pixel with no usable history
             // starts from the current frame's neighbourhood instead of from
@@ -701,6 +650,7 @@ void main() {
                 target_res,
                 current_dist,
                 current_world_normal,
+                view_pos,
                 fb_radiance_sky,
                 fb_second_moment,
                 fb_weight
@@ -741,48 +691,41 @@ void main() {
                 float estimate_lum = dot(accumulated_radiance, luminance_weights);
                 m2 = estimate_lum * estimate_lum + fb_var * inv_total;
                 reset_reason = PT_RESET_SPATIAL;
-            } else {
-                accumulated_radiance = mix(soft_prev.rgb, current_radiance, 0.9);
-                accumulated_sky = mix(soft_sky_count.x, current_sky_weight, 0.9);
-                // The retained 10% is worth about a tenth of a sample, so the
-                // count restarts just above one fresh sample.
-                sample_count = current_spp / 0.9;
-                alpha = 0.9;
+            } else if (inside_prev_screen) {
+                ivec2 center_prev = clamp(
+                    ivec2(prev_framebuffer_uv * vec2(target_res)),
+                    ivec2(0), ivec2(target_res) - 1
+                );
+                vec4 soft_prev = ping ? texelFetch(rtgi_history_sampler, center_prev, 0)
+                                      : texelFetch(rtgi_accum_sampler, center_prev, 0);
+                vec4 soft_aux = ping ? texelFetch(rtgi_sky_history_sampler, center_prev, 0)
+                                     : texelFetch(rtgi_sky_accum_sampler, center_prev, 0);
+                vec2 soft_sky_count = unpack_sky_count(soft_aux.g);
 
-                // The blend leaves this estimate 90% one raw sample, so its
-                // noise is 0.9^2 of a single sample's variance -- and the M2
-                // EMA cannot say that. It reports 0.9 * 0.1 * (new - old)^2,
-                // which shrinks towards zero the MORE completely the history
-                // was discarded: the noisiest pixel on screen is the one the
-                // filter is told is cleanest. Measured 8.9x under-reported,
-                // which makes sigma_l and the variance-guided normal exponent
-                // 3x too tight, so the a-trous barely touches it and the pixel
-                // has to wait for 1/N accumulation instead. That is the strip
-                // at the edge of the screen that takes seconds to settle after
-                // the smallest camera movement -- and why a first frame, which
-                // seeds M2 from the local spatial variance and gets it right,
-                // looks better than a pan.
-                //
-                // Report the variance of the blend itself, matching what the
-                // spatial fallback branch does: Var(aX + bY) = a^2 Var(X) +
-                // b^2 Var(Y) for independent X and Y.
+                accumulated_radiance = mix(soft_prev.rgb, current_radiance, 0.5);
+                accumulated_sky = mix(soft_sky_count.x, current_sky_weight, 0.5);
+                // Retain 50% history on soft disocclusion so the pixel does not collapse to raw grain
+                sample_count = max(current_spp, 4.0);
+                alpha = 0.5;
+
                 float soft_lum = dot(soft_prev.rgb, luminance_weights);
                 float soft_var = max(soft_aux.r - soft_lum * soft_lum, 0.0);
                 float raw_sample_var = dot(raw_sigma * raw_sigma, luminance_weights);
-                float reset_var = 0.9 * 0.9 * raw_sample_var + 0.1 * 0.1 * soft_var;
+                float reset_var = 0.5 * 0.5 * raw_sample_var + 0.5 * 0.5 * soft_var;
                 float reset_m1 = dot(accumulated_radiance, luminance_weights);
                 m2 = reset_m1 * reset_m1 + reset_var;
 
-                // Distinguish the two ways a reprojection can fail: the
-                // previous texel simply is not there (off-screen), or the
-                // surface moved (depth/normal disagreed). Both are soft
-                // resets.
                 if (!center_diagnosed) {
                     reset_reason = PT_RESET_DEPTH;
                 }
+            } else {
+                accumulated_radiance = current_radiance;
+                accumulated_sky = current_sky_weight;
+                sample_count = current_spp;
+                alpha = 1.0;
+                reset_reason = PT_RESET_OFFSCREEN;
             }
         }
-    }
 
 #if GI_DEBUG == GI_DEBUG_REJECT
     // Red: history rejected. Yellow: history accepted. Black: no history available.
