@@ -20,7 +20,6 @@
 //   occlusion test the PT trace uses, so they can no longer read the cache
 //   through walls (L1). There is no analytic sky/block/cave fallback and no
 //   GI-off path.
-#include "/include/lighting/rt/voxel_cache.glsl"
 #if defined PROGRAM_DEFERRED4
 #define DIFFUSE_USE_RTGI
 uniform sampler2D rtgi_filtered_sampler;
@@ -314,17 +313,16 @@ vec3 get_diffuse_lighting(
     // shared (albedo / pi) diffuse composition below.
     indirect_lighting = rtgi_sample.rgb * (pi * (RTGI_INTENSITY * RTGI_BRIGHTNESS));
 #else
-    vec4 cache_irr = sample_voxel_cache_irradiance(
-        scene_pos,
-        bent_normal,
-        cameraPosition
-    );
-    indirect_lighting = cache_irr.rgb * (RTGI_INTENSITY * RTGI_BRIGHTNESS);
+    indirect_lighting = vec3(0.0);
 #endif
 
     direct_lighting += material.emission * emission_scale;
 
 #if defined WORLD_OVERWORLD
+    // Cave ambient: subtle floor in deep underground areas so unlit caverns remain playable
+    direct_lighting += 0.05 * CAVE_LIGHTING_I * directional_lighting * ao
+        * (1.0 - light_levels.y * light_levels.y)
+        * (1.0 - 0.7 * darknessFactor);
     direct_lighting += nightVision * night_vision_scale * directional_lighting * ao;
 #endif
 

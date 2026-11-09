@@ -5,9 +5,6 @@
 // views need srgb_eotf(). Both have include guards, so this is free.
 #include "/include/utility/color.glsl"
 #include "/include/lighting/voxel/voxel_storage.glsl"
-#if GI_DEBUG == 10
-#include "/include/lighting/rt/voxel_cache.glsl"
-#endif
 // The P1 state views read the same contract the temporal pass writes.
 #include "/include/lighting/rt/pt_state.glsl"
 
@@ -441,9 +438,6 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     return gi_debug_voxel_light(packed);
 #elif GI_DEBUG == GI_DEBUG_VOXEL_ALBEDO
     return gi_debug_voxel_albedo(packed);
-#elif GI_DEBUG == GI_DEBUG_PROBE
-    vec4 cache_irr = sample_voxel_cache_irradiance(scene_pos, scene_normal, cameraPosition);
-    return gi_debug_tonemap(cache_irr.rgb);
 #else
     return fallback;
 #endif

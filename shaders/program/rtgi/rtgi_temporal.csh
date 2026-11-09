@@ -691,39 +691,14 @@ void main() {
                 float estimate_lum = dot(accumulated_radiance, luminance_weights);
                 m2 = estimate_lum * estimate_lum + fb_var * inv_total;
                 reset_reason = PT_RESET_SPATIAL;
-            } else if (inside_prev_screen) {
-                ivec2 center_prev = clamp(
-                    ivec2(prev_framebuffer_uv * vec2(target_res)),
-                    ivec2(0), ivec2(target_res) - 1
-                );
-                vec4 soft_prev = ping ? texelFetch(rtgi_history_sampler, center_prev, 0)
-                                      : texelFetch(rtgi_accum_sampler, center_prev, 0);
-                vec4 soft_aux = ping ? texelFetch(rtgi_sky_history_sampler, center_prev, 0)
-                                     : texelFetch(rtgi_sky_accum_sampler, center_prev, 0);
-                vec2 soft_sky_count = unpack_sky_count(soft_aux.g);
-
-                accumulated_radiance = mix(soft_prev.rgb, current_radiance, 0.5);
-                accumulated_sky = mix(soft_sky_count.x, current_sky_weight, 0.5);
-                // Retain 50% history on soft disocclusion so the pixel does not collapse to raw grain
-                sample_count = max(current_spp, 4.0);
-                alpha = 0.5;
-
-                float soft_lum = dot(soft_prev.rgb, luminance_weights);
-                float soft_var = max(soft_aux.r - soft_lum * soft_lum, 0.0);
-                float raw_sample_var = dot(raw_sigma * raw_sigma, luminance_weights);
-                float reset_var = 0.5 * 0.5 * raw_sample_var + 0.5 * 0.5 * soft_var;
-                float reset_m1 = dot(accumulated_radiance, luminance_weights);
-                m2 = reset_m1 * reset_m1 + reset_var;
-
-                if (!center_diagnosed) {
-                    reset_reason = PT_RESET_DEPTH;
-                }
             } else {
+                // Rejected history and spatial fallback found no valid matching neighbours:
+                // Cleanly reset to the current frame to prevent trailing ghosts.
                 accumulated_radiance = current_radiance;
                 accumulated_sky = current_sky_weight;
                 sample_count = current_spp;
                 alpha = 1.0;
-                reset_reason = PT_RESET_OFFSCREEN;
+                reset_reason = inside_prev_screen ? PT_RESET_DEPTH : PT_RESET_OFFSCREEN;
             }
         }
 

@@ -19,17 +19,11 @@ const vec2 workGroupsRender = vec2(0.5, 0.5);
 #endif
 layout(local_size_x = 16, local_size_y = 16) in;
 
-// Four-pass a-trous pyramid (SVGF-style), wide to narrow:
-//   pass 1: stride 8, temporal output -> inter
-//   pass 2: stride 4, inter          -> filtered
-//   pass 3: stride 2, filtered       -> inter
-//   pass 4: stride 1, inter          -> filtered (consumed by deferred4)
-// Edge-stopping is recomputed from the running centre every pass, so the chain
-// is NOT order-independent: the wide passes see the raw, noisy temporal centre
-// and their edge-stops bite, while the last pass is a stride-1 polish. Running
-// the ladder narrow-to-wide instead puts the stride-8 pass last, on an
-// already-smoothed centre whose edge-stop has nothing left to reject -- the
-// flat, evenly lit room. Wrappers (deferred3_a..d) select the pass.
+// Four-pass a-trous pyramid (SVGF standard forward order):
+//   pass 1: stride 1, temporal output -> inter
+//   pass 2: stride 2, inter          -> filtered
+//   pass 3: stride 4, filtered       -> inter
+//   pass 4: stride 8, inter          -> filtered (consumed by deferred4)
 #ifndef RTGI_FILTER_PASS
 #define RTGI_FILTER_PASS 1
 #endif
@@ -208,26 +202,21 @@ void main() {
     // whose footprint the final image inherits. With narrow -> wide the last
     // pass was stride 8, so the image the player sees was the output of the
     // widest, sparsest kernel in the stack: a flat, evenly lit room and a
-    // square glow around anything bright. Wide -> narrow spends the wide
-    // passes on the noisy input, where a large footprint is what you want,
-    // and leaves the sharpening to the end. The total support is the same
-    // (+-2*(8+4+2+1) texels), so this costs nothing.
-    //
-    // The depth tolerance still scales with the stride so a wide pass does
-    // not leak across surfaces that are only distinct at that spacing.
+    // Standard SVGF progression: 1 -> 2 -> 4 -> 8.
+    // Early passes eliminate local pixel variance so wider strides do not ring or streak.
     #if RTGI_FILTER_PASS == 1
-    const int step_size = 8;
-    #elif RTGI_FILTER_PASS == 2
-    const int step_size = 4;
-    #elif RTGI_FILTER_PASS == 3
-    const int step_size = 2;
-    #else
     const int step_size = 1;
+    #elif RTGI_FILTER_PASS == 2
+    const int step_size = 2;
+    #elif RTGI_FILTER_PASS == 3
+    const int step_size = 4;
+    #else
+    const int step_size = 8;
     #endif
     float sigma_z = max(center_dist * 0.05, 0.10) * float(step_size);
 
-    // Luminance tolerance: variance-guided, UNCAPPED (see PHI_COLOUR above).
-    float sigma_l = PHI_COLOUR * sqrt(center_var + 1e-6);
+    // Luminance tolerance: variance-guided SVGF scale
+    float sigma_l = PHI_COLOUR * sqrt(center_var + 1e-4);
 
     vec3 sum_radiance = vec3(0.0);
     float sum_sky_weight = 0.0;
@@ -307,57 +296,6 @@ void main() {
 
     vec3 filtered = (sum_weights > 1e-4) ? (sum_radiance / sum_weights) : center_radiance;
     float filtered_sky = (sum_weights > 1e-4) ? (sum_sky_weight / sum_weights) : center_sky_weight;
-
-    // P3: converged-pixel bypass, on the wide passes only.
-    //
-    // sigma_l = PHI * sqrt(variance), and the variance here is the PER-SAMPLE
-    // variance: M2 is an EMA of sample luminance squared, so it converges to
-    // E[X^2] and variance = M2 - M1^2 converges to Var(X) -- a fixed property
-    // of the estimator that does NOT shrink as samples accumulate. Measured on
-    // a 96x96 CPU model of this recurrence: reported sd 1.03 against a true
-    // per-sample sd of 1.10. At the cap with PHI = 10 that leaves sigma_l
-    // about sqrt(128) = 11x wider than the noise actually present in the
-    // estimate, so exp(-luma_diff / sigma_l) is near 1 for every neighbour in
-    // the footprint, the two wide passes run as unguarded box blurs, and that
-    // is the flat, evenly lit room.
-    //
-    // So a converged pixel keeps its own value instead. But "converged" is not
-    // the sample count. A light-15 emitter is EMISSION_ANCHOR = 8.0, and
-    // RTGI_MAX_RADIANCE = 12.0 sits deliberately ABOVE it so that legitimate
-    // emitter hits do not saturate the firefly cap -- so one lava hit arrives
-    // unclamped at ~8 against an ambient GI of ~0.3, and among 128 samples it
-    // shifts the mean by ~0.06 and then lands again. For that term the
-    // effective sample count is near 1 at any cap, and averaging it away is
-    // exactly the work the wide passes were doing. Gating the bypass on the
-    // count alone therefore switched the blur off on precisely the pixels that
-    // still needed it: measured 4.6x the temporal flicker near an emitter, and
-    // the only configuration whose extreme excursion is BRIGHT rather than
-    // dark -- the stray super-bright spots.
-    //
-    // The right measure is the standard error of the MEAN, sd / sqrt(N), made
-    // relative by the signal: the count's claim AND the estimator's own
-    // verdict. Below SE_LO the estimate is good enough to stop paying for the
-    // wide passes; above SE_HI it is not, whatever the count says. Measured
-    // gate strength at the cap: 1.00 for a clean pixel, 0.00 near an emitter,
-    // and fully shut through N = 32, so a fresh pixel is never handed to the
-    // bypass. Faded, not cut off, so nothing pops.
-    //
-    // This is not a weight retune: PHI, the B-spline weights and every sigma
-    // are untouched. What changed is which pixels count as converged.
-    #if RTGI_FILTER_PASS == 1 || RTGI_FILTER_PASS == 2
-    const float RTGI_FILTER_SE_LO = 0.05;
-    const float RTGI_FILTER_SE_HI = 0.15;
-    float count_ramp = smoothstep(
-        float(RTGI_SPP_CAP) * 0.25,
-        float(RTGI_SPP_CAP),
-        accum_count
-    );
-    float se_gate = 1.0
-        - smoothstep(RTGI_FILTER_SE_LO, RTGI_FILTER_SE_HI, relative_se);
-    float convergence = count_ramp * se_gate;
-    filtered = mix(filtered, center_radiance, convergence);
-    filtered_sky = mix(filtered_sky, center_sky_weight, convergence);
-    #endif
 
     #if RTGI_FILTER_PASS == 1 || RTGI_FILTER_PASS == 3
     imageStore(rtgi_filter_inter_img, texel, vec4(filtered, clamp01(filtered_sky)));

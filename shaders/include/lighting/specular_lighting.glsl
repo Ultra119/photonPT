@@ -221,6 +221,13 @@ vec3 get_specular_reflections(
     vec3 world_dir,
     vec3 tangent_dir
 ) {
+    // Rough dielectrics have negligible specular power (< 4% at normal incidence)
+    // and produce noisy speckles without spatial filtering. Their reflection is
+    // physically accounted for by the diffuse path tracer.
+    if (!material.is_metal && material.roughness > 0.35) {
+        return vec3(0.0);
+    }
+
     vec3 albedo_tint
         = material.is_hardcoded_metal ? material.albedo : vec3(1.0);
 
