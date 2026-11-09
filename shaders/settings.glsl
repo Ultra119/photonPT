@@ -61,7 +61,7 @@ const float wetnessHalflife         = 70.0;
 
   // P6: Explicit PT integrator on the Photon scene backend.
   // Evaluates explicit diffuse multi-bounce path transport + sun NEE + Russian roulette.
-  #define PT_BOUNCES 2
+  #define PT_BOUNCES 2 // [1 2 3]
 
   // Precise test knobs (see also the profiles). RTGI_FILTER_PHI scales the
   // atrous edge-stopping sigma (higher = softer, leakier edges); RTGI_MAX_RADIANCE

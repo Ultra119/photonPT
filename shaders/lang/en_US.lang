@@ -771,6 +771,12 @@ option.RTGI_VOXELIZE_ENTITIES.comment                               = Experiment
 value.RTGI_VOXELIZE_ENTITIES.0                                      = OFF
 value.RTGI_VOXELIZE_ENTITIES.1                                      = ON
 
+option.PT_BOUNCES                                                    = PT Max Bounces
+option.PT_BOUNCES.comment                                            = Maximum number of indirect diffuse bounces evaluated per path.\n1 - Direct hit radiance only.\n2 - Multi-bounce indirect transport.\n3 - Full deep multi-bounce transport.
+value.PT_BOUNCES.1                                                   = 1 Bounce
+value.PT_BOUNCES.2                                                   = 2 Bounces
+value.PT_BOUNCES.3                                                   = 3 Bounces
+
 option.RTGI_RAY_COUNT                                                = RTGI Ray Count
 
 option.RTGI_RAY_COUNT.comment                                        = Number of indirect diffuse rays traced per pixel. Higher values reduce noise at the cost of framerate.

@@ -684,25 +684,27 @@ bool trace_any_hit(
         float clamped_next_t = min(next_t, max_dist);
 
         if (current_voxel != origin_voxel && current_voxel != origin_voxel_ray) {
-            uint packed = texelFetch(voxel_grid, current_voxel, 0).r;
-            VoxelSample sample_data = unpack_voxel_data(packed);
+            uint packed = texelFetch(voxel_grid, rt_clip_texel(current_voxel), 0).r;
+            if (packed != 0u) {
+                VoxelSample sample_data = unpack_voxel_data(packed);
 
-            if (sample_data.is_solid && !sample_data.is_translucent) {
-                float hit_t;
-                vec3 hit_norm;
-                vec3 entry_norm = (dot(mask, mask) > 0.5) ? (-mask * step_dir) : -sign(dda_dir);
-                if (test_voxel_shape_hit(
-                    sample_data.shape_class,
-                    current_voxel,
-                    start_voxel,
-                    inv_dir,
-                    t,
-                    clamped_next_t,
-                    entry_norm,
-                    hit_t,
-                    hit_norm
-                )) {
-                    return true;
+                if (sample_data.is_solid && !sample_data.is_translucent) {
+                    float hit_t;
+                    vec3 hit_norm;
+                    vec3 entry_norm = (dot(mask, mask) > 0.5) ? (-mask * step_dir) : -sign(dda_dir);
+                    if (test_voxel_shape_hit(
+                        sample_data.shape_class,
+                        current_voxel,
+                        start_voxel,
+                        inv_dir,
+                        t,
+                        clamped_next_t,
+                        entry_norm,
+                        hit_t,
+                        hit_norm
+                    )) {
+                        return true;
+                    }
                 }
             }
         }
