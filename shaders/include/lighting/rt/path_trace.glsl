@@ -75,7 +75,7 @@ vec4 evaluate_path_trace(
     vec3 scene_pos,
     vec3 world_normal,
     vec3 mapped_normal,
-    vec2 u,
+    vec2 dither,
     float receiver_skylight,
     usampler3D voxel_grid,
     usampler3D voxel_mid,
@@ -111,15 +111,17 @@ vec4 evaluate_path_trace(
     L += primary_emitter_rad;
     bool has_primary_emitter = dot(primary_emitter_rad, primary_emitter_rad) > 1e-4;
 
+    vec2 u0 = r2(ray_index * PT_BOUNCES, dither);
+
     // Initial ray direction sampled from primary shading normal
-    vec3 current_dir = sample_cosine_hemisphere(mapped_normal, u);
+    vec3 current_dir = sample_cosine_hemisphere(mapped_normal, u0);
     if (dot(current_dir, world_normal) <= 0.0) {
         current_dir = reflect(current_dir, world_normal);
     }
 
     vec3 ray_origin = scene_pos;
     vec3 surf_normal = world_normal;
-    float current_dither = u.x;
+    float current_dither = dither.x;
 
     for (int b = 0; b < PT_BOUNCES; ++b) {
         VoxelHit hit = trace_voxel_dda(
@@ -185,7 +187,7 @@ vec4 evaluate_path_trace(
         // Russian roulette path termination starting at bounce 2
         if (b >= 1) {
             float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
-            float rr_rand = fract(current_dither * 13.37 + float(b * 31 + frameCounter * 17) * 0.013);
+            float rr_rand = hash1(vec3(dither, float(ray_index * PT_BOUNCES + b + 17)));
             if (rr_rand > q) {
                 break;
             }
@@ -197,7 +199,8 @@ vec4 evaluate_path_trace(
         surf_normal = hit.hit_normal;
 
         // Generate decorrelated direction for next bounce
-        vec2 next_u = r2(ray_index + (b + 1) * 7 + frameCounter * 3, vec2(current_dither, fract(float(b) * 0.618033)));
+        vec2 bounce_seed = hash2(vec3(dither, float(ray_index * PT_BOUNCES + b + 1)));
+        vec2 next_u = r2(ray_index * PT_BOUNCES + (b + 1), bounce_seed);
 
 #if defined PT_GLOSSY_TRANSPORT
         // Optional glossy bounce on smooth materials (e.g. water, polished surfaces)
@@ -214,7 +217,7 @@ vec4 evaluate_path_trace(
         if (dot(current_dir, surf_normal) <= 0.0) {
             current_dir = reflect(current_dir, surf_normal);
         }
-        current_dither = next_u.x;
+        current_dither = hash1(vec3(dither.yx, float(ray_index * PT_BOUNCES + b + 1)));
     }
 
     // Numerical safety guard: reject non-finite or negative values

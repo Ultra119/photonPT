@@ -143,8 +143,8 @@ void main() {
 
     // Spatio-temporal dither using channel .b (blue noise, NOT .rg which is 2D Worley cellular noise)
     vec2 dither = vec2(
-        texelFetch(noisetex, full_texel & 511, 0).b,
-        texelFetch(noisetex, (full_texel + 249) & 511, 0).b
+        texelFetch(noisetex, texel & 511, 0).b,
+        texelFetch(noisetex, (texel + 249) & 511, 0).b
     );
     dither = r2(frameCounter, dither);
 
@@ -169,14 +169,12 @@ void main() {
 #endif
 
     for (int r = 0; r < RTGI_RAY_COUNT; ++r) {
-        vec2 u = r2(r, dither);
-
         int hit_source = RTGI_HIT_NONE;
         vec4 radiance = evaluate_path_trace(
             scene_pos,
             world_normal,
             mapped_normal,
-            u,
+            dither,
             receiver_skylight,
             voxel_sampler,
             voxel_mid_sampler,
