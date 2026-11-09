@@ -87,29 +87,11 @@ vec4 evaluate_path_trace(
     int ray_index,
     out int hit_source
 ) {
-#if defined WORLD_OVERWORLD
-    // Smooth gate rejecting vertex-interpolated lightmap bleed at enclosed indoor seams.
-    // 0.066 = 1/15 (1 vanilla light level). Any interior vertex bleed <= 1 level is cleanly clamped to 0.
-    float sky_gate = smoothstep(0.066, 0.25, receiver_skylight);
-#else
-    float sky_gate = 1.0;
-#endif
-
     hit_source = RTGI_HIT_NONE;
 
     vec3 L = vec3(0.0);
     vec3 L_sky = vec3(0.0);
     vec3 throughput = vec3(1.0);
-
-    // Primary surface direct emitter NEE
-    vec3 primary_emitter_irr = evaluate_voxel_emitter_nee(
-        voxel_grid,
-        scene_pos,
-        mapped_normal
-    );
-    vec3 primary_emitter_rad = primary_emitter_irr * voxel_bounce_rcp_pi;
-    L += primary_emitter_rad;
-    bool has_primary_emitter = dot(primary_emitter_rad, primary_emitter_rad) > 1e-4;
 
     vec2 u0 = r2(ray_index * PT_BOUNCES, dither);
 
@@ -139,15 +121,12 @@ vec4 evaluate_path_trace(
         );
 
         // Thin-emitter pass-through gathered along this ray segment (torches, lanterns)
-        // Suppress if primary NEE already captured local emitter to prevent double-counting
-        if (!has_primary_emitter) {
-            L += hit.passed_emission * throughput;
-        }
+        L += hit.passed_emission * throughput;
 
         if (!hit.hit) {
             // Ray escaped the voxel volume to the sky dome
             vec3 sky_radiance = texture(sky_map, project_sky(current_dir)).rgb
-                * hit.transmittance * sky_gate;
+                * hit.transmittance;
 
             L += sky_radiance * throughput;
             L_sky += sky_radiance * throughput;
@@ -162,16 +141,10 @@ vec4 evaluate_path_trace(
             hit_source = RTGI_HIT_VOXEL;
         }
 
-        // Direct hit radiance: direct sun (with voxel shadow visibility) + solid block emission + bounced block light
+        // Direct hit radiance: direct sun (with voxel shadow visibility) + solid block emission + bounced sky light
         vec3 hit_rad = hit.radiance;
-        // Suppress random direct emission spikes from hitting emitters when NEE has already evaluated the emitter
-        if (hit.is_emitter && (has_primary_emitter || b > 0)) {
-            hit_rad = vec3(0.0);
-        }
-
-        vec3 hit_sky = (hit_rad * hit.sky_weight) * sky_gate;
-        vec3 hit_local = hit_rad * (1.0 - hit.sky_weight);
-        vec3 direct_radiance = (hit_local + hit_sky) * hit.transmittance;
+        vec3 hit_sky = hit_rad * hit.sky_weight;
+        vec3 direct_radiance = hit_rad * hit.transmittance;
 
         L += direct_radiance * throughput;
         L_sky += hit_sky * hit.transmittance * throughput;
