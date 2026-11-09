@@ -421,17 +421,14 @@ VoxelHit trace_voxel_level(
     vec3 start_scene = base_scene
         + dda_dir * (0.015 + 0.0001 * max_dist_world + 0.008 * dither);
     if (level == 0) {
-        float no_v = clamp(abs(dot(dda_dir, surface_normal)), 0.0, 1.0);
-        start_scene += surface_normal * (0.015 + 0.035 / (no_v + 0.25));
-        // Buried-start escape: depth-displaced receivers (POM) or geometry
-        // edges can leave the origin inside a solid voxel; step out along the
-        // receiver normal (bounded) instead of predicting the displacement.
-        for (int esc = 0; esc < 8; ++esc) {
+        start_scene += surface_normal * 0.03;
+        // Bounded escape for POM displacement: small steps avoiding corridor penetration
+        for (int esc = 0; esc < 2; ++esc) {
             ivec3 s_cell = ivec3(floor((start_scene - origin_scene) / scale));
             if (!is_inside_voxel_grid(s_cell)) break;
             uint s_packed = texelFetch(voxel_grid, rt_clip_texel(s_cell), 0).r;
             if (unpack_voxel_data(s_packed).block_id == 0u) break;
-            start_scene += surface_normal * 0.06;
+            start_scene += surface_normal * 0.02;
         }
     }
     vec3 start_level = (start_scene - origin_scene) / scale;

@@ -151,9 +151,11 @@ void main() {
     vec3 center_radiance = center_sample.rgb;
 
     vec4 center_aux = sample_aux_data(texel, ping);
+    vec4 temporal_sample = sample_accum_data(texel, ping);
+    float temporal_m1 = dot(temporal_sample.rgb, luminance_weights);
     float center_m1 = dot(center_radiance, luminance_weights);
     float center_m2 = center_aux.r;
-    float center_var = max(0.0, center_m2 - center_m1 * center_m1);
+    float center_var = max(0.0, center_m2 - temporal_m1 * temporal_m1);
     float center_std = sqrt(center_var);
 
     vec3 center_world_normal = decode_unit_vector(center_aux.ba);
@@ -215,8 +217,8 @@ void main() {
     #endif
     float sigma_z = max(center_dist * 0.05, 0.10) * float(step_size);
 
-    // Luminance tolerance: variance-guided SVGF scale
-    float sigma_l = PHI_COLOUR * sqrt(center_var + 1e-4);
+    // Luminance tolerance: variance-guided SVGF scale with perceptual floor
+    float sigma_l = PHI_COLOUR * (center_std + 0.04 * center_m1 + 1e-4);
 
     vec3 sum_radiance = vec3(0.0);
     float sum_sky_weight = 0.0;

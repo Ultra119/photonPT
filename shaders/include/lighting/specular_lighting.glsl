@@ -221,6 +221,11 @@ vec3 get_specular_reflections(
     vec3 world_dir,
     vec3 tangent_dir
 ) {
+    // Fast early-out if reflection multiplier is zero or negligible
+    if (material.ssr_multiplier < 0.01) {
+        return vec3(0.0);
+    }
+
     // Rough dielectrics have negligible specular power (< 4% at normal incidence)
     // and produce noisy speckles without spatial filtering. Their reflection is
     // physically accounted for by the diffuse path tracer.
@@ -283,7 +288,7 @@ vec3 get_specular_reflections(
             float v1 = v1_smith_ggx(NoV, alpha_squared);
             float v2 = v2_smith_ggx(NoL, NoV, alpha_squared);
 
-            reflection += radiance * fresnel * (2.0 * NoL * v2 / v1);
+            reflection += radiance * fresnel * clamp(2.0 * NoL * v2 / v1, 0.0, 4.0);
             valid_rays++;
         }
 
