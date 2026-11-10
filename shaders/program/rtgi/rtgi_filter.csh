@@ -1,12 +1,4 @@
-/*
---------------------------------------------------------------------------------
-
-  Photon Shader: Native Voxel RTGI
-  program/rtgi/rtgi_filter.csh:
-  SVGF Variance-Guided Edge-Avoiding À-Trous Wavelet Filter
-
---------------------------------------------------------------------------------
-*/
+// SVGF Variance-Guided Edge-Avoiding À-Trous Wavelet Filter
 
 #include "/include/global.glsl"
 
@@ -19,11 +11,6 @@ const vec2 workGroupsRender = vec2(0.5, 0.5);
 #endif
 layout(local_size_x = 16, local_size_y = 16) in;
 
-// Four-pass a-trous pyramid (wide to narrow):
-//   pass 1: stride 8, temporal output -> inter
-//   pass 2: stride 4, inter          -> filtered
-//   pass 3: stride 2, filtered       -> inter
-//   pass 4: stride 1, inter          -> filtered (consumed by deferred4)
 #ifndef RTGI_FILTER_PASS
 #define RTGI_FILTER_PASS 1
 #endif
@@ -34,8 +21,6 @@ layout(rgba16f) writeonly uniform image2D rtgi_filter_inter_img;
 layout(rgba16f) writeonly uniform image2D rtgi_filtered_img;
 #endif
 
-// Pass-2/4 radiance input (intermediate) and pass-3 radiance input (previous
-// filtered output). Declared unconditionally; unused ones are pruned.
 uniform sampler2D rtgi_filter_inter_sampler;
 uniform sampler2D rtgi_filtered_sampler;
 
@@ -64,8 +49,6 @@ uniform vec2 taa_offset;
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/space_conversion.glsl"
 #include "/include/utility/color.glsl"
-// The aux channel the à-trous edge-stopping reads is part of the P1 state
-// contract; the packer lives with the contract, not in encoding.glsl.
 #include "/include/lighting/rt/pt_state.glsl"
 
 vec4 sample_accum_data(ivec2 t, bool ping) {
@@ -83,15 +66,7 @@ const float bspline_kernel[5] = float[5](
     0.0625, 0.25, 0.375, 0.25, 0.0625
 );
 
-// Luminance edge-stopping constant (educational Minecraft-PTGI: 10.0).
-// phi_l = PHI_COLOUR * sqrt(variance), deliberately UNCAPPED: the previous
-// brightness-scaled clamp max(center_m1 + 0.05, 0.35) made phi track the
-// center's own brightness, so any outlier differing by more than the
-// center's luminance was rejected and the filter degenerated into a
-// pass-through exactly where denoising was needed. (A Gaussian weight and
-// a fixed ceiling were tried here for the square-bloom report and reverted
-// per user: they changed nothing observable.)
-// Value exposed as RTGI_FILTER_PHI in settings.glsl (test knob).
+// Luminance edge-stopping constant.
 #define PHI_COLOUR RTGI_FILTER_PHI
 
 void main() {
@@ -162,48 +137,16 @@ void main() {
     vec3 center_view_normal = mat3(gbufferModelView) * center_world_normal;
     float center_sky_weight = clamp01(unpack_sky_count(center_aux.g).x);
 
-    // Sample count, and the standard error of the mean.
-    //
-    // The edge stops and the converged bypass are all guided by the SE rather
-    // than by the per-sample spread. M2 is an EMA of sample luminance squared,
-    // so it converges to E[X^2] and variance = M2 - M1^2 converges to Var(X),
-    // the PER-SAMPLE variance, which does not shrink as samples accumulate
-    // (measured on a 96x96 CPU model: reported sd 1.03 against a true
-    // per-sample sd of 1.10). Dividing by sqrt(N) is what recovers the question
-    // the filter is actually asking -- how noisy is this pixel's ESTIMATE.
+    // Sample count and standard error of the mean.
     float accum_count = unpack_sky_count(center_aux.g).y;
     float relative_se = center_std
         / (sqrt(max(accum_count, 1.0)) * (center_m1 + 0.02));
 
-    // SVGF edge-stopping parameter scaling.
-    //
-    // Variance-guided normal exponent: tight (128) when converged, wide (8)
-    // when noisy. This feeds BOTH sigma_n below and the anti-bleed boost in the
-    // tap loop, and it is exactly the quantity a heavy-tailed estimator
-    // destroys: near a small bright emitter the per-sample spread saturates
-    // var_normalized at ~0.93, which floors the normal test at ~16 and switches
-    // the corner-protection boost off (4.0 -> 1.21). Measured on a bright wall
-    // with a dark alcove 4 units behind it, both surfaces seeing the emitter:
-    //
-    //                              light leaking into the alcove   wall grain
-    //   per-sample sd (before)              +0.5573                  0.0710
-    //   standard error (now)                +0.0018                  0.0734
-    //
-    // 99.7% less bleed for 3.4% more grain. The grain barely moves because on a
-    // flat surface every tap's normal agrees with the centre, so
-    // pow(1.0, sigma_n) is 1 whatever the exponent is: the change only ever
-    // rejects taps across geometry, and never reduces averaging within a
-    // surface. At N = 1 the SE *is* the per-sample spread, so a fresh pixel
-    // behaves exactly as it did before and this cannot starve a moving one.
+    // SVGF edge-stopping parameter scaling: tight (128) when converged, wide (8) when noisy.
     float var_normalized = clamp01(relative_se);
     float sigma_n = mix(128.0, 8.0, var_normalized);
 
-    // Strides run 8 -> 4 -> 2 -> 1, wide to narrow:
-    // Every pass in an a-trous pyramid blurs, and the LAST pass is the one
-    // whose footprint the final image inherits. Narrow -> wide put stride 8
-    // last, exposing sparse 8-texel stepping and cubic banding at 90-degree
-    // block connections. Wide -> narrow spends wide passes on noisy raw input
-    // and finishes with dense stride 1 polish, eliminating discrete banding.
+    // Wide to narrow passes (8 -> 4 -> 2 -> 1).
     #if RTGI_FILTER_PASS == 1
     const int step_size = 8;
     #elif RTGI_FILTER_PASS == 2
@@ -213,15 +156,11 @@ void main() {
     #else
     const int step_size = 1;
     #endif
-    // Tangent plane depth tolerance. Constant in 3D metric space:
-    // planar distance dot(pos_diff, normal) is mathematically 0 everywhere on the same plane
-    // and does NOT grow with filter stride. Multiplying by step_size broke geometry edge rejection
-    // at wide strides (strides 4 and 8), causing severe block-edge cubic light bleeding.
+
+    // Tangent plane depth tolerance.
     float sigma_z = max(center_dist * 0.03, 0.08);
 
     // Luminance tolerance: variance-guided SVGF scale with perceptual floor.
-    // Provides an adequate baseline floor so smooth diffuse gradients from blocklight
-    // diffuse naturally across strides 1..8 without clamping shut when stationary.
     float sigma_l = PHI_COLOUR * (center_std + max(0.12 * center_m1, 0.06) + 1e-4);
 
     vec3 sum_radiance = vec3(0.0);
@@ -263,8 +202,7 @@ void main() {
             vec3 n_world_normal = decode_unit_vector(n_aux.ba);
             float n_sky_weight = clamp01(unpack_sky_count(n_aux.g).x);
 
-            // 1. Tangent-plane depth weight: zero on flat surfaces regardless of view angle.
-            // Uses quadratic (Gaussian) falloff to eliminate heavy-tail light leakage across block edges.
+            // Tangent-plane depth weight
             vec3 pos_diff = n_view_pos - center_view_pos;
             float plane_signed = dot(pos_diff, center_view_normal);
             float plane_dist = abs(plane_signed);
@@ -275,11 +213,11 @@ void main() {
                 continue;
             }
 
-            // 2. Variance-guided normal weight (SVGF standard bilateral geometry rejection)
+            // Variance-guided normal weight (SVGF standard bilateral geometry rejection)
             float normal_dot = max(0.0, dot(center_world_normal, n_world_normal));
             float weight_normal = pow(normal_dot, sigma_n);
 
-            // 3. Variance-guided luminance weight (preserves high-confidence indirect contrast)
+            // Variance-guided luminance weight (preserves high-confidence indirect contrast)
             float luma_diff = abs(n_m1 - center_m1);
             float weight_luma = exp(-luma_diff / sigma_l);
 

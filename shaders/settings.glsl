@@ -60,66 +60,17 @@ const float wetnessHalflife         = 70.0;
 //   Ray Tracing & Global Illumination
 // ------------------------------------
 
-  // P6: Explicit PT integrator on the Photon scene backend.
-  // Evaluates explicit diffuse multi-bounce path transport + sun NEE + Russian roulette.
   #define PT_BOUNCES 2 // [1 2 3]
 
-  // Precise test knobs (see also the profiles). RTGI_FILTER_PHI scales the
-  // atrous edge-stopping sigma (higher = softer, leakier edges); RTGI_MAX_RADIANCE
-  // clamps per-ray radiance at trace time (firefly control).
-  //
-  // RTGI_SPP_CAP is the temporal accumulation cap in SAMPLES, not frames: the
-  // temporal pass adds the rays this frame actually traced (RTGI_RAY_COUNT) to
-  // the pixel's accumulated count and blends with spp / new_count. A tier that
-  // traces 8 rays per pixel per frame therefore reaches the cap in an eighth of
-  // the wall-clock time a 1-ray tier needs, and every tier stops at the same
-  // amount of accumulated evidence. The ceiling of 255 is the packing limit of
-  // the aux channel (8 bits, see /include/lighting/rt/pt_state.glsl).
-  //
-  // RTGI_MIN_ACCUM is the Kappa `minAccumMult` floor: the blend rate never
-  // decays below 0.01 * RTGI_MIN_ACCUM, so a pixel sitting at the cap still
-  // tracks a changing scene, and ghosting is bounded at 1/(0.01 * mult)
-  // frames however high the cap is. 0 disables the floor (the blend then stops
-  // at 1/cap, as P0 did).
-  //
-  // RTGI_ADAPT_STRENGTH scales the adaptive rejection: how much of a stale
-  // history the temporal pass drops when this frame's sample lands several of
-  // the history's own sample sigmas away from its mean. 0 disables it and
-  // restores the P1 behaviour. The thresholds it uses are statistics, not art,
-  // and live in pt_state.glsl; only the strength is exposed.
   #define RTGI_FILTER_PHI 10.0 // [4.0 6.0 8.0 10.0 12.0 16.0 24.0 32.0]
   #define RTGI_SPP_CAP 128 // [32 64 96 128 192 255]
-  // Spatial preaccumulation fallback for pixels whose history is invalid
-  // (newly revealed surfaces, disocclusion edges). Instead of starting from a
-  // single raw sample they start from a depth/normal-weighted 7x7 gather of the
-  // current frame, worth up to PT_SPATIAL_MAX_WEIGHT effective samples -- about
-  // 2.6x less noise on the first frame of a new surface. Costs three fetches
-  // per tap on invalid pixels only; a static frame pays nothing. 0 restores the
-  // old soft reset (90% raw, 10% retained history).
   #define RTGI_SPATIAL_FALLBACK 1 // [0 1]
   #define RTGI_MIN_ACCUM 1.0 // [0.0 0.5 1.0 2.0]
-  // The first in-game run of this (single raw sample, 2/6 sigma, no gates) was
-  // clearly worse than off at every usable strength: clumps at 0.5, raw dots
-  // at 0.75, dots plus high-frequency noise at 1.0, and the whole field dumped
-  // to raw during camera motion. It now compares the 3x3 neighbourhood MEAN
-  // against the history, gates on motion, reprojection confidence and history
-  // length, and no longer shortens the count. On the CPU model that is noise
-  // x1.00 with zero false rejections at 0.5, and 2x faster to absorb a step
-  // change. 0 restores the P1 behaviour; 1.0 is measured clean too.
   #define RTGI_ADAPT_STRENGTH 0.5 // [0.0 0.25 0.5 0.75 1.0]
   #define RTGI_MAX_RADIANCE 24.0 // [4.0 6.0 8.0 12.0 16.0 20.0 24.0 32.0 48.0 64.0]
-  // Voxel Irradiance Volume settings: disabled under explicit path tracing (P6),
-  // which traces physical multi-bounce transport directly without 64 MiB 3D volume overhead.
-  //#define VOXEL_CACHE_ENABLED
-  //#define VOXEL_CACHE_MULTIBOUNCE
-  // Emission radiance anchor (light-15 emitter radiance before EMISSION_STRENGTH).
-  // Doubled to 16.0 per user request for minimum 2x brightness from all light sources.
   #define EMISSION_ANCHOR 16.0 // [4.0 6.0 8.0 10.0 12.0 16.0 20.0 24.0 32.0]
-  // Sunlight indirect bounce energy multiplier into cave openings and covered areas.
   #define SUN_INDIRECT_BOOST 2.50 // [1.00 1.25 1.50 1.75 2.00 2.50 3.00 3.50 4.00 5.00]
-  // Diffuse bounce saturation: desaturates synthetic pixel-art albedos to avoid neon color bleed.
   #define GI_BOUNCE_SATURATION 0.75 // [0.00 0.10 0.20 0.30 0.40 0.50 0.60 0.70 0.75 0.80 0.85 0.90 1.00]
-  // Screen-space contact diffuse bleed: lateral direct sunlight scatter on flat surfaces (walls/floors).
   #define COPLANAR_CONTACT_BLEED
   #define COPLANAR_BLEED_STRENGTH 0.40 // [0.00 0.10 0.20 0.30 0.40 0.50 0.60 0.75 1.00]
   #define COPLANAR_BLEED_RADIUS 1.8 // [0.5 1.0 1.5 1.8 2.0 2.5 3.0]
@@ -206,21 +157,11 @@ const float wetnessHalflife         = 70.0;
   #define SHADOW_DEPTH_SCALE 0.2
   #define SHADOW_DISTORTION 0.85
 
-// RT contact occlusion
-//
-// Short voxel visibility rays add configurable contact detail to direct light
-// and specular highlights. They never multiply traced GI or probe irradiance;
-// those already contain world-space occlusion. Strength 0 disables the pass's
-// ray work. Missing voxel coverage is neutral, not an analytic AO fallback.
-
   #define RT_AO_STRENGTH 0.50 // [0.00 0.25 0.50 0.75 1.00]
   #define RT_AO_RADIUS 0.75 // [0.25 0.50 0.75 1.00 1.50 2.00]
   #define RT_AO_RAYS 4 // [2 4 8]
   #define RT_AO_IN_DIRECT
 
-  // R7 nested clipmap coverage. Level l uses 2^l blocks/voxel; three 128^3
-  // levels span 128/256/512 blocks without a single 512^3 allocation. Images
-  // are cleared and rebuilt from submitted terrain each frame (no stale cells).
   #define RT_CLIPMAP_SIZE 128 // [64 96 128]
   #define RT_COVERAGE_LEVELS 3 // [1 2 3]
 
@@ -591,14 +532,6 @@ const float wetnessHalflife         = 70.0;
   #define DEBUG_VIEW DEBUG_VIEW_NONE // [DEBUG_VIEW_NONE DEBUG_VIEW_SAMPLER DEBUG_VIEW_HISTOGRAM DEBUG_VIEW_WEATHER DEBUG_VIEW_GI]
 
 // GI diagnostics
-//
-// Selects which GI buffer DEBUG_VIEW_GI displays. GI_DEBUG_OFF costs nothing:
-// shaders.properties only declares the debug images when this is not OFF, so
-// they are neither allocated nor written.
-//
-// These values are defined here rather than in an include because
-// shaders.properties is preprocessed with the settings defines, and the image
-// declarations need to see them.
 
   #define GI_DEBUG_OFF       0
   #define GI_DEBUG_RAW       1  // raw per-pixel traced radiance (before temporal)
@@ -612,15 +545,12 @@ const float wetnessHalflife         = 70.0;
   #define GI_DEBUG_VARIANCE  9  // SVGF measured local relative variance / standard deviation
   #define GI_DEBUG_PROBE     10 // Voxel Irradiance Volume cache visualization
   #define GI_DEBUG_COVERAGE  11 // finest clipmap level containing each surface / outside coverage
-  #define GI_DEBUG_SPP       12 // accumulated samples per pixel (P1 state contract)
-  #define GI_DEBUG_RESET     13 // why the temporal pass reset each pixel (P1 state contract)
-  #define GI_DEBUG_BYPASS    14 // how much of the a-trous pyramid each pixel is paying for (P3)
+  #define GI_DEBUG_SPP       12 // accumulated samples per pixel
+  #define GI_DEBUG_RESET     13 // temporal pass reset reason
+  #define GI_DEBUG_BYPASS    14 // filter convergence bypass
 
   #define GI_DEBUG GI_DEBUG_OFF // [GI_DEBUG_OFF GI_DEBUG_RAW GI_DEBUG_HISTORY GI_DEBUG_FILTERED GI_DEBUG_HIT GI_DEBUG_REJECT GI_DEBUG_VOXEL_ID GI_DEBUG_VOXEL_LIGHT GI_DEBUG_VOXEL_ALBEDO GI_DEBUG_VARIANCE GI_DEBUG_PROBE GI_DEBUG_COVERAGE GI_DEBUG_SPP GI_DEBUG_RESET GI_DEBUG_BYPASS]
 
-// On GI_DEBUG_VARIANCE: Stage 7 tracks 1st and 2nd luminance moments per-pixel.
-// Displays the relative standard deviation sqrt(var) / (mean + 0.05) using a
-// cold-to-hot colormap (blue = converged, green = stable, red = high variance / disoccluded).
   #define DEBUG_SAMPLER colortex1 // [colortex1 colortex2 colortex3 colortex4 colortex5 colortex6 colortex7 colortex8 colortex9 colortex10 colortex11 colortex12 colortex13 colortex14 colortex15 depthtex0 depthtex1 depthtex2 shadowtex0 shadowtex1 shadowcolor0 shadowcolor1]
 //#define WHITE_WORLD
 //#define TONEMAP_COMPARISON

@@ -13,13 +13,6 @@ struct VoxelMaterial {
     bool is_translucent;
 };
 
-// Emitter handling lives where it is used: fine-level thin (non-cube) emitters
-// pass through with their emission in trace_voxel_level (S4), full-block
-// emitters are solid hits, and coarse levels are occupancy-only with emission
-// zeroed (D6). The old is_voxel_light_source / is_point_light_emitter hooks
-// (radial light field + ID-241 pass-through) were never wired to anything and
-// have been removed with the Step-9/13 point-light field experiment.
-
 // Normalized emitter color for light-only voxels.
 vec3 get_voxel_light_color(uint block_id) {
     uint idx = clamp(block_id, 32u, 79u) - 32u;
@@ -52,10 +45,6 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color) {
             mat.is_solid = (block_id != 58u);
         } else {
             uint light_idx = clamp(block_id - 32u, 0u, 47u);
-            // S4b: color from the palette (peak-normalized), brightness from
-            // the block's actual Minecraft light level through the vanilla
-            // lightmap response — see light_colors.glsl. EMISSION_STRENGTH
-            // is the user-facing dial (previously ignored by the RT path).
             mat.emission = get_voxel_light_color(block_id)
                 * (EMISSION_ANCHOR * EMISSION_STRENGTH
                    * voxel_light_response(voxel_light_level_table[light_idx]));
@@ -172,10 +161,7 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color) {
             mat.is_translucent = true;
             break;
 
-        // Weak SSS / flat decals (cobweb, mangrove propagule, pink petals,
-        // leaf litter, wildflowers). Wool, cactus and mushroom stem used to
-        // live here too and were never voxelized (is_non_solid) — they moved
-        // to the solid opaque class 97u.
+        // Weak SSS / flat decals
         case 15u:
             mat.albedo = clamp(fallback_color, vec3(0.10), vec3(0.50));
             mat.roughness = 0.70;
@@ -190,11 +176,7 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color) {
             mat.is_solid = false;
             break;
 
-        // Clear glass, glass panes, rails, thin decor pass-through. Carpets,
-        // snow layers, beds and pressure plates used to share this glass-like
-        // class (and were never voxelized as opaque) — GI rays walked through
-        // them onto the neutral block below instead of bouncing their color.
-        // They moved to the solid opaque class 97u.
+        // Clear glass, glass panes, rails, thin decor pass-through.
         case 80u:
             mat.albedo = vec3(0.95);
             mat.roughness = 0.04;
@@ -202,16 +184,7 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color) {
             mat.is_translucent = true;
             break;
 
-        // Full-cube tinted/diffuse surfaces (block.10097): wool blocks,
-        // cactus, mushroom stem, stonecutter. Ordinary diffuse hits with their
-        // stored (textured x tint) albedo, so sunlit wool bounces its color
-        // like any solid block. The partial-block classes 98+105-107
-        // (bottom stairs by facing), 104+108-110 (top stairs), 99 (fences),
-        // 100 (carpet/plates/snow covers), 101 (beds), 103 (wood doubles),
-        // 111 (generic unassigned solid), 112/113 (slabs bottom/top) hit
-        // the default material below: textured albedo, solid, opaque —
-        // their occlusion shape comes from get_voxel_shape_class. (Id 4 =
-        // upper plant halves is never voxelized at all.)
+        // Full-cube tinted/diffuse surfaces (block.10097)
         case 97u:
             mat.albedo = (max_of(fallback_color) > 0.01) ? fallback_color : vec3(0.75);
             mat.roughness = 0.85;

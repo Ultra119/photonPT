@@ -1,24 +1,7 @@
 #if !defined INCLUDE_LIGHTING_RT_PATH_TRACE
 #define INCLUDE_LIGHTING_RT_PATH_TRACE
 
-/*
---------------------------------------------------------------------------------
-
-  Photon Shader: PT Integrator
-  include/lighting/rt/path_trace.glsl:
-  Explicit path transport integrator on the Photon scene backend (P6)
-
-  Tasks:
-  - Explicit diffuse multi-bounce transport (1 to PT_BOUNCES).
-  - Voxel shadow next-event estimation (direct sun NEE) at each bounce hit.
-  - Thin-emitter pass-through and solid-block emission accumulation.
-  - Russian roulette path termination from bounce 2.
-  - GGX-VNDF specular sampling with explicit PDF contract.
-  - Independent of DDGI probe cache / voxel cache feedback.
-  - Strict finite / non-negative value validation.
-
---------------------------------------------------------------------------------
-*/
+// Multi-bounce diffuse path tracer for voxel scene geometry.
 
 #include "/include/utility/color.glsl"
 #include "/include/utility/geometry.glsl"
@@ -90,11 +73,7 @@ vec4 evaluate_path_trace(
     hit_source = RTGI_HIT_NONE;
 
 #if defined WORLD_OVERWORLD
-    // If the primary surface has no skylight access (enclosed interiors, caves),
-    // rays that escape the voxel volume cannot reach the sky dome legitimately;
-    // they escaped through frustum-culled walls or clipmap boundaries.
-    // 0.02 cleanly rejects vertex-interpolated lightmap bleed (< 0.3 vanilla level)
-    // while reaching full sky access by vanilla skylight level 2 (~0.13).
+    // Gated sky access: prevents escaped rays from leaking sky light in caves/interiors
     float sky_access = smoothstep(0.02, 0.08, receiver_skylight);
 #else
     float sky_access = 1.0;
@@ -135,9 +114,7 @@ vec4 evaluate_path_trace(
         L += hit.passed_emission * throughput;
 
         if (!hit.hit) {
-            // Ray escaped the voxel volume to the sky dome.
-            // If the receiver has no sky access (sealed interior, cave),
-            // escaped rays are geometric leaks through culled walls and receive zero sky radiance.
+            // Escaped ray: sample sky dome if receiver has sky access
             vec3 sky_radiance = texture(sky_map, project_sky(current_dir)).rgb
                 * (hit.transmittance * sky_access);
 
@@ -167,9 +144,7 @@ vec4 evaluate_path_trace(
             break;
         }
 
-        // Throughput continuation: Lambertian albedo and medium transmittance.
-        // Boost diffuse continuation throughput so indirect sunlight and bounce light
-        // penetrate deep into cave openings without dying in ~10 blocks (no blinding auto-exposure needed).
+        // Diffuse continuation throughput
         vec3 continuation_albedo = clamp01(pow(hit.albedo, vec3(0.8)) * 1.35);
         throughput *= continuation_albedo * hit.transmittance;
 

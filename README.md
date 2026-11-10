@@ -2,13 +2,12 @@
 
 <h1 align = "center">Photon Shaders</h1>
 
-<p align = "center">A gameplay-focused shader pack for Minecraft, with voxel ray-traced global illumination (RTGI)</p>
+<p align = "center">A gameplay-focused shader pack for Minecraft</p>
 
 ![Screenshot](docs/images/rainbow.png)
 
 ## Acknowledgments
 
-* [sixthsurge](https://github.com/sixthsurge/photon) - Photon, the shader pack this fork is based on
 * Menu translations: 
   * [NakiriRuri](https://github.com/NakiriRuri) and [OrzMiku](https://github.com/Orzmiku) - Chinese Simplified (China; Mandarin)
   * [ChunghwaMC](https://github.com/ChunghwaMC) - Chinese Traditional (Taiwan; Mandarin)
@@ -25,19 +24,18 @@
 * [Sledgehammer Games](https://www.sledgehammergames.com/) - Bloom downsampling method used in Call of Duty Advanced Warfare (described [here](http://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare))
 * http://momentsingrapics.de/ - Blue noise texture
 * [NASA Scientific Visualization Studio](https://svs.gsfc.nasa.gov/4851) - Galaxy image
-* SEUS PTGI and Minecraft-PTGI - studied as design references for the RTGI techniques (no code copied)
 
 ## Installation
 
-* Requires [Iris](https://irisshaders.dev/download) with compute shader and custom image support; OptiFine is not supported
-* Place the downloaded zip file in your `.minecraft/shaderpacks` folder
+* Photon can be used with [Iris](https://irisshaders.dev/download) (recommended) or [OptiFine](https://optifine.net/home)
+* Iris is a modern shader loader with far better performance, mod compatibility and developer features than OptiFine. Some features (Colored Lighting) will only work on Iris
+* Once you have your preferred shader loader installed, simply place the downloaded zip file in your `.minecraft/shaderpacks` folder
 
 ### Downloads
 * [Releases](https://modrinth.com/shader/photon-shader/versions) (recommended)
-* [Latest commit](https://github.com/Ultra119/photon/archive/refs/heads/main.zip)
+* [Lastest commit](https://github.com/sixthsurge/photon/archive/refs/heads/main.zip)
 
 ## Features
-* Voxel ray-traced global illumination (RTGI) with irradiance probes
 * Fully revamped sky, lighting and water 
 * Detailed clouds with many layers and cloud types
 * Immersive weather system providing different skies each day
@@ -58,8 +56,10 @@
 * AMD 
 * Intel 
 * **_NOT_** Apple Metal
+  * You may be able to get the shader pack to work by disabling some settings: try _SH Skylight_ and _Colored Shadows_.
 ### Shader loaders
-* Iris - modern versions with `COMPUTE_SHADERS` and `CUSTOM_IMAGES` support
+* Iris - version 1.5 and above
+* OptiFine - on Minecraft 1.16.5 and above
 ### Special mod support
 * [Distant Horizons](https://www.curseforge.com/minecraft/mc-mods/distant-horizons)
 * [Voxy](https://modrinth.com/mod/voxy)

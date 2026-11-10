@@ -72,23 +72,6 @@ const vec3[16] voxel_tint_color_table = vec3[16](
     vec3(0.7, 0.7, 0.7) // Light gray
 );
 
-// ---------------------------------------------------------------------------
-// S4b — emission calibrated to actual Minecraft light levels.
-//
-// The color table above keeps its COLORS (peak-normalized where used); its
-// artistic intensity multipliers are no longer a brightness source. Brightness
-// comes from the entry's real light level through the vanilla lightmap
-// response, so a light-15 emitter (glowstone, sea lantern, froglight...) is
-// the reference emitter and a redstone torch (L1) is as faint as it is in
-// vanilla, instead of the old palette*2.5 (glowstone at radiance 35, clipped
-// by RTGI_MAX_RADIANCE=8 into a pure binary firefly).
-//
-// Index = block_id - 32, matching block.10032..block.10079 in
-// block.properties. Entries marked (*) group decorative/non-emitting blocks
-// alongside a real emitter or encode artistic intent; they keep a faint
-// level instead of going fully dark.
-// ---------------------------------------------------------------------------
-
 const float[48] voxel_light_level_table = float[48](
      15.0, //  0 sea_lantern
      14.0, //  1 end_rod
@@ -127,12 +110,6 @@ const float[48] voxel_light_level_table = float[48](
      15.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.0
 );
 
-// Radiance of a light-15 emitter surface, times the user dial
-// (EMISSION_STRENGTH, 0..2). Anchored to the raster block-light response
-// (blocklight_scale = 6.0 at level 15), just under RTGI_MAX_RADIANCE so
-// legitimate emitter hits no longer saturate the per-ray firefly cap, and
-// below the sunlight base scale (7.0 * SUN_I) so emitters stay believable
-// next to daylight. Overridable from settings.glsl (exposed as a test knob).
 #ifndef EMISSION_ANCHOR
 #define EMISSION_ANCHOR 16.0
 #endif

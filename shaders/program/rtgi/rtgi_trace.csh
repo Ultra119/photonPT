@@ -1,17 +1,4 @@
-/*
---------------------------------------------------------------------------------
-
-  Photon Shader: PT
-  program/rtgi/rtgi_trace.csh:
-  Trace diffuse indirect GI rays (world-space voxel RT)
-
-  P0 -> P6: this pass is the temporary internal raw estimator for the shipped
-  PT path, not a second lighting mode and never a menu entry. Reconstruction
-  (P1-P3) is rebuilt against the raw signal it produces; P6 replaces the
-  estimator with the explicit integrator and deletes PT_RAW_ESTIMATOR with it.
-
---------------------------------------------------------------------------------
-*/
+// Trace diffuse indirect GI rays (world-space voxel RT)
 
 #include "/include/global.glsl"
 
@@ -27,14 +14,8 @@ const vec2 workGroupsRender = vec2(0.5, 0.5);
 layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(rgba16f) writeonly uniform image2D rtgi_raw_img;
-
-// P1: the state image's .b channel is the valid-path fraction of this frame's
-// rays. The temporal pass reads it and owns the other three channels; it must
-// never be read in this dispatch. Allocated only for the view that reads it.
 layout(rgba16f) writeonly uniform image2D rtgi_state_img;
 
-// Declared only when the diagnostic view is active, so the image is neither
-// allocated (see shaders.properties) nor written in normal play.
 #if GI_DEBUG == GI_DEBUG_HIT
 layout(rgba8) writeonly uniform image2D rtgi_hit_img;
 #endif
@@ -125,8 +106,6 @@ void main() {
     // Unpack surface data
     vec4 gbuf0 = texelFetch(colortex1, full_texel, 0);
     vec3 world_normal = decode_unit_vector(unpack_unorm_2x8(gbuf0.z));
-    // Vanilla skylight of the receiver (packed with blocklight in gbuffer0.w).
-    // Used to gate sky-origin GI so sealed interiors stay dark.
     float receiver_skylight = unpack_unorm_2x8(gbuf0.w).y;
 
 #if defined NORMAL_MAPPING
@@ -151,11 +130,9 @@ void main() {
 
     // Direct lighting & ambient colors encoded in colortex4 column 191
     vec3 direct_light_col = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
-    // Sky irradiance (row 1 of the same column): feeds the skylight-bounce
-    // term of voxel hit shading so skylit surfaces re-bounce like SEUS/PTGI.
+    // Sky irradiance feeds the skylight-bounce term of voxel hit shading.
     vec3 sky_irradiance_col = texelFetch(colortex4, ivec2(191, 1), 0).rgb;
 
-    // Ray budget (default 2 rays/pixel)
 #ifndef RTGI_RAY_COUNT
 #define RTGI_RAY_COUNT 2
 #endif
@@ -164,8 +141,6 @@ void main() {
     float valid_paths = 0.0;
 
 #if GI_DEBUG == GI_DEBUG_HIT
-    // Counts per estimator, normalised at the end so the view shows a
-    // proportion and RTGI_RAY_COUNT does not change the colour.
     vec3 hit_counts = vec3(0.0);
 #endif
 
@@ -196,7 +171,7 @@ void main() {
         }
 #endif
 
-        // Stage 7 Firefly suppression: limit extreme single-ray radiance spikes
+        // Firefly suppression
         float lum = dot(radiance.rgb, luminance_weights);
 #ifndef RTGI_MAX_RADIANCE
 #define RTGI_MAX_RADIANCE 24.0
@@ -205,9 +180,7 @@ void main() {
             radiance.rgb *= RTGI_MAX_RADIANCE / lum;
         }
 
-        // P1: a ray only counts as a sample if it produced finite, non-negative
-        // radiance. A NaN here would survive the averaging and poison every
-        // downstream moment, so it is excluded from the average as well.
+        // Exclude non-finite radiance
         bool path_valid = all(equal(radiance, radiance))
             && all(greaterThanEqual(radiance.rgb, vec3(0.0)));
 
@@ -217,8 +190,7 @@ void main() {
         }
     }
 
-    // Divide by the rays that actually contributed, so rejected paths do not
-    // darken the pixel; keep the fraction for the state contract.
+    // Divide by valid contributing paths
     float path_divisor = max(valid_paths, 1.0);
     vec4 final_radiance = accum_radiance * (1.0 / path_divisor);
     final_radiance.a = clamp01(final_radiance.a);

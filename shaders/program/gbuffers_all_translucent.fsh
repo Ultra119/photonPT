@@ -378,8 +378,6 @@ void main() {
     // Get light colors
 
     light_color = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
-    // Environment appearance for fog/media only; RT surface irradiance comes
-    // from traced GI/probes, never from this sky color or an SH ambient term.
     ambient_color = texelFetch(colortex4, ivec2(191, 1), 0).rgb;
 
     // Space conversions
@@ -575,9 +573,6 @@ void main() {
         decode_normal_map(normal_map, normal_tangent, material_ao);
 
         normal = tbn * normal_tangent;
-
-        // Keep raw light levels for shadow/SSS eligibility. Normal-map AO
-        // and directional lightmap gradients do not replace traced GI.
 #endif
 
 #ifdef SPECULAR_MAPPING

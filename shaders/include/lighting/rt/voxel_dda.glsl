@@ -23,7 +23,7 @@ vec3 safe_ray_dir(vec3 dir) {
     );
 }
 
-// Stage 5: Analytic Ray-AABB intersection for sub-block shapes.
+// Analytic Ray-AABB intersection for sub-block shapes.
 // Williams et al. slab method with voxel-entry normal fallback.
 bool intersect_sub_box(
     vec3 ray_start,
@@ -58,12 +58,7 @@ bool intersect_sub_box(
     return false;
 }
 
-// Point-in-solid test for a stored shape (mirrors test_voxel_shape_hit's
-// boxes). Used by probe relocation: a probe standing in the open half of a
-// partially-solid cell (above a bottom slab, below a top slab, beside a
-// fence post, inside a stair notch) must count as air instead of being
-// relocated away and zeroed — a zeroed probe blacks out its whole
-// trilinear footprint (the soft dark squares on inner-corner stairs).
+// Point-in-solid test for a stored shape
 bool voxel_shape_contains(uint shape_class, ivec3 voxel_coord, vec3 voxel_space_pos) {
     vec3 f = voxel_space_pos - vec3(voxel_coord);
     if (shape_class == VOXEL_SHAPE_SLAB_BOTTOM) {
@@ -197,24 +192,13 @@ struct VoxelHit {
     float sky_weight;
     // S4 emitter pass-through: emission gathered from thin (non-cube) emitters
     // along the path, already multiplied by the transmittance accumulated at
-    // the pass point. Consumers add it OUTSIDE their ×transmittance term —
-    // later glass along the ray must not attenuate light that entered the
-    // path in front of it. (Replaces the dead Step-9 `accumulated_light`
-    // point-light field remnant.)
+    // Emission accumulated from non-solid emitters along the ray
     vec3 passed_emission;
     vec3 albedo;
     bool is_emitter;
 };
 
-// Camera-independent sun visibility: march the hit level's voxel grid toward
-// the light until an occluder or the distance budget. This replaces the raster
-// cascade lookup: Iris shadowModelView/shadowProjection describe CASCADE 0 — a
-// small camera-fitted box (shadowIntervalSize = 2.0) that returned
-// "shadowed" everywhere outside it. That box edge followed the camera frustum
-// (brightness steps and a ~5-block camera-locked line on walls/floor when the
-// view pitch changed), raster shadow seams leaked sun at grazing angles, and
-// every bounce beyond the box was silently killed. A voxel march is stable in
-// world space and occludes against the same geometry the GI ray sees.
+// Voxel march for direct sun shadow visibility
 const float voxel_sun_shadow_dist = 48.0;
 const int voxel_sun_shadow_max_steps = 48;
 
@@ -273,10 +257,7 @@ float trace_sun_visibility(
                 // Glass/tinted materials are non-solid in the material table
                 // and are skipped, matching the main loop's transmission.
                 if (mat.is_solid || sample_data.is_emitter) {
-                    // Shape-aware occlusion (sub-box), same contract as the
-                    // ray march: a 1/16 carpet cover or a thin fence post no
-                    // longer shadows its whole voxel cell for direct sun.
-                    // Coarse levels stay conservative full cubes.
+                    // Shape-aware occlusion test
                     uint shape = (level == 0) ? sample_data.shape_class : VOXEL_SHAPE_CUBE;
                     float shape_t;
                     vec3 shape_n;
@@ -305,10 +286,6 @@ float trace_sun_visibility(
 
     return 1.0;
 }
-
-// ---------------------------------------------------------------------------
-// R7 nested clipmap traversal
-// ---------------------------------------------------------------------------
 
 VoxelHit make_miss_voxel_hit(vec3 ray_origin_scene, vec3 ray_dir, float max_dist) {
     VoxelHit result;
@@ -353,17 +330,10 @@ void shade_voxel_hit(
     }
     vec3 sun_irradiance = direct_sun_color * (sun_vis * NoL);
 
-    // Skylight bounce is naturally gathered by the path tracer
-    // through rays escaping openings to the sky dome with true geometrical solid
-    // angles. The legacy 1D vertical (0,1,0) march erroneously injected 100% of
-    // full outdoor hemispherical sky irradiance onto any surface under a narrow
-    // slit or window, causing massive artificial color bounce on unlit floors (reverted to 75c8382).
-
     vec3 bounce_albedo = mat.albedo;
 
     // Physical dielectric Fresnel (~4% broadband specular reflection) and bounce saturation
-    // control: prevents synthetic digital pixel-art textures (e.g. wool, carpet) from
-    // causing unnatural neon color bleeding while preserving rich bounce color and white fill.
+    // control: reduce the albedo's saturation to avoid GI color bleeding and over-saturation
 #ifndef GI_BOUNCE_SATURATION
 #define GI_BOUNCE_SATURATION 0.75
 #endif
@@ -373,8 +343,6 @@ void shade_voxel_hit(
 
     result.albedo = bounce_albedo;
 
-    // Solid voxels never inject analytic block ambient. Emission is
-    // intrinsic radiance and is not divided by pi.
     vec3 emission_radiance = mat.emission;
 
 #ifndef SUN_INDIRECT_BOOST
@@ -393,10 +361,7 @@ void shade_voxel_hit(
     result.radiance = emission_radiance + bounce_radiance;
 }
 
-// Trace one clipmap level. Distances are world blocks from the original ray
-// origin. level_exit_world reports where the ray leaves this level's cube, so
-// the next coarser level can start outside the finer coverage and never shade
-// the same surface twice.
+// Trace one clipmap level
 VoxelHit trace_voxel_level(
     usampler3D voxel_grid,
     int level,
@@ -418,15 +383,7 @@ VoxelHit trace_voxel_level(
     vec3 inv_dir_level = 1.0 / dir_level;
     float max_dist_level = max(0.0, max_dist_world - t_start_world) / scale;
 
-    // Receiver-plane origin offset (SEUS concept, modernized — no parallax
-    // term: the RT path has no per-pixel POM data, so a bounded buried-start
-    // escape below replaces SEUS's parallax retraction). Clearance off the
-    // receiver plane grows toward grazing rays, where the same positional
-    // error maps to a much larger error along a near-parallel ray; the
-    // along-ray epsilon scales with the path budget so DDA tie-breaks at
-    // face/corner seams never repeat exactly. The per-ray dither (frame-varying
-    // for per-pixel traces, per-ray-index and frame-stable for probe updates)
-    // keeps seam leaks decorrelated across frames.
+    // Offset ray start to avoid self-intersection.
     vec3 start_scene = base_scene
         + dda_dir * (0.015 + 0.0001 * max_dist_world + 0.008 * dither);
     if (level == 0) {
@@ -471,12 +428,7 @@ VoxelHit trace_voxel_level(
     vec3 step_dir = sign(dir_level);
     vec3 delta_t = abs(inv_dir_level);
     vec3 t_max = (step_dir * (vec3(current_voxel) - start_level) + step_dir * 0.5 + 0.5) * delta_t;
-    // Entry face of the first voxel: the axis whose cube-boundary crossing
-    // achieved tenter. A zero mask made first-iteration hits use
-    // -sign(dir) — an unnormalized diagonal — as the shading normal,
-    // producing over-bright garbage NoL exactly at corners. The mask is
-    // overwritten with the next step axis before the first t_max update, so
-    // this only feeds the entry-normal path.
+
     vec3 mask;
     if (tenter == tnear.x) mask = vec3(1.0, 0.0, 0.0);
     else if (tenter == tnear.y) mask = vec3(0.0, 1.0, 0.0);
@@ -497,11 +449,6 @@ VoxelHit trace_voxel_level(
                 if (sample_data.block_id != 0u) {
                 VoxelMaterial mat = get_voxel_material(sample_data.block_id, sample_data.color);
                 if (level > 0) {
-                    // Coarse clipmap cells are occupancy only. imageAtomicMax
-                    // lets a single torch/lamp block ID win the whole 2^3/4^3
-                    // cell; shading that cell with the emitter's palette
-                    // radiance would turn one distant light into a giant
-                    // emissive cube (popping far-field fireflies).
                     mat.emission = vec3(0.0);
                 }
                 if (sample_data.block_id >= 81u && sample_data.block_id <= 96u) {
@@ -512,22 +459,9 @@ VoxelHit trace_voxel_level(
                     float hit_t;
                     vec3 hit_norm;
                     vec3 entry_norm = (dot(mask, mask) > 0.5) ? (-mask * step_dir) : -sign(dir_level);
-                    // Fine level keeps sub-block shapes. Coarse cells are
-                    // conservative occupancy cubes; their payload is a
-                    // representative material, not a sum of emitter power.
+
                     uint shape = (level == 0) ? sample_data.shape_class : VOXEL_SHAPE_CUBE;
-                    // Thin emitters (torch, lantern, end rod, glow lichen, ...)
-                    // are stored with an approximate half-cell shape sniffed
-                    // from their cross-model geometry. Gating emission
-                    // collection on that half made the glow leave the cell
-                    // only through its occupied half: floor patches whose rays
-                    // crossed the open half of the emitter cell stayed dark —
-                    // a fake slab-shaped shadow under an adjacent half-block —
-                    // while patches whose rays crossed the occupied half blew
-                    // out along hard cell-aligned bands. Collect over the
-                    // whole emitter cell (full-cell test) and still pass
-                    // through, so the emitter never terminates the ray. Cube
-                    // emitters keep their stored shape and still occlude.
+                    // Thin emitters
                     bool thin_emitter = (sample_data.is_emitter && shape != VOXEL_SHAPE_CUBE);
                     bool did_hit = test_voxel_shape_hit(
                         thin_emitter ? VOXEL_SHAPE_CUBE : shape,
@@ -536,17 +470,7 @@ VoxelHit trace_voxel_level(
                     );
                     if (did_hit) {
                         if (thin_emitter) {
-                            // S4 emitter pass-through (SEUS ID-241 semantics,
-                            // re-deriving the never-wired point-light hook):
-                            // thin emitters — torches, lanterns, glow lichen,
-                            // end rods, chains — contribute their emission to
-                            // the viewer and do NOT terminate the ray; the
-                            // path continues to the geometry behind them, so
-                            // a torch no longer blocks its own light and
-                            // probe rays near emitters keep collecting the
-                            // scene instead of dying at the flame. Emission
-                            // is pre-multiplied by the transmittance so far
-                            // and is reported through passed_emission.
+                            // Thin emitter pass-through: contribute emission without terminating the ray.
                             result.passed_emission +=
                                 mat.emission * ray_transmittance;
                         } else {
@@ -582,10 +506,7 @@ VoxelHit trace_voxel_level(
     return result;
 }
 
-// Shared RT scene query: nested clipmaps, finest level first. A ray is shaded
-// once, at the first opaque/emissive hit across the stack. Glass transmittance
-// is carried across level boundaries; coarser levels begin outside the finer
-// cube to avoid duplicate surface hits and duplicate emitter power.
+// Shared RT scene query
 VoxelHit trace_voxel_dda(
     usampler3D voxel_grid,
     usampler3D voxel_mid,
@@ -641,7 +562,7 @@ VoxelHit trace_voxel_dda(
     return result;
 }
 
-// Stage 5: Fast shadow / occlusion test (terminates on first opaque sub-box hit)
+// Fast shadow / occlusion test (terminates on first opaque sub-box hit)
 bool trace_any_hit(
     usampler3D voxel_grid,
     vec3 ray_origin_scene,

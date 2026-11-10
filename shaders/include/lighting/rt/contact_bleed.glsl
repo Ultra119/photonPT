@@ -1,29 +1,7 @@
 #if !defined INCLUDE_LIGHTING_RT_CONTACT_BLEED
 #define INCLUDE_LIGHTING_RT_CONTACT_BLEED
 
-/*
---------------------------------------------------------------------------------
-
-  Photon Shader: Native Voxel RTGI
-  include/lighting/rt/contact_bleed.glsl:
-  Screen-space contact diffuse bleed for direct sunlight on coplanar surfaces.
-
-  On flat surfaces (such as walls and floors), hemisphere path tracing cannot
-  bounce light onto the same plane because the surface horizon has cos(theta) = 0
-  and rays point away from the plane into 3D volume.
-  
-  In reality, microscopic roughness, dipole subsurface scattering, and near-field
-  contact bounce cause direct sunlight to scatter laterally across the surface,
-  creating a soft, illuminated halo around direct sunbeams ("whitening around the
-  direct rays").
-
-  This pass gathers high-energy direct sunlight from neighboring screen pixels
-  that share the same geometric tangent plane and normal, injecting the lateral
-  diffuse scatter into the raw RTGI buffer where it is temporally stabilized by
-  SVGF and smoothed by the à-trous wavelet filter.
-
---------------------------------------------------------------------------------
-*/
+// Screen-space contact diffuse scatter for direct sunlight on coplanar surfaces.
 
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/space_conversion.glsl"
@@ -102,12 +80,12 @@ vec4 gather_contact_diffuse_bleed(
         vec4 tap_gbuf0 = texelFetch(colortex1, tap_texel, 0);
         vec3 tap_normal = decode_unit_vector(unpack_unorm_2x8(tap_gbuf0.z));
 
-        // 1. Normal alignment: must be coplanar with the same facing
+        // Normal alignment: must be coplanar with the same facing
         if (dot(world_normal, tap_normal) < 0.85) {
             continue;
         }
 
-        // 2. Skylight access check: neighbor must have skylight
+        // Skylight access check: neighbor must have skylight
         float tap_skylight = unpack_unorm_2x8(tap_gbuf0.w).y;
         if (tap_skylight < 0.02) {
             continue;
@@ -117,20 +95,20 @@ vec4 gather_contact_diffuse_bleed(
         vec3 tap_view = screen_to_view_space(tap_screen, true);
         vec3 tap_scene = view_to_scene_space(tap_view);
 
-        // 3. Point-to-plane distance: tap must lie on the tangent plane of receiver
+        // Point-to-plane distance: tap must lie on the tangent plane of receiver
         vec3 delta = tap_scene - scene_pos;
         float plane_dist = abs(dot(world_normal, delta));
         if (plane_dist > 0.18) {
             continue;
         }
 
-        // 4. Lateral distance on the surface
+        // Lateral distance on the surface
         float lateral_dist = length(delta - world_normal * dot(world_normal, delta));
         if (lateral_dist > COPLANAR_BLEED_RADIUS || lateral_dist < 0.04) {
             continue;
         }
 
-        // 5. Check direct sunlight visibility at neighbor
+        // Check direct sunlight visibility at neighbor
         float tap_NoL = max(0.0, dot(tap_normal, l_dir));
         if (tap_NoL <= 0.0) {
             continue;
@@ -142,7 +120,7 @@ vec4 gather_contact_diffuse_bleed(
             continue;
         }
 
-        // 6. Neighbor is hit by direct sun: extract albedo and apply dielectric Fresnel & saturation control
+        // Neighbor is hit by direct sun: extract albedo and apply dielectric Fresnel & saturation control
         vec2 tap_albedo_rg = unpack_unorm_2x8(tap_gbuf0.x);
         float tap_albedo_b = unpack_unorm_2x8(tap_gbuf0.y).x;
         vec3 tap_albedo = vec3(tap_albedo_rg, tap_albedo_b);

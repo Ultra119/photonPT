@@ -46,19 +46,6 @@ bool is_voxel_terrain_stage() {
 }
 
 uint get_voxel_shape_class(uint block_id, vec3 mid_block_attr, vec3 normal) {
-    // Deterministic per-class shapes (block.10097-100101). These classes are
-    // homogeneous — every face of the cell writes the same shape — so the
-    // imageAtomicMax word can never flip-flop between geometric guesses:
-    // stairs used to be slab-sniffed (their y=0.5 tread face looks exactly
-    // like a bottom slab), leaving one half of every stair cell open and
-    // leaking light through closed staircases.
-    // Straight-stair boxes per facing x half (block.10098/10104-10110).
-    // `facing` = the tall/full side of the stair (vanilla model ground
-    // truth, see voxel_constants): bottom stairs = slab + tall-side arm up
-    // top; upside-down stairs = top slab + tall-side arm below. This closes
-    // the riser again (turn-12 slabs reopened staircase light flooding)
-    // while leaving the front notch open, so corner probes stay valid —
-    // the turn-12 shape-aware relocation handles the rest.
     if (block_id == 98u) {
         return VOXEL_SHAPE_STAIRS_B_N;
     }
@@ -84,30 +71,26 @@ uint get_voxel_shape_class(uint block_id, vec3 mid_block_attr, vec3 normal) {
         return VOXEL_SHAPE_STAIRS_T_W;
     }
     if (block_id == 111u) {
-        // Generic solid for unassigned terrain (the 0u / >127u remap
-        // target): assume a full cube, matching the old stone-class
-        // behaviour.
+        // Generic solid for unassigned terrain
         return VOXEL_SHAPE_CUBE;
     }
     if (block_id == 112u) {
-        return VOXEL_SHAPE_SLAB_BOTTOM; // block.10112, slabs type=bottom
+        return VOXEL_SHAPE_SLAB_BOTTOM;
     }
     if (block_id == 113u) {
-        return VOXEL_SHAPE_SLAB_TOP; // block.10113, slabs type=top
+        return VOXEL_SHAPE_SLAB_TOP;
     }
     if (block_id == 99u) {
-        return VOXEL_SHAPE_PANE_OR_FENCE; // fences: thin center post only
+        return VOXEL_SHAPE_PANE_OR_FENCE;
     }
     if (block_id == 100u) {
-        return VOXEL_SHAPE_COVER; // carpets, plates, snow, daylight sensor
+        return VOXEL_SHAPE_COVER;
     }
     if (block_id == 101u) {
-        return VOXEL_SHAPE_SLAB_BOTTOM; // beds (~9/16 ≈ half block)
+        return VOXEL_SHAPE_SLAB_BOTTOM;
     }
     if (block_id == 103u) {
-        // Wooden slabs: geometric slab-sniffing can't tell which half the
-        // model occupies reliably (mid-block vertex test), so stay a
-        // conservative full cube — no leaks, status-quo occlusion.
+        // Wooden slabs
         return VOXEL_SHAPE_CUBE;
     }
     if (block_id == 2u || block_id == 3u || block_id == 4u || block_id == 14u || block_id == 15u) {
@@ -124,11 +107,7 @@ uint get_voxel_shape_class(uint block_id, vec3 mid_block_attr, vec3 normal) {
         }
     }
 
-    // Half-slabs:
-    // mid_block_attr = (midBlock - vertex) * 64.0.
-    // For a cut face at y = 0.5, mid_block_attr.y is close to 0.0.
-    // Normal pointing UP (normal.y > 0.3) -> top of bottom slab.
-    // Normal pointing DOWN (normal.y < -0.3) -> bottom of top slab.
+    // Half-slabs
     if (abs(mid_block_attr.y) < 4.0) {
         if (normal.y > 0.3) {
             return VOXEL_SHAPE_SLAB_BOTTOM;
@@ -153,11 +132,6 @@ uint get_voxel_shape_class(uint block_id, vec3 mid_block_attr, vec3 normal) {
 bool should_voxelize(uint block_id) {
     bool is_transparent_block = (block_id == 1u || block_id == 18u || block_id == 28u || block_id == 30u || block_id == 80u);
     bool is_emitter = (32u <= block_id && block_id < 80u && block_id != 58u && block_id != 63u);
-    // 4 = upper halves of two-block-tall plants (block.10004). The id is
-    // also the vertex material MATERIAL_TALL_PLANTS_UPPER (wind sway,
-    // plant light handling), so it must KEEP its id — the phantom solid
-    // "colored shadow" cube is fixed by never voxelizing it here instead.
-    // Unassigned terrain remaps to 111 (generic solid), not 4.
     bool is_non_solid = (block_id == 2u || block_id == 3u || block_id == 4u || block_id == 14u || block_id == 15u || block_id == 58u);
     bool is_stained_glass = (block_id >= 81u && block_id <= 96u);
 
@@ -184,8 +158,7 @@ void update_rt_voxel_grid(
     vec3 world_pos = scene_pos + cameraPosition;
 
     // Remap 0u (default unassigned terrain like stone, dirt, deepslate) to
-    // the generic solid ID 111 — NOT 4: id 4 is the tall-plant-upper
-    // material and must stay unvoxelized.
+    // the generic solid ID 111
 #if !defined PROGRAM_GBUFFERS_WATER
     if (block_id == 0u) {
         block_id = 111u;
@@ -196,9 +169,7 @@ void update_rt_voxel_grid(
     if (19u <= block_id && block_id < 23u) block_id = 46u;
     if (23u <= block_id && block_id < 27u) block_id = 58u;
 
-    // The packed voxel payload has a 7-bit block ID. Current IDs stop at 113;
-    // map anything unexpected to generic solid 111 instead of wrapping into
-    // emitter IDs (and never to 4 — that is the tall-plant-upper material).
+    // The packed voxel payload has a 7-bit block ID
     if (block_id > 127u) {
         block_id = 111u;
     }
@@ -217,9 +188,6 @@ void update_rt_voxel_grid(
 
         vec3 voxel_albedo = is_emitter ? get_voxel_light_color(block_id) : linear_albedo;
         // Only actual light-emitting blocks (torches, lanterns, glowstone, lava)
-        // store block light in the voxel grid. Solid blocks (stone, wood, quartz, etc.)
-        // must NEVER store vanilla lightmap: because voxel cells lack face orientation,
-        // any light on an exterior face (roof, outer wall) bleeds through to the interior.
         float voxel_block_light = is_emitter ? 1.0 : 0.0;
         uint shape_class = get_voxel_shape_class(block_id, mid_block_attr, gl_Normal);
 
@@ -231,11 +199,7 @@ void update_rt_voxel_grid(
             is_translucent,
             is_emitter
         );
-        // Atomic max makes the final voxel independent of vertex write order.
-        // The packed layout puts block ID in the high bits, so a solid /
-        // higher-ID voxel always wins over air. Coarse levels reuse the same
-        // representative payload as conservative occupancy cubes; they do not
-        // sum emitter power across the blocks folded into one coarse cell.
+
         for (int level = 0; level < RT_COVERAGE_LEVELS; ++level) {
             float scale = rt_clip_scale(level);
             vec3 local = (world_pos - rt_clip_origin_world(level)) / scale;

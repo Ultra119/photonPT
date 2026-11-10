@@ -382,10 +382,6 @@ void main() {
     decode_normal_map(normal_map, normal, material_ao);
 
     normal = tbn * normal;
-
-    // Material AO and lightmap gradients are not indirect-light substitutes.
-    // RTGI/probes own surface irradiance; raw light levels below remain only
-    // shadow/SSS eligibility signals.
 #endif
 
 #if defined NO_NORMAL

@@ -1,14 +1,7 @@
 #if !defined INCLUDE_LIGHTING_RT_RT_AO
 #define INCLUDE_LIGHTING_RT_RT_AO
 
-/*
- * PT contact occlusion.
- *
- * Short world-space visibility rays supplement the occlusion already present
- * in traced GI. This is an artistic direct-light/contact term, not a second
- * indirect-lighting estimator: its result must not multiply RTGI or probes.
- * Missing voxel coverage is unoccluded, never an ambient-light fallback.
- */
+// Short-range voxel contact ambient occlusion.
 
 #include "/include/utility/geometry.glsl"
 #include "/include/utility/random.glsl"

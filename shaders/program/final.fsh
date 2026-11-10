@@ -56,11 +56,6 @@ uniform float far;
 #endif
 
 #if DEBUG_VIEW == DEBUG_VIEW_GI
-// space_conversion.glsl refers to its uniforms inside function bodies, so every
-// one of them must be declared even for functions this view never calls, and a
-// uniform may only be declared once in a translation unit. The DISTANCE_VIEW
-// block above declares exactly this set, so mirror it under the opposite
-// condition rather than duplicating it.
 #ifndef DISTANCE_VIEW
 uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
@@ -93,16 +88,11 @@ uniform sampler2D rtgi_hit_sampler;
 #if GI_DEBUG == GI_DEBUG_REJECT
 uniform sampler2D rtgi_reject_sampler;
 #endif
-// Both the variance view and the P1 sample-count view read the aux image the
-// temporal pass ping-pongs between.
-// VARIANCE and SPP read the packed moments; BYPASS reads the moments and
-// the radiance, to rebuild the convergence gates the filter used.
 #if GI_DEBUG == GI_DEBUG_VARIANCE || GI_DEBUG == GI_DEBUG_SPP || GI_DEBUG == GI_DEBUG_BYPASS
 uniform sampler2D rtgi_sky_accum_sampler;
 uniform sampler2D rtgi_sky_history_sampler;
 #endif
 #if GI_DEBUG == GI_DEBUG_RESET
-// Single-buffered P1 state, written by rtgi_temporal earlier in the same frame.
 uniform sampler2D rtgi_state_sampler;
 #endif
 
@@ -199,8 +189,6 @@ void main() {
 #elif DEBUG_VIEW == DEBUG_VIEW_WEATHER
     debug_weather(fragment_color);
 #elif DEBUG_VIEW == DEBUG_VIEW_GI
-    // The PT-only fork always allocates the RTGI buffers, so there is no
-    // "GI disabled" case to signal with a magenta screen any more.
     fragment_color = gi_debug_view(texel, uv, fragment_color);
     fragment_color = gi_debug_stamp_swatch(fragment_color, texel);
 #endif

@@ -1,28 +1,11 @@
 #if !defined INCLUDE_DEBUG_GI_DEBUG
 #define INCLUDE_DEBUG_GI_DEBUG
 
-// Self-contained: the voxel views need the pack/unpack helpers and the radiance
-// views need srgb_eotf(). Both have include guards, so this is free.
 #include "/include/utility/color.glsl"
 #include "/include/lighting/voxel/voxel_storage.glsl"
-// The P1 state views read the same contract the temporal pass writes.
 #include "/include/lighting/rt/pt_state.glsl"
 
-// GI debug view encoding.
-//
-// Everything here is inert unless GI_DEBUG != GI_DEBUG_OFF. The values are
-// defined in settings.glsl so that shaders.properties can gate image
-// allocation on the same setting; when the option is OFF the debug images are
-// not declared at all, so they cost no memory and no bandwidth.
-//
-// Display contract: each encoder returns a value already in display space.
-// final.fsh does not apply display_eotf() to these, exactly like the existing
-// DEBUG_VIEW_SAMPLER path, so the colours below are what the user sees.
-
-// Distinct, roughly evenly-spaced hues. A hash gives random colours where two
-// neighbouring block IDs can land on the same hue; a fixed palette guarantees
-// that IDs 1 and 2 are always distinguishable, which is what makes holes in the
-// voxelization readable.
+// GI debug view encoding
 const vec3 gi_debug_palette[16] = vec3[16](
     vec3(0.20, 0.20, 0.20), vec3(0.90, 0.20, 0.20), vec3(0.20, 0.80, 0.20),
     vec3(0.95, 0.85, 0.20), vec3(0.25, 0.45, 0.95), vec3(0.85, 0.35, 0.85),
@@ -43,16 +26,8 @@ vec3 gi_debug_tonemap(vec3 radiance) {
     return srgb_eotf(mapped);
 }
 
-// Air is black; solid voxels get a palette colour; light-only voxels (block_id
-// 0 but block_light > 0) get a dim white so they are not mistaken for air.
 #if GI_DEBUG == GI_DEBUG_COVERAGE
-// R7 coverage view. Hue selects the finest active clipmap level that owns the
-// surface (red/green/blue = fine/medium/coarse). Brightness distinguishes a
-// populated voxel record from an in-bounds cell with no record at the sampled
-// point (air, non-voxelized material, or terrain not submitted to the capture
-// passes). Yellow tint marks the owning level's boundary band; magenta means
-// outside every active clipmap. This view must not fall back to a coarser level
-// when the owning fine cell is empty: the tracer does not do that either.
+// Clipmap coverage: red = fine, green = mid, blue = coarse.
 vec3 gi_debug_coverage(vec3 world_pos) {
     int level = rt_clip_finest_containing_level(world_pos);
     if (level < 0) return vec3(0.6, 0.0, 0.6);
@@ -97,9 +72,7 @@ vec3 gi_debug_voxel_id(uint packed) {
     return gi_debug_palette_color(voxel.block_id);
 }
 
-// R = block light, G = sky light. Both are what the DDA accumulates, not the
-// value after any attenuation, so a gradient here means the light field itself
-// varies and not that the ray path is thinning out.
+// R = block light, G = sky light
 vec3 gi_debug_voxel_light(uint packed) {
     VoxelSample voxel = unpack_voxel_data(packed);
     if (voxel.is_emitter) {
@@ -119,14 +92,7 @@ vec3 gi_debug_voxel_albedo(uint packed) {
     return srgb_eotf(voxel.color);
 }
 
-// Ray hit source. Written by rtgi_trace.csh into the R/G/B channels.
-//
-//   R = fraction of rays resolved by screen space (SSGI)
-//   G = fraction resolved by the voxel DDA
-//   B = fraction that escaped to sky
-//
-// The PT path has no screen-space GI partition. R stays zero; G is voxel-surface
-// transport and B is an explicit directional sky-map miss.
+// Ray hit source: R = screen-space, G = voxel DDA, B = sky
 vec3 gi_debug_hit_mask(vec4 hit) {
     float total = hit.r + hit.g + hit.b;
     if (total <= 0.0) {
@@ -135,19 +101,11 @@ vec3 gi_debug_hit_mask(vec4 hit) {
     return hit.rgb / total;
 }
 
-// Temporal history decision. rtgi_temporal.csh writes 1.0 in R when the
-// reprojected history was rejected (disocclusion or depth mismatch) and 1.0 in
-// G when it was accepted. Intentionally binary: a partial acceptance is the
-// interesting case and shows as yellow.
+// Temporal history decision
 vec3 gi_debug_reject_mask(vec4 reject) {
     return vec3(reject.r, reject.g, 0.0);
 }
 
-// Diverging colour map for the convergence view. Neutral grey means the
-// accumulated history and the current raw estimate agree; red means the new
-// estimate is brighter, blue means darker. A converged static image is close to
-// uniform grey; a view-dependent estimator stays coloured no matter how long
-// you wait.
 vec3 gi_debug_spread(vec3 raw, vec3 accumulated) {
     vec3 delta = raw - accumulated;
     float magnitude = clamp01(dot(delta, delta) * 4.0);
@@ -159,11 +117,6 @@ vec3 gi_debug_spread(vec3 raw, vec3 accumulated) {
     return mix(vec3(0.5), sign_colour * magnitude * 3.0, clamp01(magnitude * 3.0));
 }
 
-// Box filter for display only. The hit and reject images carry one sample per
-// ray, so at RTGI_RAY_COUNT=2 every texel is 0 / 0.5 / 1 per channel and the
-// raw view is pure binary noise. Averaging a 3x3 neighbourhood makes the
-// spatial structure visible without touching the buffer itself, which is what
-// the acceptance criterion ("interpretable") actually asks for.
 vec3 gi_debug_smooth_3x3(sampler2D source, vec2 uv) {
     ivec2 size = textureSize(source, 0);
     ivec2 base = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
@@ -176,11 +129,7 @@ vec3 gi_debug_smooth_3x3(sampler2D source, vec2 uv) {
     return sum * (1.0 / 9.0);
 }
 
-// A solid swatch in the bottom-left corner identifying the active view.
-//
-// Without it, a screenshot cannot prove which view produced it. That matters:
-// "the three voxel views look the same" is ambiguous between a broken encoder
-// and an option that did not switch, and this settles it in one glance.
+// Corner swatch identifying active view.
 const vec3 gi_debug_swatch_size = vec3(24.0);
 
 vec3 gi_debug_view_swatch() {
@@ -195,9 +144,6 @@ vec3 gi_debug_view_swatch() {
 #elif GI_DEBUG == GI_DEBUG_REJECT
     return vec3(1.0, 1.0, 1.0);
 #elif GI_DEBUG == GI_DEBUG_VOXEL_ID
-    // Deliberately not palette index 4 (0.25, 0.45, 0.95): that is exactly the
-    // colour stone voxels get, and a corner swatch identical to the content it
-    // labels is worse than no swatch.
     return vec3(0.0, 1.0, 1.0);
 #elif GI_DEBUG == GI_DEBUG_VOXEL_LIGHT
     return vec3(1.0, 1.0, 0.0);
@@ -227,25 +173,11 @@ vec3 gi_debug_stamp_swatch(vec3 color, ivec2 texel) {
         : color;
 }
 
-// ---------------------------------------------------------------------------
-//   View dispatcher
-// ---------------------------------------------------------------------------
-//
-// Requires the includer to declare, under DEBUG_VIEW == DEBUG_VIEW_GI:
-//   depthtex1, voxel_sampler, rtgi_{raw,history,accum,filtered}_sampler,
-//   cameraPosition, frameCounter, near, far, gbufferProjectionInverse,
-//   gbufferModelViewInverse, and (for GI_DEBUG_HIT/REJECT) the matching
-//   rtgi_{hit,reject}_sampler. final.fsh does exactly this.
-//
-// Every branch is selected at compile time, so with GI_DEBUG == GI_DEBUG_OFF
-// this compiles down to `return fallback` and no sampler is read.
+// View dispatcher
 vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
 #if GI_DEBUG == GI_DEBUG_OFF
     return fallback;
 #else
-    // RTGI images cover the same uv space as the framebuffer, at
-    // RTGI_RESOLUTION scale, so the same coordinate transform that
-    // diffuse_lighting.glsl uses for the filtered buffer applies to all of them.
     vec2 rtgi_uv = taau_framebuffer_uv(uv);
 
     // The temporal pass ping-pongs: ping writes accum, !ping writes history.
@@ -269,7 +201,6 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     float m2 = aux_sample.r;
     float variance = max(0.0, m2 - m1 * m1);
     float rel_std_dev = sqrt(variance) / (m1 + 0.05);
-    // Cold-to-hot colormap: blue (converged / low variance) -> green -> yellow -> red (high variance)
     vec3 col_blue = vec3(0.0, 0.25, 0.95);
     vec3 col_green = vec3(0.1, 0.85, 0.25);
     vec3 col_yellow = vec3(0.95, 0.90, 0.10);
@@ -280,29 +211,14 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
                    : mix(col_yellow, col_red, (t_var - 0.66) * 3.0);
     return var_color;
 #elif GI_DEBUG == GI_DEBUG_SPP
-    // Accumulated samples per pixel, 0..RTGI_SPP_CAP, as a cold-to-hot ramp.
-    // This is the count the temporal pass actually blends with (alpha =
-    // spp / count), so a field that never warms up here is a field that is
-    // being reset every frame, whatever the picture looks like.
-    //
-    // Sampled, not fetched: the temporal pass only writes texels below
-    // target_res, and a bilinear fetch past it would read never-written
-    // memory. The RTGI images clamp to edge, which the temporal pass's own
-    // neighbourhood search relies on too.
+    // Accumulated samples per pixel (0..RTGI_SPP_CAP).
     vec4 spp_aux = ping ? texture(rtgi_sky_accum_sampler, rtgi_uv)
                         : texture(rtgi_sky_history_sampler, rtgi_uv);
     float spp = unpack_sky_count(spp_aux.g).y;
     float spp_t = clamp01(spp / max(float(RTGI_SPP_CAP), 1.0));
     return mix(vec3(0.0, 0.15, 0.45), vec3(1.0, 0.85, 0.20), spp_t);
 #elif GI_DEBUG == GI_DEBUG_RESET
-    // Why the temporal pass reset this pixel. Eleven distinct colours, one
-    // PT_RESET_* reason, so the whole invalidation story of a frame is visible
-    // at once: a camera pan shows CAMERA everywhere, a resize shows FIRST, a
-    // healthy still frame goes NONE within a couple of dozen frames.
-    // Point-sampled, like every other packed field in this pack: the .r
-    // channel is a reason CODE, and a bilinear read of it averages 3 with 9
-    // and reports a reason that was never written -- which is what painted the
-    // screen-fixed pink/purple bands between two real reasons.
+    // Temporal reset reason visualization.
     ivec2 state_size = textureSize(rtgi_state_sampler, 0);
     ivec2 state_texel = clamp(
         ivec2(rtgi_uv * vec2(state_size)),
@@ -334,29 +250,7 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     }
     return vec3(0.00, 0.70, 0.65);              // SPATIAL: fallback gather
 #elif GI_DEBUG == GI_DEBUG_BYPASS
-    // How much of the a-trous pyramid this pixel is paying for.
-    //
-    // The two wide passes (stride 8 and stride 4) are faded out by
-    // convergence = count_ramp * se_gate, and the two gates ask different
-    // questions: the count ramp asks "has this pixel been accumulating long
-    // enough", the SE gate asks "is the estimate actually settled". Three
-    // states, because the remedy for each is different:
-    //
-    //   blue = wide passes off; the pixel keeps its own value (sharp)
-    //   red  = wide passes on, SE gate shut: the estimate is still noisy at
-    //          this sample count, i.e. a heavy-tailed emitter term
-    //   grey = wide passes on, count ramp low: not enough history yet
-    //
-    // Read it next to GI_DEBUG_VARIANCE. A lava pool should be a red island in
-    // a blue field. A grey field that never turns blue is the temporal pass
-    // resetting every frame, which GI_DEBUG_RESET will name; a red field that
-    // stays red at a full sample count is the firefly term, which no amount of
-    // filtering can converge and only emitter importance sampling (P6) will
-    // remove.
-    //
-    // Sampled, not fetched: the temporal pass only writes texels below
-    // target_res, and a bilinear fetch past it would read memory that was
-    // never written.
+    // Filter convergence bypass debug visualization.
     vec4 bp_aux = ping ? texture(rtgi_sky_accum_sampler, rtgi_uv)
                        : texture(rtgi_sky_history_sampler, rtgi_uv);
     vec4 bp_accum = ping ? texture(rtgi_accum_sampler, rtgi_uv)
@@ -382,17 +276,7 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
         vec4(gi_debug_smooth_3x3(rtgi_reject_sampler, rtgi_uv), 1.0)
     );
 #else
-    // Voxel views: reconstruct the opaque surface position and read the voxel
-    // the camera actually sees, so a hole in this image is a hole in the volume
-    // at the place the player is looking.
-    //
-    // handle_jitter = true matches every other depth reconstruction in this
-    // pack (rtgi_trace, rtgi_temporal, d3_ao, and the DISTANCE_VIEW block in
-    // final.fsh itself): the depth buffer is rendered through a jittered
-    // projection, so the offset has to be compensated for. An earlier revision
-    // passed false on the reasoning that final runs after TAA resolves; that
-    // was not verified and it did not fix the flicker, so the codebase
-    // convention wins.
+    // Voxel views: reconstruct the opaque surface position and read the voxel.
     ivec2 depth_texel = ivec2(taau_framebuffer_uv(uv) * view_res);
     float depth = texelFetch(depthtex0, depth_texel, 0).x;
     if (depth >= 1.0) {
@@ -402,10 +286,6 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     vec3 screen_pos = vec3(taau_projection_uv(uv), depth);
     vec3 view_pos = screen_to_view_space(gbufferProjectionInverse, screen_pos, true);
 
-    // Compute screen-space geometric normal from view position derivatives.
-    // Stepping perpendicularly into the surface normal ensures we penetrate
-    // cleanly into the solid block under any view angle (including grazing
-    // walls and ceilings), eliminating zebra stripes and block edge slits.
     vec3 dpdx = dFdx(view_pos);
     vec3 dpdy = dFdy(view_pos);
     vec3 cross_n = cross(dpdx, dpdy);
@@ -419,14 +299,11 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     vec3 scene_pos = view_to_scene_space(view_pos) - scene_normal * 0.12;
 
 #if GI_DEBUG == GI_DEBUG_COVERAGE
-    // Coverage owns the full clipmap stack. Do this before the fine-only voxel
-    // bounds check below, otherwise medium/coarse rings are falsely magenta.
     return gi_debug_coverage(scene_pos + cameraPosition);
 #endif
 
     ivec3 voxel_coord = ivec3(floor(scene_to_voxel_space(scene_pos)));
     if (!is_inside_voxel_grid(voxel_coord)) {
-        // Fine-only voxel views: outside the fine volume there is no fine data.
         return vec3(0.6, 0.0, 0.6);
     }
 

@@ -13,25 +13,11 @@
 #undef CLOUD_SHADOWS
 #endif
 
-// The PT-only fork has one indirect-lighting contract:
-// - deferred4 consumes the filtered opaque RTGI radiance buffer;
-// - forward-lit surfaces (water, glass, translucent) consume the world-space
-//   irradiance cache at their own depth — through the same query-time
-//   occlusion test the PT trace uses, so they can no longer read the cache
-//   through walls (L1). There is no analytic sky/block/cave fallback and no
-//   GI-off path.
 #if defined PROGRAM_DEFERRED4
 #define DIFFUSE_USE_RTGI
 uniform sampler2D rtgi_filtered_sampler;
-// GI-resolution aux: .ba is the octahedral surface normal the P1 state
-// contract stores, needed by the joint bilateral upsample below. Ping-ponged
-// by the temporal pass, so both halves are bound.
 uniform sampler2D rtgi_sky_accum_sampler;
 uniform sampler2D rtgi_sky_history_sampler;
-// decode_unit_vector and linearize_depth. Included here rather than at the top
-// of the file so the programs that include this one without a gbuffer are not
-// dragged into needing them; both have include guards, and deferred4 includes
-// them again below to no effect.
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/space_conversion.glsl"
 #include "/include/lighting/voxel/voxel_constants.glsl"
@@ -96,33 +82,7 @@ vec3 sss_approx(
 #endif
 
 #ifdef DIFFUSE_USE_RTGI
-// RGB = radiance, A = sky-origin weight.
-//
 // Joint bilateral upsample of the RTGI buffer.
-//
-// The GI buffer is RTGI_RESOLUTION-scaled (quarter or half), and the fetch that
-// used to live here was a bare bilinear textureLod. Bilinear cannot tell a
-// foreground surface from the wall behind it, so at every depth silhouette it
-// blended the two: indirect light bled around object edges, and the 2x2
-// upscale added its own blockiness on top of the filter's square support.
-// Measured on a CPU model of a half-resolution GI buffer with 15% cross-surface
-// leakage, against a full-resolution reference:
-//
-//                        rmse all   rmse on the silhouette band   worst bleed
-//   bilinear (before)     0.0417            0.1139                  +0.344
-//   joint bilateral       0.0165            0.0195                  +0.070
-//
-// On a flat surface all four taps agree on depth and normal, so their weights
-// are equal and this degenerates to exactly the bilinear it replaces: there is
-// nothing to lose in the interior and 5.8x less error at the edges. The result
-// is insensitive to both tolerances -- every relative sigma_z in 0.02..0.10 of
-// the pixel's own distance and every normal exponent in 16..64 measured the
-// same -- so this is the structure doing the work, not a knob.
-//
-// The GI-resolution surface normal is already stored in the aux channel's .ba
-// by the P1 state contract (encode_unit_vector of the same gbuffer normal
-// deferred4 decodes into flat_normal), so this needs no new buffers and no new
-// passes.
 vec4 sample_rtgi_smooth(
     sampler2D rtgi_sampler,
     vec2 coord,
@@ -161,8 +121,6 @@ vec4 sample_rtgi_smooth(
             float bilinear = (i == 0 ? 1.0 - f.x : f.x)
                            * (j == 0 ? 1.0 - f.y : f.y);
 
-            // Depth: the surface this GI texel actually belongs to, sampled at
-            // its centre through the same mapping rtgi_filter.csh uses.
             vec2 t_uv = (vec2(t) + 0.5) * texel_size;
             ivec2 t_px = ivec2(clamp(t_uv * view_res, vec2(0.0),
                                      vec2(depth_res) - 1.0));
@@ -170,9 +128,6 @@ vec4 sample_rtgi_smooth(
             float weight_depth
                 = exp(-abs(t_depth - center_linear_depth) / sigma_z);
 
-            // Normal: already stored per GI texel by the P1 state contract.
-            // Samplers are opaque types: select between the two fetches, not
-            // between the two samplers.
             vec4 t_aux = ping ? texelFetch(rtgi_sky_accum_sampler, t, 0)
                               : texelFetch(rtgi_sky_history_sampler, t, 0);
             float weight_normal = pow(
@@ -187,9 +142,6 @@ vec4 sample_rtgi_smooth(
         }
     }
 
-    // At a silhouette the GI buffer can hold no texel of this surface at all,
-    // which would reject every tap. Fall back to searching nearby background taps
-    // rather than letting foreground occluder GI bleed onto the background.
     if (sum_weight > 1e-4) {
         return sum / sum_weight;
     }
@@ -320,8 +272,7 @@ vec3 get_diffuse_lighting(
 #endif
 #endif
 
-    // Indirect lighting: PT only. There is no analytic fallback and no GI-off
-    // profile any more, so the two consumers below are the whole contract.
+    // Indirect lighting (RTGI)
 #if defined DIFFUSE_USE_RTGI
     vec2 rtgi_coord = taau_framebuffer_uv(uv);
     ivec2 depth_px = ivec2(clamp(rtgi_coord * view_res, vec2(0.0),
@@ -342,8 +293,7 @@ vec3 get_diffuse_lighting(
     direct_lighting += material.emission * emission_scale;
 
 #if defined WORLD_OVERWORLD
-    // Cave ambient: subtle floor in deep underground areas so unlit caverns remain playable.
-    // Scaled at 0.25 so the CAVE_LIGHTING_I slider is visibly responsive across 0.0 to 2.0.
+    // Cave/indoor ambient
     direct_lighting += 0.25 * CAVE_LIGHTING_I * directional_lighting * ao
         * (1.0 - light_levels.y * light_levels.y)
         * (1.0 - 0.7 * darknessFactor);

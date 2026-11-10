@@ -117,8 +117,6 @@ void main() {
 
 
 #if defined PROGRAM_GBUFFERS_TERRAIN
-    // Do not bake Minecraft's vertex AO into albedo or transport it to the
-    // deferred pass. Vertex color remains a tint; its alpha is not lighting.
     tint.a = 1.0;
 
 #ifdef POM
