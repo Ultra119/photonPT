@@ -106,15 +106,16 @@ const float wetnessHalflife         = 70.0;
   // x1.00 with zero false rejections at 0.5, and 2x faster to absorb a step
   // change. 0 restores the P1 behaviour; 1.0 is measured clean too.
   #define RTGI_ADAPT_STRENGTH 0.5 // [0.0 0.25 0.5 0.75 1.0]
-  #define RTGI_MAX_RADIANCE 12.0 // [2.0 3.0 4.0 6.0 8.0 12.0 16.0 32.0]
+  #define RTGI_MAX_RADIANCE 24.0 // [4.0 6.0 8.0 12.0 16.0 20.0 24.0 32.0 48.0 64.0]
   // Voxel Irradiance Volume settings: disabled under explicit path tracing (P6),
   // which traces physical multi-bounce transport directly without 64 MiB 3D volume overhead.
   //#define VOXEL_CACHE_ENABLED
   //#define VOXEL_CACHE_MULTIBOUNCE
   // Emission radiance anchor (light-15 emitter radiance before EMISSION_STRENGTH).
-  // Matches the raster blocklight_scale at level 15; keep it under
-  // RTGI_MAX_RADIANCE so legitimate emitter hits do not saturate the firefly cap.
-  #define EMISSION_ANCHOR 8.0 // [2.0 3.0 4.0 5.0 6.0 8.0 10.0 12.0 16.0 24.0]
+  // Doubled to 16.0 per user request for minimum 2x brightness from all light sources.
+  #define EMISSION_ANCHOR 16.0 // [4.0 6.0 8.0 10.0 12.0 16.0 20.0 24.0 32.0]
+  // Sunlight indirect bounce energy multiplier into cave openings and covered areas.
+  #define SUN_INDIRECT_BOOST 2.50 // [1.00 1.25 1.50 1.75 2.00 2.50 3.00 3.50 4.00 5.00]
 
   #define RTGI_RESOLUTION 1 // [0 1 2]
   #define RTGI_RAY_COUNT 1 // [1 2 4 8]

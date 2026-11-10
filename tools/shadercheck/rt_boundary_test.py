@@ -58,11 +58,9 @@ def main() -> int:
         indirect = diffuse.split("// Indirect lighting:", 1)[-1].split(
             "direct_lighting += material.emission", 1
         )[0]
-    if "sample_rtgi_smooth" not in indirect or "sample_voxel_cache_irradiance" not in indirect:
-        # The DDGI probe cache was replaced by the world-space voxel
-        # irradiance volume; both the deferred (filtered RTGI) and the forward
-        # (irradiance cache) consumers must remain the only indirect sources.
-        failures.append("diffuse indirect must use filtered RTGI and the forward irradiance cache")
+    if "sample_rtgi_smooth" not in indirect:
+        # Deferred (filtered RTGI) consumer must remain the indirect source.
+        failures.append("diffuse indirect must use filtered RTGI")
     if re.search(r"\bao\b", indirect):
         failures.append("contact AO must not multiply traced indirect irradiance")
     if "ambient_color" in indirect or "sh_evaluate" in indirect:

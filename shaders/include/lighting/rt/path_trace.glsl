@@ -167,8 +167,11 @@ vec4 evaluate_path_trace(
             break;
         }
 
-        // Throughput continuation: Lambertian albedo and medium transmittance
-        throughput *= hit.albedo * hit.transmittance;
+        // Throughput continuation: Lambertian albedo and medium transmittance.
+        // Boost diffuse continuation throughput so indirect sunlight and bounce light
+        // penetrate deep into cave openings without dying in ~10 blocks (no blinding auto-exposure needed).
+        vec3 continuation_albedo = clamp01(pow(hit.albedo, vec3(0.8)) * 1.35);
+        throughput *= continuation_albedo * hit.transmittance;
 
         // Russian roulette path termination starting at bounce 2
         if (b >= 1) {

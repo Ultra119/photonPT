@@ -319,8 +319,9 @@ vec3 get_diffuse_lighting(
     direct_lighting += material.emission * emission_scale;
 
 #if defined WORLD_OVERWORLD
-    // Cave ambient: subtle floor in deep underground areas so unlit caverns remain playable
-    direct_lighting += 0.05 * CAVE_LIGHTING_I * directional_lighting * ao
+    // Cave ambient: subtle floor in deep underground areas so unlit caverns remain playable.
+    // Scaled at 0.25 so the CAVE_LIGHTING_I slider is visibly responsive across 0.0 to 2.0.
+    direct_lighting += 0.25 * CAVE_LIGHTING_I * directional_lighting * ao
         * (1.0 - light_levels.y * light_levels.y)
         * (1.0 - 0.7 * darknessFactor);
     direct_lighting += nightVision * night_vision_scale * directional_lighting * ao;

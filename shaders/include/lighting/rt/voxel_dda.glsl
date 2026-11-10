@@ -353,14 +353,11 @@ void shade_voxel_hit(
     }
     vec3 sun_irradiance = direct_sun_color * (sun_vis * NoL);
 
-    // Skylight bounce: direct sky irradiance on surfaces open to the sky dome.
-    float sky_hemi = clamp01(hit_norm.y * 0.5 + 0.5);
-    float sky_vis = 0.0;
-    if (sky_hemi > 0.0 && (sky_irradiance.r + sky_irradiance.g + sky_irradiance.b) > 0.0) {
-        vec3 sky_shadow_start = hit_face_scene + hit_norm * 0.05 + vec3(0.0, 1.0, 0.0) * 0.02;
-        sky_vis = trace_sun_visibility(voxel_grid, level, sky_shadow_start, vec3(0.0, 1.0, 0.0));
-    }
-    vec3 sky_bounce_irr = sky_irradiance * (sky_vis * sky_hemi);
+    // Skylight bounce is naturally gathered by the path tracer
+    // through rays escaping openings to the sky dome with true geometrical solid
+    // angles. The legacy 1D vertical (0,1,0) march erroneously injected 100% of
+    // full outdoor hemispherical sky irradiance onto any surface under a narrow
+    // slit or window, causing massive artificial color bounce on unlit floors (reverted to 75c8382).
 
     vec3 bounce_albedo = mat.albedo;
     result.albedo = bounce_albedo;
@@ -369,11 +366,12 @@ void shade_voxel_hit(
     // intrinsic radiance and is not divided by pi.
     vec3 emission_radiance = mat.emission;
 
-    vec3 sun_bounce = bounce_albedo * sun_irradiance * voxel_bounce_rcp_pi;
-    vec3 sky_bounce = bounce_albedo * sky_bounce_irr * voxel_bounce_rcp_pi;
-    vec3 bounce_radiance = sun_bounce + sky_bounce;
+#ifndef SUN_INDIRECT_BOOST
+#define SUN_INDIRECT_BOOST 2.5
+#endif
+    vec3 bounce_radiance = bounce_albedo * (sun_irradiance * SUN_INDIRECT_BOOST) * voxel_bounce_rcp_pi;
 
-    vec3 sky_lit = sun_bounce + sky_bounce;
+    vec3 sky_lit = bounce_radiance;
     vec3 local_lit = emission_radiance;
     float sky_lum = dot(sky_lit, luminance_weights);
     float local_lum = dot(local_lit, luminance_weights);
@@ -526,24 +524,6 @@ VoxelHit trace_voxel_level(
                         t, clamped_next_t, entry_norm, hit_t, hit_norm
                     );
                     if (did_hit) {
-                        // Near-field emitter ramp. Ray transport gives
-                        // emitter irradiance ~1/d^2, so the block containing
-                        // or right under a torch blows out and the very next
-                        // block falls off a cliff — far steeper than
-                        // Minecraft's per-block light-level decay. Ramp from
-                        // 65% at contact to full brightness at 1 block: the
-                        // hotspot stays close to the 1-block level (gradual
-                        // falloff instead of a cliff), every distance is at
-                        // least as bright as the previous 50%-floor version,
-                        // and block-source brightness is back up near the
-                        // pre-compression level (the emitter palette itself
-                        // carries the rest, EMISSION_ANCHOR). Beyond 1 block
-                        // nothing changes. Applies to solid hits and
-                        // thin-emitter pass-through alike.
-                        mat.emission *= clamp(
-                            0.65 + 0.35 * (t_start_world + hit_t * scale),
-                            0.65, 1.0
-                        );
                         if (thin_emitter) {
                             // S4 emitter pass-through (SEUS ID-241 semantics,
                             // re-deriving the never-wired point-light hook):

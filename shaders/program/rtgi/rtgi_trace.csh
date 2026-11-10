@@ -198,7 +198,7 @@ void main() {
         // Stage 7 Firefly suppression: limit extreme single-ray radiance spikes
         float lum = dot(radiance.rgb, luminance_weights);
 #ifndef RTGI_MAX_RADIANCE
-#define RTGI_MAX_RADIANCE 8.0
+#define RTGI_MAX_RADIANCE 24.0
 #endif
         if (lum > RTGI_MAX_RADIANCE) {
             radiance.rgb *= RTGI_MAX_RADIANCE / lum;
