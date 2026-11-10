@@ -91,38 +91,22 @@ def main() -> int:
     if origin(camera + 1.0, dim, 0) - origin(camera, dim, 0) != 1.0:
         failures.append("fine origin did not scroll by one voxel at a block boundary")
 
-    # Nested ownership: a point in the fine cube is never assigned to coarse.
+    # Grid containment: points inside the voxel cube are covered; points outside are not.
     for offset in (0.0, 10.0, 60.0):
-        if finest_level(camera + offset, camera, dim, 3) != 0:
-            failures.append(f"fine-region point assigned to wrong level at offset {offset}")
-    for offset in (70.0, 100.0, 120.0):
-        if finest_level(camera + offset, camera, dim, 3) != 1:
-            failures.append(f"medium-ring point assigned to wrong level at offset {offset}")
-    for offset in (200.0, 250.0):
-        if finest_level(camera + offset, camera, dim, 3) != 2:
-            failures.append(f"coarse-ring point assigned to wrong level at offset {offset}")
-    if finest_level(camera + 400.0, camera, dim, 3) != -1:
-        failures.append("point outside all clipmaps was assigned coverage")
+        if not contains(camera + offset, camera, dim, 0):
+            failures.append(f"fine-region point not covered at offset {offset}")
+    for offset in (70.0, 100.0, 200.0, 400.0):
+        if contains(camera + offset, camera, dim, 0):
+            failures.append(f"point outside voxel grid was assigned coverage at offset {offset}")
 
-    # Level seams: each coarser trace starts strictly after the finer exit.
-    exits = [exit_distance(camera, dim, level) for level in range(3)]
-    if not (exits[0] < exits[1] < exits[2]):
-        failures.append(f"clipmap exits are not nested: {exits}")
-    starts = [0.0, exits[0] + 0.02, exits[1] + 0.02]
-    for level in range(1, 3):
-        if starts[level] <= exits[level - 1]:
-            failures.append(f"level {level} overlaps finer coverage at seam")
-
-    # Emitter energy: the same intrinsic radiance is returned once regardless of
-    # which level first hits it; glass transmittance is applied exactly once.
+    # Emitter energy: intrinsic radiance and glass transmittance are applied exactly once.
     Le = 2.5
     glass = 0.6
-    for level in range(3):
-        hit_radiance = Le  # unattenuated outgoing radiance at hit
-        total_transmittance = glass
-        observed = hit_radiance * total_transmittance
-        if not math.isclose(observed, Le * glass, rel_tol=1e-9):
-            failures.append(f"level {level} emitter/glass energy double-counted")
+    hit_radiance = Le  # unattenuated outgoing radiance at hit
+    total_transmittance = glass
+    observed = hit_radiance * total_transmittance
+    if not math.isclose(observed, Le * glass, rel_tol=1e-9):
+        failures.append("emitter/glass energy double-counted")
 
     # Static wiring / budget.
     #
@@ -145,30 +129,37 @@ def main() -> int:
             f"custom image budget exceeded: {worst} > {IRIS_MAX_IMAGES} "
             f"(worst view: {worst_view})"
         )
-    for name in ("voxel_img", "voxel_mid_img", "voxel_coarse_img"):
-        if name not in image_names:
-            failures.append(f"missing clipmap image declaration: {name}")
+    if "voxel_img" not in image_names:
+        failures.append("missing voxel image declaration: voxel_img")
+    for stripped in ("voxel_mid_img", "voxel_coarse_img"):
+        if stripped in image_names:
+            failures.append(f"stripped clipmap image still declared: {stripped}")
     for profile in ("low", "medium", "high", "ultra", "extreme"):
         line = next((l for l in props.splitlines() if l.startswith(f"profile.{profile} ")), "")
-        if "RT_CLIPMAP_SIZE=" not in line or "RT_COVERAGE_LEVELS=" not in line:
-            failures.append(f"profile {profile} lacks explicit clipmap budget")
+        if "RT_CLIPMAP_SIZE=" not in line:
+            failures.append(f"profile {profile} lacks explicit voxel size budget")
+        if "RT_COVERAGE_LEVELS=" in line:
+            failures.append(f"profile {profile} retains stripped RT_COVERAGE_LEVELS")
 
     dda = (SHADERS / "include/lighting/rt/voxel_dda.glsl").read_text(encoding="utf-8")
-    if "usampler3D voxel_mid" not in dda or "usampler3D voxel_coarse" not in dda:
-        failures.append("shared scene query does not accept the clipmap stack")
-    if "level_exit + 0.02" not in dda:
-        failures.append("coarse levels do not start outside finer coverage")
+    if "usampler3D voxel_grid" not in dda:
+        failures.append("shared scene query does not accept voxel_grid")
+    for stripped in ("voxel_mid", "voxel_coarse"):
+        if f"usampler3D {stripped}" in dda:
+            failures.append(f"stripped sampler still present in DDA: {stripped}")
     update = (SHADERS / "include/lighting/voxel/voxel_update.glsl").read_text(encoding="utf-8")
-    for image in ("voxel_img", "voxel_mid_img", "voxel_coarse_img"):
-        if f"imageAtomicMax({image}" not in update:
-            failures.append(f"voxel update does not populate {image}")
+    if "imageAtomicMax(voxel_img" not in update:
+        failures.append("voxel update does not populate voxel_img")
+    for stripped in ("voxel_mid_img", "voxel_coarse_img"):
+        if stripped in update:
+            failures.append(f"stripped image still present in voxel_update: {stripped}")
 
     if failures:
         for f in failures:
             print("FAIL", f)
-        print(f"clipmap: {len(failures)} failure(s)")
+        print(f"voxel grid: {len(failures)} failure(s)")
         return 1
-    print("clipmap test OK: toroidal coords, nested seams, single-hit energy, image budget")
+    print("voxel grid test OK: toroidal coords, bounds, single-hit energy, image budget")
     return 0
 
 

@@ -564,3 +564,39 @@ flowchart TD
   - Iris options successfully toggled and applied via `set_shader_options`.
   - In-game frame capture verified SSR rendering cleanly with smooth performance.
   - All unit tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`, `rt_boundary_test.py`, `rtgi_upsample_test.py`) pass 100%.
+
+### Step 19: Complete Stripping of Multi-Level Clipmap Hierarchy in Favor of Single Fine Voxel Volume
+- **Objective:** Completely remove the nested 3-level clipmap hierarchy (`voxel_mid`, `voxel_coarse`, `RT_COVERAGE_LEVELS`, and level-scaling logic). Retain a single fine voxel volume (Level 0, $128^3$, 1 block per voxel) for native voxel RTGI and RT contact AO.
+- **Architectural Cleanup & Modernization:**
+  - **Custom Images & Textures:**
+    - Stripped `image.voxel_mid_img` and `image.voxel_coarse_img` across all sizes (64, 96, 128) in [`shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties#L394-L400).
+    - In [`voxel_samplers.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/voxel_samplers.glsl), removed `voxel_mid_sampler` and `voxel_coarse_sampler`, keeping solely `uniform usampler3D voxel_sampler;`.
+  - **Voxel Population (`voxel_update.glsl`):**
+    - Removed `voxel_mid_img` and `voxel_coarse_img` image declarations.
+    - Replaced the multi-level loop with a single direct write to `voxel_img` at Level 0:
+      ```glsl
+      vec3 local = world_pos - rt_voxel_origin_world();
+      if (all(greaterThanEqual(local, vec3(0.0))) && all(lessThan(local, rt_voxel_size_f))) {
+          ivec3 coord = rt_clip_texel(ivec3(floor(local)));
+          imageAtomicMax(voxel_img, coord, packed_data);
+      }
+      ```
+  - **DDA Traversal & Shading (`voxel_dda.glsl`):**
+    - Stripped the level-marching loop in `trace_voxel_dda`. Traversal now marches the single fine voxel volume directly.
+    - Removed all level-scaling math (`rt_clip_scale`, `origin_scene / scale`, `dir / scale`, `inv_dir * scale`) and level-transition restarts.
+    - Updated `trace_sun_visibility` to operate directly on the single fine volume without level arguments.
+    - Added compatibility overloads for `trace_sun_visibility`, `rt_clip_origin_world(int)`, `rt_clip_origin_scene(int)`, etc., ensuring total backward compatibility.
+  - **Path Tracing & Lighting Integrator:**
+    - Updated [`path_trace.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/path_trace.glsl) and [`rtgi_trace.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_trace.csh) to accept only `voxel_sampler`.
+    - Updated [`contact_bleed.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/contact_bleed.glsl) sun visibility checks.
+  - **Settings, Properties, & Language:**
+    - Removed `RT_COVERAGE_LEVELS` from [`settings.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/settings.glsl), [`shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties) profiles (`profile.low` through `profile.extreme`), `screen.raytracing`, and `sliders`.
+    - Updated [`en_US.lang`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/lang/en_US.lang) option labels and comments (`RT Voxel Grid Size`).
+    - Updated [`gi_debug.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/debug/gi_debug.glsl) `GI_DEBUG_COVERAGE` to visualize the single fine voxel volume boundary and occupancy cleanly.
+  - **Test Suite Updates:**
+    - Updated [`tools/shadercheck/clipmap_test.py`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/tools/shadercheck/clipmap_test.py) to test single-volume containment, toroidal coordinate stability, energy conservation, image budget, and absence of stripped images/defines.
+    - Updated [`tools/shadercheck/gi_debug_test.py`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/tools/shadercheck/gi_debug_test.py), [`matrix.py`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/tools/shadercheck/matrix.py), [`matrix_compute.py`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/tools/shadercheck/matrix_compute.py), and [`properties_lint.py`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/tools/shadercheck/properties_lint.py).
+- **Verification:**
+  - Iris shaders reloaded via `reload_shaders` with 0 GLSL errors and 0 compiler warnings.
+  - In-game frame captured via `capture_frame`; verified clean rendering, active voxel RTGI, and responsive performance.
+  - Unit tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`) pass 100%.

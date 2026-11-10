@@ -204,41 +204,35 @@ const int voxel_sun_shadow_max_steps = 48;
 
 float trace_sun_visibility(
     usampler3D voxel_grid,
-    int level,
     vec3 start_scene,
     vec3 l_dir_in
 ) {
     // safe_ray_dir keeps axis-aligned light directions from producing
     // infinite/NaN DDA inv_dir terms when the origin sits on a grid plane.
     vec3 l_dir = safe_ray_dir(l_dir_in);
-    float scale = rt_clip_scale(level);
-    vec3 origin_scene = rt_clip_origin_scene(level);
+    vec3 origin_scene = rt_voxel_origin_scene();
 
-    vec3 start_level = (start_scene - origin_scene) / scale;
-    vec3 dir_level = l_dir / scale;
-    vec3 inv_dir_level = 1.0 / dir_level;
+    vec3 start_voxel = start_scene - origin_scene;
+    vec3 inv_dir = 1.0 / l_dir;
 
-    vec3 t0 = (vec3(0.0) - start_level) * inv_dir_level;
-    vec3 t1 = (rt_clipmap_size_f - start_level) * inv_dir_level;
+    vec3 t0 = (vec3(0.0) - start_voxel) * inv_dir;
+    vec3 t1 = (rt_voxel_size_f - start_voxel) * inv_dir;
     vec3 tnear = min(t0, t1);
     vec3 tfar = max(t0, t1);
     float tenter = max(max(tnear.x, tnear.y), tnear.z);
     float texit = min(min(tfar.x, tfar.y), tfar.z);
-    float max_dist_level = voxel_sun_shadow_dist / scale;
-    float seg_end = min(texit, max_dist_level);
+    float seg_end = min(texit, voxel_sun_shadow_dist);
     if (seg_end < max(tenter, 0.0)) {
-        // The light direction leaves this level's grid immediately: no
-        // occluder within range at this resolution.
         return 1.0;
     }
 
     float t = max(tenter, 0.0) + 1e-4;
-    ivec3 current_voxel = ivec3(floor(start_level + dir_level * t));
+    ivec3 current_voxel = ivec3(floor(start_voxel + l_dir * t));
 
-    vec3 step_dir = sign(dir_level);
-    vec3 delta_t = abs(inv_dir_level);
+    vec3 step_dir = sign(l_dir);
+    vec3 delta_t = abs(inv_dir);
     vec3 t_max =
-        (step_dir * (vec3(current_voxel) - start_level) + step_dir * 0.5 + 0.5)
+        (step_dir * (vec3(current_voxel) - start_voxel) + step_dir * 0.5 + 0.5)
         * delta_t;
     vec3 mask;
 
@@ -252,24 +246,22 @@ float trace_sun_visibility(
             if (packed != 0u) {
                 VoxelSample sample_data = unpack_voxel_data(packed);
                 if (sample_data.block_id != 0u) {
-                VoxelMaterial mat =
-                    get_voxel_material(sample_data.block_id, sample_data.color);
-                // Glass/tinted materials are non-solid in the material table
-                // and are skipped, matching the main loop's transmission.
-                if (mat.is_solid || sample_data.is_emitter) {
-                    // Shape-aware occlusion test
-                    uint shape = (level == 0) ? sample_data.shape_class : VOXEL_SHAPE_CUBE;
-                    float shape_t;
-                    vec3 shape_n;
-                    if (test_voxel_shape_hit(
-                        shape, current_voxel, start_level, inv_dir_level,
-                        t, seg_end, -sign(dir_level), shape_t, shape_n
-                    )) {
-                        return 0.0;
+                    VoxelMaterial mat =
+                        get_voxel_material(sample_data.block_id, sample_data.color);
+                    // Glass/tinted materials are non-solid in the material table
+                    // and are skipped, matching the main loop's transmission.
+                    if (mat.is_solid || sample_data.is_emitter) {
+                        float shape_t;
+                        vec3 shape_n;
+                        if (test_voxel_shape_hit(
+                            sample_data.shape_class, current_voxel, start_voxel, inv_dir,
+                            t, seg_end, -sign(l_dir), shape_t, shape_n
+                        )) {
+                            return 0.0;
+                        }
                     }
                 }
             }
-        }
         }
 
         float next_t = min(min(t_max.x, t_max.y), t_max.z);
@@ -285,6 +277,16 @@ float trace_sun_visibility(
     }
 
     return 1.0;
+}
+
+// Compatibility overload
+float trace_sun_visibility(
+    usampler3D voxel_grid,
+    int level,
+    vec3 start_scene,
+    vec3 l_dir_in
+) {
+    return trace_sun_visibility(voxel_grid, start_scene, l_dir_in);
 }
 
 VoxelHit make_miss_voxel_hit(vec3 ray_origin_scene, vec3 ray_dir, float max_dist) {
@@ -310,7 +312,6 @@ void shade_voxel_hit(
     vec3 hit_norm,
     vec3 ray_transmittance,
     usampler3D voxel_grid,
-    int level,
     vec3 direct_sun_color,
     vec3 sky_irradiance,
     vec3 l_dir
@@ -326,7 +327,7 @@ void shade_voxel_hit(
     // Skip the march when the light carries no color (Nether light_color is zero)
     if (NoL > 0.0 && (direct_sun_color.r + direct_sun_color.g + direct_sun_color.b) > 0.0) {
         vec3 shadow_start = hit_face_scene + hit_norm * 0.05 + l_dir * 0.02;
-        sun_vis = trace_sun_visibility(voxel_grid, level, shadow_start, l_dir);
+        sun_vis = trace_sun_visibility(voxel_grid, shadow_start, l_dir);
     }
     vec3 sun_irradiance = direct_sun_color * (sun_vis * NoL);
 
@@ -356,55 +357,47 @@ void shade_voxel_hit(
     float local_lum = dot(local_lit, luminance_weights);
     result.sky_weight = clamp01(sky_lum / max(sky_lum + local_lum, eps));
 
-    // Outgoing radiance at the hit is unattenuated; callers multiply by the
-    // accumulated transmittance exactly once (including across clip levels).
+    // Outgoing radiance at the hit is unattenuated; callers multiply by the accumulated transmittance.
     result.radiance = emission_radiance + bounce_radiance;
 }
 
-// Trace one clipmap level
-VoxelHit trace_voxel_level(
+// Traces a ray through the single fine voxel volume
+VoxelHit trace_voxel_dda(
     usampler3D voxel_grid,
-    int level,
     vec3 ray_origin_scene,
     vec3 surface_normal,
-    vec3 dda_dir,
-    float t_start_world,
-    float max_dist_world,
+    vec3 ray_dir,
     float dither,
     vec3 direct_sun_color,
     vec3 sky_irradiance,
     vec3 l_dir,
-    out float level_exit_world
+    float max_dist
 ) {
-    float scale = rt_clip_scale(level);
-    vec3 origin_scene = rt_clip_origin_scene(level);
-    vec3 base_scene = ray_origin_scene + dda_dir * t_start_world;
-    vec3 dir_level = dda_dir / scale;
-    vec3 inv_dir_level = 1.0 / dir_level;
-    float max_dist_level = max(0.0, max_dist_world - t_start_world) / scale;
+    vec3 dda_dir = normalize(safe_ray_dir(ray_dir));
+    vec3 inv_dir = 1.0 / dda_dir;
+    vec3 origin_scene = rt_voxel_origin_scene();
 
     // Offset ray start to avoid self-intersection.
-    vec3 start_scene = base_scene
-        + dda_dir * (0.015 + 0.0001 * max_dist_world + 0.008 * dither);
-    if (level == 0) {
-        start_scene += surface_normal * 0.03;
-        // Bounded escape for POM displacement: small steps avoiding corridor penetration
-        for (int esc = 0; esc < 2; ++esc) {
-            ivec3 s_cell = ivec3(floor((start_scene - origin_scene) / scale));
-            if (!is_inside_voxel_grid(s_cell)) break;
-            uint s_packed = texelFetch(voxel_grid, rt_clip_texel(s_cell), 0).r;
-            if (unpack_voxel_data(s_packed).block_id == 0u) break;
-            start_scene += surface_normal * 0.02;
-        }
+    vec3 start_scene = ray_origin_scene
+        + dda_dir * (0.015 + 0.0001 * max_dist + 0.008 * dither)
+        + surface_normal * 0.03;
+
+    // Bounded escape for POM displacement: small steps avoiding corridor penetration
+    for (int esc = 0; esc < 2; ++esc) {
+        ivec3 s_cell = ivec3(floor(start_scene - origin_scene));
+        if (!is_inside_voxel_grid(s_cell)) break;
+        uint s_packed = texelFetch(voxel_grid, rt_clip_texel(s_cell), 0).r;
+        if (unpack_voxel_data(s_packed).block_id == 0u) break;
+        start_scene += surface_normal * 0.02;
     }
-    vec3 start_level = (start_scene - origin_scene) / scale;
 
-    level_exit_world = t_start_world;
-    VoxelHit result = make_miss_voxel_hit(ray_origin_scene, dda_dir, max_dist_world);
+    vec3 start_voxel = start_scene - origin_scene;
 
-    // Clip the biased ray to this level's [0, dim]^3 cube in level-local units.
-    vec3 t0 = (vec3(0.0) - start_level) * inv_dir_level;
-    vec3 t1 = (rt_clipmap_size_f - start_level) * inv_dir_level;
+    VoxelHit result = make_miss_voxel_hit(ray_origin_scene, dda_dir, max_dist);
+
+    // Clip the biased ray to the voxel volume.
+    vec3 t0 = (vec3(0.0) - start_voxel) * inv_dir;
+    vec3 t1 = (rt_voxel_size_f - start_voxel) * inv_dir;
     vec3 tnear = min(t0, t1);
     vec3 tfar = max(t0, t1);
     float tenter = max(max(tnear.x, tnear.y), tnear.z);
@@ -412,22 +405,21 @@ VoxelHit trace_voxel_level(
     if (texit < max(tenter, 0.0) || texit < 0.0) {
         return result;
     }
-    level_exit_world = t_start_world + texit * scale;
 
     float seg_start = max(tenter, 0.0) + 1e-4;
-    float seg_end = min(texit, max_dist_level);
+    float seg_end = min(texit, max_dist);
     if (seg_start > seg_end) {
         return result;
     }
 
-    ivec3 current_voxel = ivec3(floor(start_level + dir_level * seg_start));
+    ivec3 current_voxel = ivec3(floor(start_voxel + dda_dir * seg_start));
 
-    ivec3 origin_voxel = ivec3(floor((ray_origin_scene - surface_normal * 0.05 - origin_scene) / scale));
-    ivec3 origin_voxel_ray = ivec3(floor((ray_origin_scene - dda_dir * 0.05 - origin_scene) / scale));
+    ivec3 origin_voxel = ivec3(floor(ray_origin_scene - surface_normal * 0.05 - origin_scene));
+    ivec3 origin_voxel_ray = ivec3(floor(ray_origin_scene - dda_dir * 0.05 - origin_scene));
 
-    vec3 step_dir = sign(dir_level);
-    vec3 delta_t = abs(inv_dir_level);
-    vec3 t_max = (step_dir * (vec3(current_voxel) - start_level) + step_dir * 0.5 + 0.5) * delta_t;
+    vec3 step_dir = sign(dda_dir);
+    vec3 delta_t = abs(inv_dir);
+    vec3 t_max = (step_dir * (vec3(current_voxel) - start_voxel) + step_dir * 0.5 + 0.5) * delta_t;
 
     vec3 mask;
     if (tenter == tnear.x) mask = vec3(1.0, 0.0, 0.0);
@@ -447,47 +439,43 @@ VoxelHit trace_voxel_level(
             if (packed != 0u) {
                 VoxelSample sample_data = unpack_voxel_data(packed);
                 if (sample_data.block_id != 0u) {
-                VoxelMaterial mat = get_voxel_material(sample_data.block_id, sample_data.color);
-                if (level > 0) {
-                    mat.emission = vec3(0.0);
-                }
-                if (sample_data.block_id >= 81u && sample_data.block_id <= 96u) {
-                    ray_transmittance *= mat.albedo;
-                } else if (sample_data.block_id == 80u) {
-                    // Clear glass passes through.
-                } else if (mat.is_solid || sample_data.is_emitter) {
-                    float hit_t;
-                    vec3 hit_norm;
-                    vec3 entry_norm = (dot(mask, mask) > 0.5) ? (-mask * step_dir) : -sign(dir_level);
+                    VoxelMaterial mat = get_voxel_material(sample_data.block_id, sample_data.color);
+                    if (sample_data.block_id >= 81u && sample_data.block_id <= 96u) {
+                        ray_transmittance *= mat.albedo;
+                    } else if (sample_data.block_id == 80u) {
+                        // Clear glass passes through.
+                    } else if (mat.is_solid || sample_data.is_emitter) {
+                        float hit_t;
+                        vec3 hit_norm;
+                        vec3 entry_norm = (dot(mask, mask) > 0.5) ? (-mask * step_dir) : -sign(dda_dir);
 
-                    uint shape = (level == 0) ? sample_data.shape_class : VOXEL_SHAPE_CUBE;
-                    // Thin emitters
-                    bool thin_emitter = (sample_data.is_emitter && shape != VOXEL_SHAPE_CUBE);
-                    bool did_hit = test_voxel_shape_hit(
-                        thin_emitter ? VOXEL_SHAPE_CUBE : shape,
-                        current_voxel, start_level, inv_dir_level,
-                        t, clamped_next_t, entry_norm, hit_t, hit_norm
-                    );
-                    if (did_hit) {
-                        if (thin_emitter) {
-                            // Thin emitter pass-through: contribute emission without terminating the ray.
-                            result.passed_emission +=
-                                mat.emission * ray_transmittance;
-                        } else {
-                            vec3 hit_face_scene =
-                                start_scene + dda_dir * (hit_t * scale);
-                            shade_voxel_hit(
-                                result, sample_data, mat, hit_face_scene,
-                                hit_norm, ray_transmittance, voxel_grid, level,
-                                direct_sun_color, sky_irradiance, l_dir
-                            );
-                            result.distance = t_start_world + hit_t * scale;
-                            return result;
+                        uint shape = sample_data.shape_class;
+                        // Thin emitters
+                        bool thin_emitter = (sample_data.is_emitter && shape != VOXEL_SHAPE_CUBE);
+                        bool did_hit = test_voxel_shape_hit(
+                            thin_emitter ? VOXEL_SHAPE_CUBE : shape,
+                            current_voxel, start_voxel, inv_dir,
+                            t, clamped_next_t, entry_norm, hit_t, hit_norm
+                        );
+                        if (did_hit) {
+                            if (thin_emitter) {
+                                // Thin emitter pass-through: contribute emission without terminating the ray.
+                                result.passed_emission +=
+                                    mat.emission * ray_transmittance;
+                            } else {
+                                vec3 hit_face_scene = start_scene + dda_dir * hit_t;
+                                shade_voxel_hit(
+                                    result, sample_data, mat, hit_face_scene,
+                                    hit_norm, ray_transmittance, voxel_grid,
+                                    direct_sun_color, sky_irradiance, l_dir
+                                );
+                                result.distance = distance(hit_face_scene, ray_origin_scene);
+                                return result;
+                            }
                         }
                     }
                 }
             }
-        }
         }
 
         if (t_max.x < t_max.y) {
@@ -503,62 +491,6 @@ VoxelHit trace_voxel_level(
     }
 
     result.transmittance = ray_transmittance;
-    return result;
-}
-
-// Shared RT scene query
-VoxelHit trace_voxel_dda(
-    usampler3D voxel_grid,
-    usampler3D voxel_mid,
-    usampler3D voxel_coarse,
-    vec3 ray_origin_scene,
-    vec3 surface_normal,
-    vec3 ray_dir,
-    float dither,
-    vec3 direct_sun_color,
-    vec3 sky_irradiance,
-    vec3 l_dir,
-    float max_dist
-) {
-    vec3 dda_dir = normalize(safe_ray_dir(ray_dir));
-    VoxelHit result = make_miss_voxel_hit(ray_origin_scene, dda_dir, max_dist);
-    vec3 transmittance = vec3(1.0);
-    float t_start = 0.0;
-
-    for (int level = 0; level < RT_COVERAGE_LEVELS; ++level) {
-        float level_exit;
-        VoxelHit hit;
-        if (level == 0) {
-            hit = trace_voxel_level(
-                voxel_grid, level,
-                ray_origin_scene, surface_normal, dda_dir, t_start, max_dist,
-                dither, direct_sun_color, sky_irradiance, l_dir, level_exit
-            );
-        } else if (level == 1) {
-            hit = trace_voxel_level(
-                voxel_mid, level,
-                ray_origin_scene, surface_normal, dda_dir, t_start, max_dist,
-                dither, direct_sun_color, sky_irradiance, l_dir, level_exit
-            );
-        } else {
-            hit = trace_voxel_level(
-                voxel_coarse, level,
-                ray_origin_scene, surface_normal, dda_dir, t_start, max_dist,
-                dither, direct_sun_color, sky_irradiance, l_dir, level_exit
-            );
-        }
-
-        if (hit.hit) {
-            hit.transmittance *= transmittance;
-            return hit;
-        }
-
-        transmittance *= hit.transmittance;
-        t_start = max(t_start, level_exit + 0.02);
-        if (t_start >= max_dist) break;
-    }
-
-    result.transmittance = transmittance;
     return result;
 }
 

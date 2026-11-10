@@ -115,7 +115,7 @@ vec4 gather_contact_diffuse_bleed(
         }
 
         vec3 shadow_start = tap_scene + tap_normal * 0.05 + l_dir * 0.02;
-        float tap_sun_vis = trace_sun_visibility(voxel_grid, 0, shadow_start, l_dir);
+        float tap_sun_vis = trace_sun_visibility(voxel_grid, shadow_start, l_dir);
         if (tap_sun_vis <= 0.0) {
             continue;
         }

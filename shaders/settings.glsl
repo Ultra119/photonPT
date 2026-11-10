@@ -163,7 +163,6 @@ const float wetnessHalflife         = 70.0;
   #define RT_AO_IN_DIRECT
 
   #define RT_CLIPMAP_SIZE 128 // [64 96 128]
-  #define RT_COVERAGE_LEVELS 3 // [1 2 3]
 
 // -------
 //   Sky

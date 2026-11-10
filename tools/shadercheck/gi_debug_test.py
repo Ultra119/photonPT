@@ -149,9 +149,8 @@ def main() -> int:
                 failures.append("coverage view does not dispatch gi_debug_coverage")
             if fine_guard >= 0 and cov > fine_guard:
                 failures.append("coverage dispatch is after the fine-only bounds guard")
-            for sampler in ("voxel_mid_sampler", "voxel_coarse_sampler"):
-                if f"texelFetch({sampler}" not in text.replace(" ", ""):
-                    failures.append(f"coverage view does not sample {sampler}")
+            if "texelFetch(voxel_sampler" not in text.replace(" ", ""):
+                failures.append("coverage view does not sample voxel_sampler")
             if not re.search(r"block_id\s*!=\s*0u", text):
                 failures.append("coverage view does not distinguish populated voxel records")
 

@@ -17,7 +17,7 @@ VARIANTS={
 'normal_map':['NORMAL_MAPPING'],
 'taau':['TAAU','TAAU_RENDER_SCALE=0.75'],
 'taau_50':['TAAU','TAAU_RENDER_SCALE=0.50'],
-'res0_8rays':['RTGI_RESOLUTION=0','RTGI_RAY_COUNT=8','RT_CLIPMAP_SIZE=128','RT_COVERAGE_LEVELS=3'],
+'res0_8rays':['RTGI_RESOLUTION=0','RTGI_RAY_COUNT=8','RT_CLIPMAP_SIZE=128'],
 'no_vl':['!VL'],
 'no_shadow':['!SHADOW','!SHADOW_SSRT'],
 'no_shadow_color':['!SHADOW_COLOR'],
@@ -36,8 +36,7 @@ VARIANTS={
 'gi_debug_voxel':['DEBUG_VIEW=DEBUG_VIEW_GI','GI_DEBUG=GI_DEBUG_VOXEL_ID'],
 'gi_debug_variance':['DEBUG_VIEW=DEBUG_VIEW_GI','GI_DEBUG=GI_DEBUG_VARIANCE'],
 'clipmap_64':['RT_CLIPMAP_SIZE=64'],
-'clipmap_96_levels2':['RT_CLIPMAP_SIZE=96','RT_COVERAGE_LEVELS=2'],
-'clipmap_levels1':['RT_COVERAGE_LEVELS=1'],
+'clipmap_96':['RT_CLIPMAP_SIZE=96'],
 'gi_debug_coverage':['DEBUG_VIEW=DEBUG_VIEW_GI','GI_DEBUG=GI_DEBUG_COVERAGE'],
 }
 fail=[];total=0

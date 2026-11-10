@@ -5,11 +5,8 @@
 #include "voxel_storage.glsl"
 #include "/include/utility/color.glsl"
 
-// R7 clipmap stack. Iris clears all three images at frame start; terrain writes
-// repopulate the active levels. Inactive levels stay cleared and are not traced.
+// Voxel volume. Iris clears the image at frame start; terrain writes repopulate it.
 layout(r32ui) uniform uimage3D voxel_img;
-layout(r32ui) uniform uimage3D voxel_mid_img;
-layout(r32ui) uniform uimage3D voxel_coarse_img;
 
 #if defined PROGRAM_SHADOW || defined PROGRAM_GBUFFERS_TERRAIN || defined PROGRAM_GBUFFERS_WATER
 
@@ -200,25 +197,10 @@ void update_rt_voxel_grid(
             is_emitter
         );
 
-        for (int level = 0; level < RT_COVERAGE_LEVELS; ++level) {
-            float scale = rt_clip_scale(level);
-            vec3 local = (world_pos - rt_clip_origin_world(level)) / scale;
-            if (any(lessThan(local, vec3(0.0)))
-                || any(greaterThanEqual(local, rt_clipmap_size_f))) {
-                continue;
-            }
+        vec3 local = world_pos - rt_voxel_origin_world();
+        if (all(greaterThanEqual(local, vec3(0.0))) && all(lessThan(local, rt_voxel_size_f))) {
             ivec3 coord = rt_clip_texel(ivec3(floor(local)));
-            uint payload = (level == 0)
-                ? packed_data
-                : (packed_data & ~(0xFu << 19u)); // force VOXEL_SHAPE_CUBE (4-bit shape field)
-
-            if (level == 0) {
-                imageAtomicMax(voxel_img, coord, payload);
-            } else if (level == 1) {
-                imageAtomicMax(voxel_mid_img, coord, payload);
-            } else {
-                imageAtomicMax(voxel_coarse_img, coord, payload);
-            }
+            imageAtomicMax(voxel_img, coord, packed_data);
         }
     }
 }

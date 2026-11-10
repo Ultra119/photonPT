@@ -27,32 +27,21 @@ vec3 gi_debug_tonemap(vec3 radiance) {
 }
 
 #if GI_DEBUG == GI_DEBUG_COVERAGE
-// Clipmap coverage: red = fine, green = mid, blue = coarse.
+// Voxel volume coverage: red = populated voxel, dark red = inside bounds, magenta = outside volume
 vec3 gi_debug_coverage(vec3 world_pos) {
-    int level = rt_clip_finest_containing_level(world_pos);
-    if (level < 0) return vec3(0.6, 0.0, 0.6);
+    if (!rt_clip_contains_world(world_pos)) return vec3(0.6, 0.0, 0.6);
 
-    float scale = rt_clip_scale(level);
-    vec3 local = (world_pos - rt_clip_origin_world(level)) / scale;
+    vec3 local = world_pos - rt_voxel_origin_world();
     ivec3 coord = rt_clip_texel(ivec3(floor(local)));
 
-    uint packed = 0u;
-    if (level == 0) {
-        packed = texelFetch(voxel_sampler, coord, 0).r;
-    } else if (level == 1) {
-        packed = texelFetch(voxel_mid_sampler, coord, 0).r;
-    } else {
-        packed = texelFetch(voxel_coarse_sampler, coord, 0).r;
-    }
+    uint packed = texelFetch(voxel_sampler, coord, 0).r;
     bool populated = unpack_voxel_data(packed).block_id != 0u;
 
-    vec3 color = level == 0 ? vec3(0.9, 0.2, 0.2)
-               : level == 1 ? vec3(0.2, 0.85, 0.25)
-                            : vec3(0.25, 0.45, 0.95);
-    // Dark hue = inside clipmap bounds but no voxel record at this point.
+    vec3 color = vec3(0.9, 0.2, 0.2);
+    // Dark hue = inside voxel volume bounds but no voxel record at this point.
     if (!populated) color *= 0.22;
 
-    vec3 edge = min(local, rt_clipmap_size_f - local);
+    vec3 edge = min(local, rt_voxel_size_f - local);
     float edge_dist = min(min(edge.x, edge.y), edge.z);
     if (edge_dist < 2.0) {
         color = mix(color, vec3(1.0, 0.9, 0.1), 0.45);

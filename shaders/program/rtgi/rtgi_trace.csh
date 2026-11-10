@@ -153,8 +153,6 @@ void main() {
             dither,
             receiver_skylight,
             voxel_sampler,
-            voxel_mid_sampler,
-            voxel_coarse_sampler,
             colortex4,
             direct_light_col,
             sky_irradiance_col,

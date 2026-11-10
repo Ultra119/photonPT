@@ -43,7 +43,6 @@ RTGI_SCREEN_OPTIONS = [
     "EMISSION_ANCHOR",
     "PHYSICAL_BSDF_ENERGY_COMP",
     "RT_CLIPMAP_SIZE",
-    "RT_COVERAGE_LEVELS",
 ]
 
 # PT-only contract (P0): one shipped lighting path, so there is no mode token
@@ -114,8 +113,6 @@ DEAD_OPTIONS = [
 
 EXPECTED_CUSTOM_IMAGES = [
     "voxel_img",
-    "voxel_mid_img",
-    "voxel_coarse_img",
     "rtgi_raw_img",
     "rtgi_history_img",
     "rtgi_accum_img",

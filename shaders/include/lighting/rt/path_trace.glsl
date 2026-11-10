@@ -61,8 +61,6 @@ vec4 evaluate_path_trace(
     vec2 dither,
     float receiver_skylight,
     usampler3D voxel_grid,
-    usampler3D voxel_mid,
-    usampler3D voxel_coarse,
     sampler2D sky_map,
     vec3 direct_sun_color,
     vec3 sky_irradiance,
@@ -98,8 +96,6 @@ vec4 evaluate_path_trace(
     for (int b = 0; b < PT_BOUNCES; ++b) {
         VoxelHit hit = trace_voxel_dda(
             voxel_grid,
-            voxel_mid,
-            voxel_coarse,
             ray_origin,
             surf_normal,
             current_dir,
