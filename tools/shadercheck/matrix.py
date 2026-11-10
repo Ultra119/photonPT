@@ -11,9 +11,9 @@ FILES=[
 ]
 VARIANTS={
 'default':[],
-'reflections_off':['RT_REFLECTION_RAYS=0'],
-'reflections_2ray':['RT_REFLECTION_RAYS=2'],
-'reflections_4ray':['RT_REFLECTION_RAYS=4'],
+'reflections_off':['!ENVIRONMENT_REFLECTIONS','!SKY_REFLECTIONS'],
+'reflections_rough':['ENVIRONMENT_REFLECTIONS','SKY_REFLECTIONS','SSR_ROUGHNESS_SUPPORT'],
+'reflections_smooth':['ENVIRONMENT_REFLECTIONS','SKY_REFLECTIONS','!SSR_ROUGHNESS_SUPPORT'],
 'normal_map':['NORMAL_MAPPING'],
 'taau':['TAAU','TAAU_RENDER_SCALE=0.75'],
 'taau_50':['TAAU','TAAU_RENDER_SCALE=0.50'],

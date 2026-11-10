@@ -535,3 +535,32 @@ flowchart TD
   - Re-loaded shaders via `reload_shaders` with 0 GLSL diagnostics/errors.
   - Dumped `rtgi_filtered_sampler` and captured frames under the hanging cabinet and along 90-degree corners: the stepped vertical banding is completely eliminated, yielding silky smooth, continuous contact shadow and bounce gradients.
   - Unit tests (`rtgi_upsample_test.py`, `clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`, `rt_boundary_test.py`) pass 100%.
+
+### Step 18: Complete Removal of RT Specular Reflections & Restoration of Upstream Screen-Space Reflections (SSR)
+- **Objective:** Completely remove RT (voxel ray-traced) reflections, `RT_REFLECTION_RAYS` configuration, and all associated scaffolding. Restore Photon upstream screen-space reflections (SSR) and roughness-guided specular raymarching exactly as designed by SixthSurge, keeping forward translucents and stained glass transmission intact without touching native voxel RTGI.
+- **Modifications:**
+  - **Removed RT Reflections:**
+    - Deleted [`shaders/include/lighting/rt/rt_reflections.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/rt_reflections.glsl).
+    - Removed `RT_REFLECTION_RAYS` from [`shaders/settings.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/settings.glsl), [`shaders/shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties), and [`shaders/lang/en_US.lang`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/lang/en_US.lang).
+  - **Restored Upstream Screen-Space Reflections (SSR):**
+    - Restored [`shaders/include/misc/raytracer.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/misc/raytracer.glsl) with upstream hierarchical screen-space raymarching (`raymarch_depth_buffer`, binary refinement loop, and DrDesten depth tolerance).
+    - In [`shaders/include/lighting/specular_lighting.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/specular_lighting.glsl):
+      - Restored `#include "/include/misc/raytracer.glsl"` and `#include "/include/utility/bicubic.glsl"`.
+      - Restored upstream `get_sky_reflection`, `trace_specular_ray` (screen-space depth marching, scene-history reprojected sampling on `colortex5`, border attenuation, and analytic fog), and `get_specular_reflections`.
+      - Preserved physical multi-scattering energy compensation (`ms_comp` via `PHYSICAL_BSDF_ENERGY_COMP`) for direct specular highlights.
+    - In [`shaders/program/d4_deferred_shading.fsh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/d4_deferred_shading.fsh):
+      - Guarded reflections with `#if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS`.
+      - Restored upstream call to `get_specular_reflections` with screen-space and view coordinates (`vec3(uv, depth)`, `position_view`, etc.).
+    - In [`shaders/program/gbuffers_all_translucent.fsh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/gbuffers_all_translucent.fsh):
+      - Restored upstream SSR invocation while preserving separate stained glass transmission data buffers (`refraction_data` vs `glass_filter_data`).
+    - In [`shaders/include/misc/distant_water.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/misc/distant_water.glsl):
+      - Restored upstream SSR invocation with `position_screen`, `position_view`, and `light_levels.y`.
+    - In [`shaders/settings.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/settings.glsl), [`shaders/shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties), and [`shaders/lang/en_US.lang`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/lang/en_US.lang):
+      - Restored `ENVIRONMENT_REFLECTIONS`, `SKY_REFLECTIONS`, `SSR_ROUGHNESS_SUPPORT`, `SSR_RAY_COUNT`, `SSR_INTERSECTION_STEPS_SMOOTH`, `SSR_INTERSECTION_STEPS_ROUGH`, `SSR_REFINEMENT_STEPS`, and `SSR_ROUGHNESS_THRESHOLD`.
+      - Updated profile configurations (`!ENVIRONMENT_REFLECTIONS` on low/medium, `ENVIRONMENT_REFLECTIONS` on high/ultra/extreme).
+    - Updated [`tools/shadercheck/matrix.py`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/tools/shadercheck/matrix.py), [`tools/shadercheck/matrix_compute.py`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/tools/shadercheck/matrix_compute.py), and [`tools/shadercheck/properties_lint.py`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/tools/shadercheck/properties_lint.py) reflection variants.
+- **Verification:**
+  - Shader reload confirmed with 0 diagnostics/errors.
+  - Iris options successfully toggled and applied via `set_shader_options`.
+  - In-game frame capture verified SSR rendering cleanly with smooth performance.
+  - All unit tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`, `rt_boundary_test.py`, `rtgi_upsample_test.py`) pass 100%.

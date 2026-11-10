@@ -558,19 +558,22 @@ void main() {
 
         // Specular reflections
 
-#if RT_REFLECTION_RAYS > 0
+#if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
         if (material.ssr_multiplier > eps) {
             mat3 tbn = get_tbn_matrix(normal);
 
             fragment_color += get_specular_reflections(
                 material,
                 tbn,
+                vec3(uv, depth),
+                position_view,
                 position_world,
                 normal,
                 flat_normal,
                 direction_world,
                 direction_world * tbn,
-                light_levels.y
+                light_levels.y,
+                false
             );
         }
 #endif

@@ -31,9 +31,9 @@ FILES = [
 
 VARIANTS = {
     "default": [],
-    "reflections_off": ["RT_REFLECTION_RAYS=0"],
-    "reflections_2ray": ["RT_REFLECTION_RAYS=2"],
-    "reflections_off_phys_off": ["RT_REFLECTION_RAYS=0", "!PHYSICAL_BSDF_ENERGY_COMP"],
+    "reflections_off": ["!ENVIRONMENT_REFLECTIONS", "!SKY_REFLECTIONS"],
+    "reflections_rough": ["ENVIRONMENT_REFLECTIONS", "SKY_REFLECTIONS", "SSR_ROUGHNESS_SUPPORT"],
+    "reflections_off_phys_off": ["!ENVIRONMENT_REFLECTIONS", "!PHYSICAL_BSDF_ENERGY_COMP"],
     "normal_map": ["NORMAL_MAPPING"],
     "taau": ["TAAU", "TAAU_RENDER_SCALE=0.75"],
     "taau_50": ["TAAU", "TAAU_RENDER_SCALE=0.50"],

@@ -20,12 +20,6 @@ screen.mods                            = Mod Options
 screen.weather                         = Weather 
 screen.rp_settings                     = Resource Pack Settings
 screen.reflections                     = Reflections
-option.RT_REFLECTION_RAYS              = RT Reflection Rays
-option.RT_REFLECTION_RAYS.comment      = Number of world-space voxel rays traced for rough reflections (GGX VNDF). Smooth surfaces use a single mirror ray. 0 disables reflections. Higher values reduce noise at a performance cost.
-value.RT_REFLECTION_RAYS.0             = Off
-value.RT_REFLECTION_RAYS.1             = 1
-value.RT_REFLECTION_RAYS.2             = 2
-value.RT_REFLECTION_RAYS.4             = 4
 screen.refraction                      = Refraction
 screen.light_sources                   = Light Sources
 screen.shadows                         = Shadows
@@ -514,6 +508,23 @@ suffix.POM_DISTANCE                    = m
 
 value.TEXTURE_FORMAT.TEXTURE_FORMAT_LAB = labPBR
 value.TEXTURE_FORMAT.TEXTURE_FORMAT_OLD = Old PBR
+
+option.ENVIRONMENT_REFLECTIONS         = Environment Reflections
+option.ENVIRONMENT_REFLECTIONS.comment = Screen-space reflections. Makes water and shiny blocks reflect their environment. Big performance impact
+option.SKY_REFLECTIONS                 = Sky Reflections
+option.SKY_REFLECTIONS.comment         = Makes water and shiny blocks reflect the sky
+option.SSR_ROUGHNESS_SUPPORT           = Roughness Support
+option.SSR_ROUGHNESS_SUPPORT.comment   = Makes reflections on rough surfaces actually appear rough. Big performance impact
+option.SSR_RAY_COUNT                   = Ray Count
+option.SSR_RAY_COUNT.comment           = Number of rays traced for rough reflections. More rays mean less noise but worse performance
+option.SSR_INTERSECTION_STEPS_SMOOTH   = Intersection Steps - Smooth
+option.SSR_INTERSECTION_STEPS_SMOOTH.comment = Adjusts the accuracy of smooth reflections, at the expense of performance
+option.SSR_INTERSECTION_STEPS_ROUGH    = Intersection Steps - Rough
+option.SSR_INTERSECTION_STEPS_ROUGH.comment = Adjusts the accuracy of rough reflections, at the expense of performance
+option.SSR_REFINEMENT_STEPS            = Refinement Steps
+option.SSR_REFINEMENT_STEPS.comment    = Adjusts the accuracy of all reflections, at the expense of performance
+option.SSR_ROUGHNESS_THRESHOLD         = Roughness Threshold
+option.SSR_ROUGHNESS_THRESHOLD.comment = Adjusts how smooth a surface must be for reflections to appear
 
 
 # Water settings

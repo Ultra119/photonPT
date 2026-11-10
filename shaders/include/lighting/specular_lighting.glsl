@@ -3,19 +3,18 @@
 
 #include "/include/lighting/bsdf.glsl"
 #include "/include/misc/lod_mod_support.glsl"
+#include "/include/misc/raytracer.glsl"
 #include "/include/sky/projection.glsl"
 #include "/include/surface/material.glsl"
+#include "/include/utility/bicubic.glsl"
 #include "/include/utility/dithering.glsl"
 #include "/include/utility/random.glsl"
 #include "/include/utility/sampling.glsl"
 #include "/include/utility/space_conversion.glsl"
 
-// PT reflections are world-space voxel ray traces. There is no screen-space
-// ray march and no previous-composite scene source. The voxel scene is always
-// allocated in the PT-only fork; the transport itself guards shadow-map
-// availability.
-#include "/include/lighting/rt/rt_reflections.glsl"
-#include "/include/lighting/rt/voxel_samplers.glsl"
+#if defined WORLD_OVERWORLD
+#include "/include/fog/overworld/analytic.glsl"
+#endif
 
 // ----------------------
 //   Specular Highlight
@@ -141,109 +140,174 @@ vec3 sample_ggx_vndf(vec3 viewer_dir, vec2 alpha, vec2 hash) {
     viewer_dir.z));
 
         // Section 4.1: orthonormal basis (with special case if cross product is
-    zero) float len_sq = length_squared(viewer_dir.xy); vec3 T1 = (len_sq > 0) ?
-    vec3(-viewer_dir.y, viewer_dir.x, 0) * inversesqrt(len_sq) : vec3(1.0, 0.0,
-    0.0); vec3 T2 = cross(viewer_dir, T1);
+    in the z direction) float lensq = dot(viewer_dir.xy, viewer_dir.xy); vec3 T1
+    = lensq > 0.0 ? vec3(-viewer_dir.y, viewer_dir.x, 0.0) * inversesqrt(lensq)
+    : vec3(1.0, 0.0, 0.0); vec3 T2 = cross(viewer_dir, T1);
 
         // Section 4.2: parameterization of the projected area
         float r = sqrt(hash.x);
         float phi = 2.0 * pi * hash.y;
         float t1 = r * cos(phi);
         float t2 = r * sin(phi);
-        float s = 0.5 + 0.5 * viewer_dir.z;
-
+        float s = 0.5 * (1.0 + viewer_dir.z);
         t2 = (1.0 - s) * sqrt(1.0 - t1 * t1) + s * t2;
 
         // Section 4.3: reprojection onto hemisphere
-        vec3 normal = t1 * T1 + t2 * T2 + sqrt(max0(1.0 - t1 * t1 - t2 * t2)) *
+        vec3 Nh = t1 * T1 + t2 * T2 + sqrt(max0(1.0 - t1 * t1 - t2 * t2)) *
     viewer_dir;
 
         // Section 3.4: transforming the normal back to the ellipsoid
-    configuration normal = normalize(vec3(alpha * normal.xy, max0(normal.z)));
+    configuration return normalize(vec3(alpha * Nh.xy, max0(Nh.z)));
+    */
 
-        return normal;
-    /*/
-    // Improved GGX importance sampling function by zombye
-    // https://ggx-research.github.io/publication/2023/06/09/publication-ggx.html
+    ///*
+    // -- A Simpler and Exact Sampling Routine for the GGX Distribution of
+    // Visible Normals --
+    // Eric Heitz, Unity Technologies
+    // https://hal.science/hal-01509746/document
 
-    // Transform viewer direction to the hemisphere configuration
-    viewer_dir = normalize(vec3(alpha * viewer_dir.xy, viewer_dir.z));
+    // Section 2: transforming the view direction to the hemisphere
+    // configuration
+    vec3 v = normalize(vec3(alpha * viewer_dir.xy, viewer_dir.z));
 
-    // Sample a reflection direction off the hemisphere
-    const float tau = 6.2831853; // 2 * pi
-    float phi = tau * hash.x;
-    float cos_theta = fma(1.0 - hash.y, 1.0 + viewer_dir.z, -viewer_dir.z);
-    float sin_theta = sqrt(clamp(1.0 - cos_theta * cos_theta, 0.0, 1.0));
-    vec3 reflected = vec3(vec2(cos(phi), sin(phi)) * sin_theta, cos_theta);
+    // Section 3.2: computing the orthonormal basis
+    vec3 t1 = (v.z < 0.9999)
+        ? normalize(cross(v, vec3(0.0, 0.0, 1.0)))
+        : vec3(1.0, 0.0, 0.0);
+    vec3 t2 = cross(t1, v);
 
-    // Evaluate halfway direction
-    // This gives the normal on the hemisphere
-    vec3 halfway = reflected + viewer_dir;
+    // Section 3.3: parameterizing the projected area
+    float a = 1.0 / (1.0 + v.z);
+    float rd = sqrt(hash.x);
+    float phi = (hash.y < a) ? hash.y / a * pi : pi + (hash.y - a) / (1.0 - a) * pi;
+    float p1 = rd * cos(phi);
+    float p2 = rd * sin(phi) * ((hash.y < a) ? 1.0 : v.z);
 
-    // Transform the halfway direction back to hemiellispoid configuation
-    // This gives the final sampled normal
-    return normalize(vec3(alpha * halfway.xy, halfway.z));
+    // Section 3.4: reconstructing the normal
+    vec3 h = p1 * t1 + p2 * t2 + sqrt(max0(1.0 - p1 * p1 - p2 * p2)) * v;
+
+    // Section 3.5: transforming the normal back to the ellipsoid configuration
+    return normalize(vec3(alpha * h.xy, max0(h.z)));
     //*/
 }
 
-// RT reflection transport for a single specular ray. World-space voxel trace
-// with a directional sky/environment miss; no screen-space or history sampling.
+vec3 get_sky_reflection(vec3 ray_dir, float skylight, vec3 hit_pos) {
+#if defined WORLD_OVERWORLD
+    bool hit_sky
+        = false; // clamp01(hit_pos.xy) == hit_pos.xy && hit_pos.z >= 1.0;
+    float skylight_falloff
+        = hit_sky ? 1.0 : pow12(linear_step(0.0, 0.75, skylight));
+    return bicubic_filter(colortex4, project_sky(ray_dir)).rgb
+        * skylight_falloff;
+#else
+    return texture(colortex4, project_sky(ray_dir)).rgb;
+#endif
+}
+
 vec3 trace_specular_ray(
+    vec3 screen_pos,
+    vec3 view_pos,
     vec3 world_pos,
-    vec3 surface_normal,
     vec3 ray_dir,
     float dither,
-    float sky_access
+    float skylight,
+    uint intersection_step_count,
+    uint refinement_step_count,
+    int mip_level
 ) {
-    return trace_rt_reflection(
-        world_pos - cameraPosition,
-        surface_normal,
-        ray_dir,
+    vec3 view_dir = mat3(gbufferModelView) * ray_dir;
+
+#ifdef ENVIRONMENT_REFLECTIONS
+    vec3 hit_pos;
+    bool hit = raymarch_depth_buffer(
+        screen_pos,
+        view_pos,
+        view_dir,
         dither,
-        voxel_sampler,
-        voxel_mid_sampler,
-        voxel_coarse_sampler,
-        light_color,
-        // Sky irradiance stored by d0_sky_map next to the sky map (corner
-        // column 191, row 1) — same source the GI trace uses, so reflected
-        // diffuse hits carry their skylight bounce too.
-        texelFetch(colortex4, ivec2(191, 1), 0).rgb,
-        light_dir,
-        colortex4,
-        sky_access
+        intersection_step_count,
+        refinement_step_count,
+        hit_pos
     );
+#else
+    const bool hit = false;
+    const vec3 hit_pos = vec3(0.0);
+#endif
+
+#ifdef SKY_REFLECTIONS
+    vec3 sky_reflection = get_sky_reflection(ray_dir, skylight, hit_pos);
+#else
+    const vec3 sky_reflection = vec3(0.0);
+#endif
+
+    if (hit) {
+        float border_attenuation_factor
+            = mix(0.01, eps, pow4(clamp01(1.0 - gbufferModelViewInverse[2].y)));
+        float border_attenuation = (hit_pos.x * hit_pos.y - hit_pos.x)
+            * (hit_pos.x * hit_pos.y - hit_pos.y);
+        border_attenuation = dampen(
+            linear_step(0.0, border_attenuation_factor, border_attenuation)
+        );
+
+        vec3 hit_pos_view = screen_to_view_space(
+            SSRT_PROJECTION_MATRIX_INVERSE,
+            hit_pos,
+            false
+        );
+        vec3 hit_pos_scene = view_to_scene_space(hit_pos_view);
+
+        vec2 hit_uv_prev
+            = reproject_scene_space(hit_pos_scene, false, false).xy;
+        if (clamp01(hit_uv_prev) != hit_uv_prev) {
+            return sky_reflection;
+        }
+
+        vec3 reflection = textureLod(colortex5, hit_uv_prev, mip_level).rgb;
+
+        vec3 fog_scattering_previous = texture(colortex7, hit_uv_prev).rgb;
+
+#if defined WORLD_OVERWORLD
+#ifdef VL
+        // Intended to make reflected fog better match VL
+        // Assumption is that if there is a hit and the hit object is vaguely in
+        // the direction of the sun then the fog would be shadowed by the hit
+        // object
+        float fog_shadow = hit ? 1.0 - sqr(max0(dot(light_dir, ray_dir))) : 1.0;
+#else
+        const float fog_shadow = 1.0;
+#endif
+
+        // Apply analytic fog in reflection
+        mat2x3 analytic_fog = air_fog_analytic(
+            world_pos,
+            hit_pos_scene + cameraPosition,
+            false,
+            eye_skylight,
+            fog_shadow
+        );
+
+        reflection = max0(reflection - fog_scattering_previous);
+        reflection = reflection * analytic_fog[1] + analytic_fog[0];
+#endif
+
+        return mix(sky_reflection, reflection, border_attenuation);
+    } else {
+        return sky_reflection;
+    }
 }
 
 vec3 get_specular_reflections(
     Material material,
     mat3 tbn_matrix,
+    vec3 screen_pos,
+    vec3 view_pos,
     vec3 world_pos,
     vec3 normal,
     vec3 flat_normal,
     vec3 world_dir,
     vec3 tangent_dir,
-    float receiver_skylight
+    float skylight,
+    bool is_water
 ) {
-    // Fast early-out if reflection multiplier is zero or negligible
-    if (material.ssr_multiplier < 0.01) {
-        return vec3(0.0);
-    }
-
-    // Rough dielectrics have negligible specular power (< 4% at normal incidence)
-    // and produce noisy speckles without spatial filtering. Their reflection is
-    // physically accounted for by the diffuse path tracer.
-    if (!material.is_metal && material.roughness > 0.35) {
-        return vec3(0.0);
-    }
-
-#if defined WORLD_OVERWORLD
-    // Gated sky access for reflections: prevents sky dome reflection and sun leaking
-    // through frustum-culled walls in sealed interiors or caves.
-    float sky_access = smoothstep(0.02, 0.08, receiver_skylight);
-#else
-    float sky_access = 1.0;
-#endif
-
     vec3 albedo_tint
         = material.is_hardcoded_metal ? material.albedo : vec3(1.0);
 
@@ -253,20 +317,27 @@ vec3 get_specular_reflections(
         texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b
     );
 
-    // Rough reflections: GGX VNDF multi-ray sampling, quality = RT_REFLECTION_RAYS.
-    if (material.roughness > 0.05) {
-        vec3 reflection = vec3(0.0);
-        int valid_rays = 0;
+#ifdef LOD_MOD_ACTIVE
+    // Convert screen depth to combined depth
+    screen_pos = view_to_screen_space(SSRT_PROJECTION_MATRIX, view_pos, true);
+#endif
 
-        for (int i = 0; i < RT_REFLECTION_RAYS; ++i) {
+#if defined SSR_ROUGHNESS_SUPPORT && defined SPECULAR_MAPPING
+    if (!is_water) { // Rough reflection
+        float mip_level
+            = min(8.0 * (1.0 - pow8(1.0 - material.roughness)), 5.0);
+
+        vec3 reflection = vec3(0.0);
+
+        for (int i = 0; i < SSR_RAY_COUNT; ++i) {
             vec2 hash;
             hash.x = interleaved_gradient_noise(
                 gl_FragCoord.xy,
-                frameCounter * RT_REFLECTION_RAYS + i
+                frameCounter * SSR_RAY_COUNT + i
             );
             hash.y = interleaved_gradient_noise(
                 gl_FragCoord.xy + vec2(97.0, 23.0),
-                frameCounter * RT_REFLECTION_RAYS + i
+                frameCounter * SSR_RAY_COUNT + i
             );
 
             vec3 microfacet_normal = tbn_matrix
@@ -279,14 +350,19 @@ vec3 get_specular_reflections(
             }
 
             vec3 radiance = trace_specular_ray(
+                screen_pos,
+                view_pos,
                 world_pos,
-                microfacet_normal,
                 ray_dir,
                 dither,
-                sky_access
+                skylight,
+                SSR_INTERSECTION_STEPS_ROUGH,
+                SSR_REFINEMENT_STEPS,
+                int(mip_level)
             );
 
             float NoV = max(1e-2, dot(flat_normal, -world_dir));
+            float MoV = max(1e-2, dot(microfacet_normal, -world_dir));
 
             vec3 fresnel;
             if (material.is_hardcoded_metal) {
@@ -300,20 +376,25 @@ vec3 get_specular_reflections(
             float v1 = v1_smith_ggx(NoV, alpha_squared);
             float v2 = v2_smith_ggx(NoL, NoV, alpha_squared);
 
-            reflection += radiance * fresnel * clamp(2.0 * NoL * v2 / v1, 0.0, 4.0);
-            valid_rays++;
+            reflection += radiance * fresnel * (2.0 * NoL * v2 / v1);
         }
 
-        if (valid_rays > 0) {
-            reflection *= albedo_tint / float(valid_rays);
-        }
+        reflection *= albedo_tint * rcp(float(SSR_RAY_COUNT));
         if (any(isnan(reflection))) {
             reflection = vec3(0.0); // don't reflect NaNs
         }
         return reflection * material.ssr_multiplier;
     }
+#else
+    // Fade reflection when rough reflections are disabled
+    if (material.roughness > 0.05) {
+        material.f0 *= 1.0 - sqr(material.roughness);
+        material.ssr_multiplier = sqr(1.0 - material.roughness);
+    }
+#endif
 
-    // Smooth reflections: a single mirror ray.
+    // Mirror-like reflections
+
     vec3 ray_dir = reflect(world_dir, normal);
 
     float NoL = dot(normal, ray_dir);
@@ -332,12 +413,19 @@ vec3 get_specular_reflections(
         fresnel = fresnel_dielectric(NoV, material.f0.x);
     }
 
+    float v1 = v1_smith_ggx(NoV, alpha_squared);
+    float v2 = v2_smith_ggx(NoL, NoV, alpha_squared);
+
     vec3 reflection = trace_specular_ray(
+        screen_pos,
+        view_pos,
         world_pos,
-        normal,
         ray_dir,
         dither,
-        sky_access
+        skylight,
+        SSR_INTERSECTION_STEPS_SMOOTH,
+        SSR_REFINEMENT_STEPS,
+        0
     );
     reflection *= albedo_tint * fresnel;
 
@@ -346,28 +434,6 @@ vec3 get_specular_reflections(
     }
 
     return reflection * material.ssr_multiplier;
-}
-
-// 7-parameter fallback overload for callers without explicit receiver_skylight
-vec3 get_specular_reflections(
-    Material material,
-    mat3 tbn_matrix,
-    vec3 world_pos,
-    vec3 normal,
-    vec3 flat_normal,
-    vec3 world_dir,
-    vec3 tangent_dir
-) {
-    return get_specular_reflections(
-        material,
-        tbn_matrix,
-        world_pos,
-        normal,
-        flat_normal,
-        world_dir,
-        tangent_dir,
-        1.0
-    );
 }
 
 #endif // INCLUDE_LIGHTING_SPECULAR_LIGHTING

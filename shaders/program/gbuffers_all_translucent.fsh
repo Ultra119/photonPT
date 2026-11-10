@@ -656,18 +656,27 @@ void main() {
 
     // Specular reflections
 
-#if RT_REFLECTION_RAYS > 0
+#if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
     if (material.ssr_multiplier > eps) {
+        vec3 position_screen = vec3(
+            gl_FragCoord.xy * rcp(taau_render_scale) * view_pixel_size,
+            gl_FragCoord.z
+        );
+
         mat3 new_tbn = get_tbn_matrix(normal);
 
         fragment_color.rgb += get_specular_reflections(
             material,
             new_tbn,
+            position_screen,
+            position_view,
             world_pos,
             normal,
             tbn[2],
             direction_world,
-            direction_world * new_tbn
+            direction_world * new_tbn,
+            light_levels.y,
+            is_water
         );
     }
 #endif
