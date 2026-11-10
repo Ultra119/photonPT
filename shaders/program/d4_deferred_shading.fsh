@@ -569,7 +569,8 @@ void main() {
                 normal,
                 flat_normal,
                 direction_world,
-                direction_world * tbn
+                direction_world * tbn,
+                light_levels.y
             );
         }
 #endif

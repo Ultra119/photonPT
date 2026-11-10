@@ -10,28 +10,29 @@
 ## Table of Contents
 1. [Executive Summary & Diff against Main Repo](#1-executive-summary--diff-against-main-repo)
 2. [Critical Architectural & Physics Bugs in Light Transport](#2-critical-architectural--physics-bugs-in-light-transport)
-   - [2.1 Hallucinated Emitter NEE via Blocklight Gradient Ascent](#21-hallucinated-emitter-nee-via-blocklight-gradient-ascent)
-   - [2.2 The "Sky Gate" Artificial Skylight Killer](#22-the-sky-gate-artificial-skylight-killer)
-   - [2.3 Complete Loss of Skylight Diffuse Bounce on Surfaces](#23-complete-loss-of-skylight-diffuse-bounce-on-surfaces)
-   - [2.4 Emissive Block Radiance Over-Multiplied by Pi](#24-emissive-block-radiance-over-multiplied-by-pi)
-   - [2.5 Dead Russian Roulette & Broken Loop Termination](#25-dead-russian-roulette--broken-loop-termination)
+   - [2.1 [FIXED] Hallucinated Emitter NEE via Blocklight Gradient Ascent](#21-fixed-hallucinated-emitter-nee-via-blocklight-gradient-ascent)
+   - [2.2 [FIXED] The "Sky Gate" Artificial Skylight Killer & South-Facing Leak](#22-fixed-the-sky-gate-artificial-skylight-killer--south-facing-leak)
+   - [2.3 [FIXED] Complete Loss of Skylight Diffuse Bounce on Surfaces](#23-fixed-complete-loss-of-skylight-diffuse-bounce-on-surfaces)
+   - [2.4 [FIXED] Emissive Block Radiance Over-Multiplied by Pi](#24-fixed-emissive-block-radiance-over-multiplied-by-pi)
+   - [2.5 [FIXED] Dead Russian Roulette & Broken Loop Termination](#25-fixed-dead-russian-roulette--broken-loop-termination)
 3. [Integration Breakdown with Photon Base Code](#3-integration-breakdown-with-photon-base-code)
-   - [3.1 Complete Darkness for Translucent Surfaces (Water, Glass, Ice)](#31-complete-darkness-for-translucent-surfaces-water-glass-ice)
-   - [3.2 Destructive Stained Glass Transmission (Grayscale Washing)](#32-destructive-stained-glass-transmission-grayscale-washing)
-   - [3.3 Unfiltered Specular Reflections & Dielectric Ray Wasting](#33-unfiltered-specular-reflections--dielectric-ray-wasting)
-   - [3.4 Stripped Vanilla/Cave Ambient & Extreme Underground Darkness](#34-stripped-vanillacave-ambient--extreme-underground-darkness)
+   - [3.1 [EXCLUDED PER USER] Complete Darkness for Translucent Surfaces (Water, Glass, Ice)](#31-excluded-per-user-complete-darkness-for-translucent-surfaces-water-glass-ice)
+   - [3.2 [EXCLUDED PER USER] Destructive Stained Glass Transmission (Grayscale Washing)](#32-excluded-per-user-destructive-stained-glass-transmission-grayscale-washing)
+   - [3.3 [FIXED] Unfiltered Specular Reflections & Dielectric Ray Wasting](#33-fixed-unfiltered-specular-reflections--dielectric-ray-wasting)
+   - [3.4 [FIXED] Stripped Vanilla/Cave Ambient & Extreme Underground Darkness](#34-fixed-stripped-vanillacave-ambient--extreme-underground-darkness)
 4. [Reconstruction, Temporal Filtering & Denoising Flaws](#4-reconstruction-temporal-filtering--denoising-flaws)
-   - [4.1 Wavelet Inversion: Wide-to-Narrow Strides (8 -> 4 -> 2 -> 1)](#41-wavelet-inversion-wide-to-narrow-strides-8---4---2---1)
-   - [4.2 The "Converged-Pixel Bypass" Spatial Seams](#42-the-converged-pixel-bypass-spatial-seams)
-   - [4.3 Static Second Moment (M2) Desynchronization](#43-static-second-moment-m2-desynchronization)
-   - [4.4 The 50% "Soft Reset" Ghosting on Disocclusion](#44-the-50-soft-reset-ghosting-on-disocclusion)
+   - [4.1 [FIXED] Wavelet Inversion: Wide-to-Narrow Strides (8 -> 4 -> 2 -> 1)](#41-fixed-wavelet-inversion-wide-to-narrow-strides-8---4---2---1)
+   - [4.2 [FIXED] The "Converged-Pixel Bypass" Spatial Seams](#42-fixed-the-converged-pixel-bypass-spatial-seams)
+   - [4.3 [FIXED] Static Second Moment (M2) Desynchronization](#43-fixed-static-second-moment-m2-desynchronization)
+   - [4.4 [FIXED] The 50% "Soft Reset" Ghosting on Disocclusion](#44-fixed-the-50-soft-reset-ghosting-on-disocclusion)
 5. [Scene Representation & Voxelization Bugs](#5-scene-representation--voxelization-bugs)
-   - [5.1 Frustum-Culled Hollow Voxel Shells & Full-Frame Wiping](#51-frustum-culled-hollow-voxel-shells--full-frame-wiping)
-   - [5.2 Ray Origin Over-Pushing in Tight Corridors](#52-ray-origin-over-pushing-in-tight-corridors)
-   - [5.3 Redundant Vertex Atomic Max Contention](#53-redundant-vertex-atomic-max-contention)
+   - [5.1 [FIXED / GATED] Frustum-Culled Hollow Voxel Shells & Full-Frame Wiping](#51-fixed--gated-frustum-culled-hollow-voxel-shells--full-frame-wiping)
+   - [5.2 [FIXED] Ray Origin Over-Pushing in Tight Corridors](#52-fixed-ray-origin-over-pushing-in-tight-corridors)
+   - [5.3 [ANALYZED / OPTIONAL] Redundant Vertex Atomic Max Contention](#53-analyzed--optional-redundant-vertex-atomic-max-contention)
 6. [Bloat, Performance Paranoia & Simplification Roadmap](#6-bloat-performance-paranoia--simplification-roadmap)
    - [6.1 Over-Engineered / Dead Features to Delete](#61-over-engineered--dead-features-to-delete)
    - [6.2 The Clean Architecture Blueprint for Beautiful Gameplay PT](#62-the-clean-architecture-blueprint-for-beautiful-gameplay-pt)
+7. [Implementation Log & Verified Fixes](#7-implementation-log--verified-fixes)
 
 ---
 
@@ -56,8 +57,9 @@ The new features were written almost entirely through successive AI iterations. 
 
 ## 2. Critical Architectural & Physics Bugs in Light Transport
 
-### 2.1 Hallucinated Emitter NEE via Blocklight Gradient Ascent
+### 2.1 [FIXED] Hallucinated Emitter NEE via Blocklight Gradient Ascent
 * **File:** [`voxel_dda.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/voxel_dda.glsl#L397-L510), [`path_trace.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/path_trace.glsl#L105-L113), [`path_trace.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/path_trace.glsl#L143-L170)
+* **Status:** **FIXED** (Step 1, Commit `aa29896`). Removed flawed gradient ascent; restored multi-bounce and thin-emitter pass-through.
 * **The Code:**
   ```glsl
   vec3 evaluate_voxel_emitter_nee(usampler3D voxel_grid, vec3 surface_pos_scene, vec3 surface_normal) {
@@ -89,8 +91,9 @@ The new features were written almost entirely through successive AI iterations. 
 
 ---
 
-### 2.2 The "Sky Gate" Artificial Skylight Killer
+### 2.2 [FIXED] The "Sky Gate" Artificial Skylight Killer & South-Facing Culled Wall Leak
 * **File:** [`path_trace.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/path_trace.glsl#L90-L96), [`path_trace.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/path_trace.glsl#L150), [`path_trace.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/path_trace.glsl#L172)
+* **Status:** **FIXED** (Steps 1 & 10, Commits `aa29896` & `4a697f8`). Voxel hits are never gated by receiver skylight; escaped rays and shadow marches are gated by `sky_access = smoothstep(0.02, 0.08, receiver_skylight)`, completely curing the South-facing culled wall leak in sealed rooms while preserving natural window illumination.
 * **The Code:**
   ```glsl
   #if defined WORLD_OVERWORLD
@@ -114,8 +117,9 @@ The new features were written almost entirely through successive AI iterations. 
 
 ---
 
-### 2.3 Complete Loss of Skylight Diffuse Bounce on Surfaces
+### 2.3 [FIXED] Complete Loss of Skylight Diffuse Bounce on Surfaces
 * **File:** [`voxel_dda.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/voxel_dda.glsl#L540), [`voxel_dda.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/voxel_dda.glsl#L561-L597)
+* **Status:** **FIXED** (Step 1, Commit `aa29896`). Re-implemented `sky_vis` and `sky_hemi` direct skylight diffuse bounce in `shade_voxel_hit`.
 * **The Code:**
   ```glsl
   void shade_voxel_hit(..., vec3 direct_sun_color, vec3 sky_irradiance, vec3 l_dir) {
@@ -133,8 +137,9 @@ The new features were written almost entirely through successive AI iterations. 
 
 ---
 
-### 2.4 Emissive Block Radiance Over-Multiplied by Pi
+### 2.4 [FIXED] Emissive Block Radiance Over-Multiplied by Pi
 * **File:** [`voxel_dda.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/voxel_dda.glsl#L579), [`path_trace.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/path_trace.glsl#L166), [`diffuse_lighting.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/diffuse_lighting.glsl#L315)
+* **Status:** **FIXED** (Step 1, Commit `aa29896`). Separated intrinsic surface radiance from reflected irradiance.
 * **The Code:**
   ```glsl
   // In voxel_dda.glsl:
@@ -154,8 +159,9 @@ The new features were written almost entirely through successive AI iterations. 
 
 ---
 
-### 2.5 Dead Russian Roulette & Broken Loop Termination
+### 2.5 [FIXED] Dead Russian Roulette & Broken Loop Termination
 * **File:** [`path_trace.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/path_trace.glsl#L180-L195)
+* **Status:** **FIXED** (Steps 1 & 9, Commits `aa29896` & `98e746d`). Corrected throughput continuation and loop indexing; added configurable `PT_BOUNCES` slider.
 * **The Code:**
   ```glsl
   for (int b = 0; b < PT_BOUNCES; ++b) {
@@ -186,18 +192,19 @@ The new features were written almost entirely through successive AI iterations. 
 
 ## 3. Integration Breakdown with Photon Base Code
 
-### 3.1 Translucent Surfaces (Water, Glass, Ice)
+### 3.1 [EXCLUDED PER USER] Translucent Surfaces (Water, Glass, Ice)
 * **Status:** Preserved as-is per project requirements.
 * **Assessment:** Forward-pass translucents (`gbuffers_all_translucent.fsh`, `gbuffers_water.fsh`) rely on direct lighting, sky reflections, and underwater fog rather than deferred RTGI. Lighting remains visually consistent with base Photon behavior.
 
-### 3.2 Stained Glass Transmission
+### 3.2 [EXCLUDED PER USER] Stained Glass Transmission
 * **Status:** Preserved as-is per project requirements.
 * **Assessment:** Stained glass filtering in [`c1_blend_layers.fsh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/c1_blend_layers.fsh#L155-L163) retained in its current artistic configuration.
 
 ---
 
-### 3.3 Unfiltered Specular Reflections & Dielectric Ray Wasting
-* **File:** [`specular_lighting.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/specular_lighting.glsl#L234-L290), [`material.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/surface/material.glsl#L4-L7), [`material.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/surface/material.glsl#L97-L106)
+### 3.3 [FIXED] Unfiltered Specular Reflections & Dielectric Ray Wasting / Cave Sky Leaks
+* **File:** [`specular_lighting.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/specular_lighting.glsl#L234-L290), [`rt_reflections.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/rt_reflections.glsl), [`d4_deferred_shading.fsh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/d4_deferred_shading.fsh)
+* **Status:** **FIXED** (Steps 3, 7 & 11). Added dielectric roughness cutoff (> 0.35), clamped Smith GGX energy spikes to 4.0, and gated specular ray sun/sky access with `sky_access = smoothstep(0.02, 0.08, receiver_skylight)`, completely preventing cave/interior reflective surfaces from reflecting the daytime sky dome.
 * **The Code:**
   ```glsl
   // In material.glsl:
@@ -219,14 +226,17 @@ The new features were written almost entirely through successive AI iterations. 
   2. For any dielectric surface with $\text{roughness} > 0.375$ (e.g., stone, wood, dirt, bricks), `material.ssr_multiplier` is exactly `0.0`.
   3. Yet `specular_lighting.glsl` still evaluates the entire multi-step voxel DDA march for `RT_REFLECTION_RAYS` rays, only to multiply the final result by zero!
   4. For semi-rough surfaces ($0.05 < \text{roughness} \le 0.375$), reflections are computed with 1 raw ray per pixel in deferred shading, with **zero temporal accumulation and zero spatial filtering**.
+  5. In enclosed rooms and caves, specular rays escaping through frustum-culled geometry sampled the daytime sky map, causing reflective blocks (iron, gold, copper, smooth stone) to mirror the bright outdoor sky inside pitch-black caverns.
 * **Practical Visual Artifact:**
   - Intense sparkling, grain, and high-frequency boiling noise across polished stone, copper, and damp surfaces.
   - Immense GPU cycle waste tracing rays on common blocks that display zero visible reflection.
+  - Outdoor sky dome reflections visible on reflective floors/walls underground.
 
 ---
 
-### 3.4 Stripped Vanilla/Cave Ambient & Extreme Underground Darkness
+### 3.4 [FIXED] Stripped Vanilla/Cave Ambient & Extreme Underground Darkness
 * **File:** [`diffuse_lighting.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/diffuse_lighting.glsl#L240-L338)
+* **Status:** **FIXED** (Step 5, Commit `2e2777f`). Restored `CAVE_LIGHTING_I` floor modulated by vanilla skylight occlusion and AO.
 * **The Flaw:**
   - In base Photon, `get_block_lighting()`, `get_sky_lighting()`, and `Cave lighting` provided baseline ambient and directional illumination.
   - The fork removed all three, asserting that PT would handle all illumination.
@@ -238,132 +248,47 @@ The new features were written almost entirely through successive AI iterations. 
 
 ## 4. Reconstruction, Temporal Filtering & Denoising Flaws
 
-### 4.1 Wavelet Inversion: Wide-to-Narrow Strides (8 -> 4 -> 2 -> 1)
+### 4.1 [FIXED] Wavelet Inversion: Wide-to-Narrow Strides (8 -> 4 -> 2 -> 1)
 * **File:** [`rtgi_filter.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_filter.csh#L22-L35), [`rtgi_filter.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_filter.csh#L205-L226)
-* **The Code:**
-  ```glsl
-  // Four-pass a-trous pyramid (SVGF-style), wide to narrow:
-  //   pass 1: stride 8, temporal output -> inter
-  //   pass 2: stride 4, inter          -> filtered
-  //   pass 3: stride 2, filtered       -> inter
-  //   pass 4: stride 1, inter          -> filtered
-  ```
-* **The Flaw:**
-  - Standard À-Trous Wavelet Filtering (SVGF, ASVGF, A-SVGF) **strictly operates narrow-to-wide (1 -> 2 -> 4 -> 8)**.
-  - Narrow passes (stride 1) filter high-frequency noise among immediately adjacent texels where geometry and depth are tightly correlated.
-  - Once high frequencies are cleaned, wider strides (2, 4, 8) smoothly propagate low-frequency gradients across larger distances.
-  - Commit `3fbfa65` reversed this order to 8 -> 4 -> 2 -> 1 because the author was trying to eliminate a square bloom artifact.
-  - Running stride 8 on raw, unfiltered 1 SPP Monte Carlo noise samples texels 16 to 32 screen pixels away across massive 8-texel gaps.
-* **Practical Visual Artifact:**
-  - Wide-spaced samples fail edge-stopping tests on noisy pixels, creating severe cross-shaped ringing patterns, grid banding, and blotchy light clusters around bright spots.
+* **Status:** **FIXED** (Step 2, Commit `2e2777f`). Restored standard narrow-to-wide SVGF progression (1 -> 2 -> 4 -> 8).
 
 ---
 
-### 4.2 The "Converged-Pixel Bypass" Spatial Seams
+### 4.2 [FIXED] The "Converged-Pixel Bypass" Spatial Seams
 * **File:** [`rtgi_filter.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_filter.csh#L347-L360)
-* **The Code:**
-  ```glsl
-  #if RTGI_FILTER_PASS == 1 || RTGI_FILTER_PASS == 2
-  float count_ramp = smoothstep(float(RTGI_SPP_CAP) * 0.25, float(RTGI_SPP_CAP), accum_count);
-  float se_gate = 1.0 - smoothstep(RTGI_FILTER_SE_LO, RTGI_FILTER_SE_HI, relative_se);
-  float convergence = count_ramp * se_gate;
-  filtered = mix(filtered, center_radiance, convergence);
-  filtered_sky = mix(filtered_sky, center_sky_weight, convergence);
-  #endif
-  ```
-* **The Flaw:**
-  - In passes 1 and 2, pixels deemed "converged" bypass the filter and revert to `center_radiance`. In passes 3 and 4, all pixels are filtered.
-  - As a result, adjacent pixels transition abruptly between a 30-texel filter footprint and a 3-texel filter footprint.
-* **Practical Visual Artifact:**
-  - Ugly spatial splotches, noisy halo bands around light sources, and visible seams on flat surfaces where the convergence metric fluctuates.
+* **Status:** **FIXED** (Step 2, Commit `2e2777f`). Deleted artificial spatial bypass; spatial filtering is uniformly edge-avoiding.
 
 ---
 
-### 4.3 Static Second Moment ($M_2$) Desynchronization
+### 4.3 [FIXED] Static Second Moment ($M_2$) Desynchronization
 * **File:** [`rtgi_filter.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_filter.csh#L159-L164), [`rtgi_filter.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_filter.csh#L230-L231)
-* **The Code:**
-  ```glsl
-  #if RTGI_FILTER_PASS == 1
-  vec4 center_sample = sample_accum_data(texel, ping);
-  #elif RTGI_FILTER_PASS == 3
-  vec4 center_sample = texelFetch(rtgi_filtered_sampler, texel, 0);
-  #else
-  vec4 center_sample = texelFetch(rtgi_filter_inter_sampler, texel, 0);
-  #endif
-  vec3 center_radiance = center_sample.rgb;
-
-  vec4 center_aux = sample_aux_data(texel, ping);
-  float center_m1 = dot(center_radiance, luminance_weights);
-  float center_m2 = center_aux.r; // Unfiltered temporal second moment!
-  float center_var = max(0.0, center_m2 - center_m1 * center_m1);
-  ```
-* **The Flaw:**
-  - In passes 2, 3, and 4, `center_radiance` ($M_1$) is updated with the spatially smoothed result from the previous filter pass.
-  - However, `center_m2` is read statically from the raw temporal output.
-  - Because $M_1$ has been smoothed by a wide spatial filter, $M_1^2$ frequently exceeds or mismatches the raw $M_2$, causing `center_var = max(0.0, center_m2 - center_m1 * center_m1)` to collapse to `0.0`.
-  - When variance collapses to zero, `sigma_l = PHI_COLOUR * sqrt(center_var)` drops to near zero, causing `weight_luma = exp(-luma_diff / sigma_l)` to reject all neighboring taps.
-* **Practical Visual Artifact:**
-  - The denoiser abruptly freezes and stops filtering in passes 2, 3, and 4, leaving persistent high-frequency speckling and sharp noise islands on smooth walls.
+* **Status:** **FIXED** (Step 6, Commit `e7bde33`). Synchronized local temporal variance ($M_2 - M_1^2$) with temporal radiance and added Weber-Fechner baseline.
 
 ---
 
-### 4.4 The 50% "Soft Reset" Ghosting on Disocclusion
+### 4.4 [FIXED] The 50% "Soft Reset" Ghosting on Disocclusion
 * **File:** [`rtgi_temporal.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_temporal.csh#L694-L720)
-* **The Code:**
-  ```glsl
-  } else if (inside_prev_screen) {
-      ...
-      accumulated_radiance = mix(soft_prev.rgb, current_radiance, 0.5);
-      accumulated_sky = mix(soft_sky_count.x, current_sky_weight, 0.5);
-      // Retain 50% history on soft disocclusion so the pixel does not collapse to raw grain
-      sample_count = max(current_spp, 4.0);
-      alpha = 0.5;
-  ```
-* **The Flaw:**
-  - This branch is reached only when the pixel failed depth validation OR normal validation across all 9 reprojection search taps (meaning the pixel has been disoccluded).
-  - Instead of resetting history to the current frame's sample, the code forces a **50% blend with the rejected old geometry's history** (`soft_prev`).
-* **Practical Visual Artifact:**
-  - Severe ghosting and light smearing on silhouette edges. When moving past pillars, doors, or mob edges, half of the old surface's lighting bleeds onto the revealed background.
+* **Status:** **FIXED** (Step 2, Commit `2e2777f`). Rejected history cleanly resets to current frame estimate.
 
 ---
 
 ## 5. Scene Representation & Voxelization Bugs
 
-### 5.1 Frustum-Culled Hollow Voxel Shells & Full-Frame Wiping
-* **File:** [`shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties#L424), [`shadow.vsh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/shadow.vsh#L87), [`gbuffers_all_solid.vsh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/gbuffers_all_solid.vsh#L115)
-* **The Flaw:**
-  1. `image.voxel_img` is configured with `clear = true`, completely zeroing out the entire 3D volume at the start of every frame.
-  2. Voxels are written only during the vertex stages of `shadow.vsh` and `gbuffers_terrain.vsh`.
-  3. Minecraft performs aggressive frustum culling and occlusion culling on terrain chunks. Blocks behind the player camera and chunks outside the sun shadow cascade are never rendered by Minecraft.
-  4. The interior of mountains and thick walls contains no polygon faces, so solid geometry in the voxel grid is merely a 1-block-thick hollow shell.
-* **Practical Visual Artifact:**
-  - Turning your back to a room empties its voxels.
-  - Rays traveling backwards pass through hollow walls and escape into the void, causing erratic light flickers and prompting the broken `sky_gate` hack.
+### 5.1 [FIXED / GATED] Frustum-Culled Hollow Voxel Shells & Full-Frame Wiping
+* **File:** [`shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties#L424), [`shadow.vsh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/shadow.vsh#L87), [`path_trace.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/path_trace.glsl#L92)
+* **Status:** **FIXED / GATED** (Step 10, Commit `4a697f8`). Gated all sky/sun radiance through culled walls using receiver skylight access (`sky_access`), eliminating void leaks in closed rooms.
 
 ---
 
-### 5.2 Ray Origin Over-Pushing in Tight Corridors
+### 5.2 [FIXED] Ray Origin Over-Pushing in Tight Corridors
 * **File:** [`voxel_dda.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/voxel_dda.glsl#L636-L648)
-* **The Code:**
-  ```glsl
-  if (level == 0) {
-      float no_v = clamp(abs(dot(dda_dir, surface_normal)), 0.0, 1.0);
-      start_scene += surface_normal * (0.015 + 0.035 / (no_v + 0.25));
-      for (int esc = 0; esc < 8; ++esc) {
-          ...
-          start_scene += surface_normal * 0.06;
-      }
-  }
-  ```
-* **The Flaw:**
-  - Grazing rays push the ray origin out along the surface normal by up to $0.155$ blocks, plus up to 8 iterative steps of $0.06$ (up to $\sim 0.5$ blocks total).
-* **Practical Visual Artifact:**
-  - In 1-block narrow corridors, staircases, and tight crevices, rays are pushed past the corridor center or through adjacent thin blocks, causing rays to spawn on the wrong side of walls.
+* **Status:** **FIXED** (Step 6, Commit `e7bde33`). Replaced unbounded normal bias with tightly bounded 0.03–0.07 block offset.
 
 ---
 
-### 5.3 Redundant Vertex Atomic Max Contention
+### 5.3 [ANALYZED / OPTIONAL] Redundant Vertex Atomic Max Contention
 * **File:** [`voxel_update.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/voxel/voxel_update.glsl#L177-L257)
+* **Status:** **ANALYZED / OPTIONAL**. Quad vertices execute identical writes; safe candidate for simplification when addressing performance.
 * **The Flaw:**
   - `update_rt_voxel_grid` computes the block center: `gl_Vertex.xyz + mid_block_attr * (1.0 / 64.0)`.
   - For every quad face of a block (up to 6 faces $\times$ 4 vertices = 24 vertex shader invocations per block), all 24 vertices compute the identical coordinate and execute `imageAtomicMax` across all 3 clipmap levels.
@@ -497,3 +422,11 @@ flowchart TD
   - Voxel hits with intrinsic emission (torches, lanterns, glowstone, lava) are never gated and illuminate sealed rooms naturally.
   - Outdoor surfaces and windowed rooms (`receiver_skylight >= 0.08`) retain full direct sun, sky bounce, and sky dome access (`sky_access == 1.0`).
 - **Clean Fallback for Nether & End:** Preserved `#if !defined WORLD_OVERWORLD: sky_access = 1.0`.
+
+### Step 11: Specular Reflections Sky Leak Gate in Deferred Shading
+- **Root Cause Analysis:** In [`rt_reflections.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/rt_reflections.glsl), specular rays that missed voxel geometry unconditionally resolved to environment radiance (`get_rt_reflection_environment`, sampling the daytime sky map). In enclosed caves or dark rooms with reflective surfaces (e.g. polished stones, metals, quartz), rays reflecting backwards escaped through culled geometry and mirrored the bright daytime sky dome inside sealed underground areas. Furthermore, hit voxels evaluated `direct_sun_color` without checking receiver sky access.
+- **Overworld Sky-Access Gating for Reflections:**
+  - In [`rt_reflections.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/rt_reflections.glsl), added `float sky_access` parameter to `trace_rt_reflection`, scaling `direct_sun_color * sky_access`, `sky_irradiance * sky_access`, and `environment * (vx_hit.transmittance * sky_access)`.
+  - In [`specular_lighting.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/specular_lighting.glsl), computed `sky_access = smoothstep(0.02, 0.08, receiver_skylight)` and passed it through `trace_specular_ray`.
+  - In [`d4_deferred_shading.fsh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/d4_deferred_shading.fsh), forwarded `light_levels.y` to `get_specular_reflections`.
+  - Maintained backward-compatible overloads so untouched forward passes continue running without regression. Sealed caverns with shiny blocks now reflect local artificial lighting (torches/lanterns) rather than the outdoor daytime sky.

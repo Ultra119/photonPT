@@ -192,7 +192,8 @@ vec3 trace_specular_ray(
     vec3 world_pos,
     vec3 surface_normal,
     vec3 ray_dir,
-    float dither
+    float dither,
+    float sky_access
 ) {
     return trace_rt_reflection(
         world_pos - cameraPosition,
@@ -208,7 +209,8 @@ vec3 trace_specular_ray(
         // diffuse hits carry their skylight bounce too.
         texelFetch(colortex4, ivec2(191, 1), 0).rgb,
         light_dir,
-        colortex4
+        colortex4,
+        sky_access
     );
 }
 
@@ -219,7 +221,8 @@ vec3 get_specular_reflections(
     vec3 normal,
     vec3 flat_normal,
     vec3 world_dir,
-    vec3 tangent_dir
+    vec3 tangent_dir,
+    float receiver_skylight
 ) {
     // Fast early-out if reflection multiplier is zero or negligible
     if (material.ssr_multiplier < 0.01) {
@@ -232,6 +235,14 @@ vec3 get_specular_reflections(
     if (!material.is_metal && material.roughness > 0.35) {
         return vec3(0.0);
     }
+
+#if defined WORLD_OVERWORLD
+    // Gated sky access for reflections: prevents sky dome reflection and sun leaking
+    // through frustum-culled walls in sealed interiors or caves.
+    float sky_access = smoothstep(0.02, 0.08, receiver_skylight);
+#else
+    float sky_access = 1.0;
+#endif
 
     vec3 albedo_tint
         = material.is_hardcoded_metal ? material.albedo : vec3(1.0);
@@ -271,7 +282,8 @@ vec3 get_specular_reflections(
                 world_pos,
                 microfacet_normal,
                 ray_dir,
-                dither
+                dither,
+                sky_access
             );
 
             float NoV = max(1e-2, dot(flat_normal, -world_dir));
@@ -324,7 +336,8 @@ vec3 get_specular_reflections(
         world_pos,
         normal,
         ray_dir,
-        dither
+        dither,
+        sky_access
     );
     reflection *= albedo_tint * fresnel;
 
@@ -333,6 +346,28 @@ vec3 get_specular_reflections(
     }
 
     return reflection * material.ssr_multiplier;
+}
+
+// 7-parameter fallback overload for callers without explicit receiver_skylight
+vec3 get_specular_reflections(
+    Material material,
+    mat3 tbn_matrix,
+    vec3 world_pos,
+    vec3 normal,
+    vec3 flat_normal,
+    vec3 world_dir,
+    vec3 tangent_dir
+) {
+    return get_specular_reflections(
+        material,
+        tbn_matrix,
+        world_pos,
+        normal,
+        flat_normal,
+        world_dir,
+        tangent_dir,
+        1.0
+    );
 }
 
 #endif // INCLUDE_LIGHTING_SPECULAR_LIGHTING

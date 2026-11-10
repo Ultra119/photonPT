@@ -43,7 +43,8 @@ vec3 trace_rt_reflection(
     vec3 direct_sun_color,
     vec3 sky_irradiance,
     vec3 l_dir,
-    sampler2D sky_map
+    sampler2D sky_map,
+    float sky_access
 ) {
     vec3 environment = get_rt_reflection_environment(ray_dir_world, sky_map);
 
@@ -55,8 +56,8 @@ vec3 trace_rt_reflection(
         surface_normal,
         ray_dir_world,
         dither,
-        direct_sun_color,
-        sky_irradiance,
+        direct_sun_color * sky_access,
+        sky_irradiance * sky_access,
         l_dir,
         rt_scene_max_distance
     );
@@ -77,7 +78,37 @@ vec3 trace_rt_reflection(
         return radiance;
     }
 
-    return environment * vx_hit.transmittance + vx_hit.passed_emission;
+    return environment * (vx_hit.transmittance * sky_access) + vx_hit.passed_emission;
+}
+
+// 11-parameter overload for callers without explicit sky_access
+vec3 trace_rt_reflection(
+    vec3 scene_pos,
+    vec3 surface_normal,
+    vec3 ray_dir_world,
+    float dither,
+    usampler3D voxel_grid,
+    usampler3D voxel_mid,
+    usampler3D voxel_coarse,
+    vec3 direct_sun_color,
+    vec3 sky_irradiance,
+    vec3 l_dir,
+    sampler2D sky_map
+) {
+    return trace_rt_reflection(
+        scene_pos,
+        surface_normal,
+        ray_dir_world,
+        dither,
+        voxel_grid,
+        voxel_mid,
+        voxel_coarse,
+        direct_sun_color,
+        sky_irradiance,
+        l_dir,
+        sky_map,
+        1.0
+    );
 }
 
 #endif // INCLUDE_LIGHTING_RT_REFLECTIONS
