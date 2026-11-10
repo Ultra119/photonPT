@@ -633,3 +633,20 @@ flowchart TD
   - Shader reload confirmed with 0 diagnostics/errors.
   - In-game frame capture verified 256-block (8 chunks) active voxel volume rendering cleanly.
   - Unit tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`) pass 100%.
+
+### Step 21: Grazing Angle Diffuse Darkening & Horizon Black-Out Elimination
+- **Root Cause Analysis:** User reported that wall surfaces viewed at extreme angles (e.g. far corners of rooms, or horizontal block tops viewed near eye level) unnaturally darkened towards black. The user confirmed this was independent of GI and persisted across debug views.
+  1. **Flawed Diffuse Directional Fresnel Extinction:** In [`bsdf.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/bsdf.glsl#L107), `conserve_diffuse_energy` was defined under `PHYSICAL_BSDF_ENERGY_COMP` as:
+     ```glsl
+     vec3 fresnel_nv = fresnel_dielectric(max(NoV, 1e-2), f0.x);
+     return diffuse_light * (vec3(1.0) - fresnel_nv);
+     ```
+  2. **Energy Hole at Grazing Angles:** As viewing angle approaches grazing ($\text{NoV} = \vec{n} \cdot \vec{v} \to 0$), dielectric Fresnel reflection $F(\text{NoV})$ approaches $1.0$. Consequently, $(1.0 - F(\text{NoV}))$ plunged to $0.0$, multiplying both direct diffuse and indirect diffuse by near-zero across every block face viewed at a shallow angle.
+  3. **Absence of Specular Compensation on Matte Surfaces:** In an idealized offline path tracer with full environment specular reflections, the decrease in diffuse exitance would be compensated by a mirror reflection of the surrounding environment ($L_o = L_{\text{diffuse}} + L_{\text{specular}}$). However, in rasterized Minecraft rendering, standard dielectric blocks (concrete, stone, wood, dirt) have `material.ssr_multiplier == 0.0` or missing screen-space specular data. Furthermore, physical subsurface scattering inside dielectric bulk produces isotropic (Lambertian) exitance that does not collapse to zero at grazing angles. Multiplying diffuse by $(1 - F(\text{NoV}))$ created an uncompensated energy hole that manifested as a prominent dark grey to pitch black gradient band along all grazing surfaces.
+- **Permanent Fix:**
+  - In [`bsdf.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/bsdf.glsl#L107), updated `conserve_diffuse_energy` to return `diffuse_light` without directional view-angle attenuation. Metal diffuse absorption remains correctly handled by `mix(1.0, metal_diffuse_amount, float(material.is_metal))` in [`diffuse_lighting.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/diffuse_lighting.glsl#L305), while multi-scattering specular highlight energy is preserved by `get_specular_multiscatter_compensation`.
+- **Verification:**
+  - In-game frame capture at identical camera pose before and after: pixel luminance on the grazing wall top jumped from $[42, 37, 33]$ (near black) to $[187, 175, 160]$ (clean, warm, natural illumination).
+  - The dark gradient band along the horizon/edge of the wall is completely eliminated.
+  - Shader reload confirmed with 0 diagnostics/errors.
+  - Contract test [`tools/shadercheck/grazing_diffuse_test.py`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/tools/shadercheck/grazing_diffuse_test.py) passes 100%.
