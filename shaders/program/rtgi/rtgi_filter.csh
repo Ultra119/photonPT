@@ -19,11 +19,11 @@ const vec2 workGroupsRender = vec2(0.5, 0.5);
 #endif
 layout(local_size_x = 16, local_size_y = 16) in;
 
-// Four-pass a-trous pyramid (SVGF standard forward order):
-//   pass 1: stride 1, temporal output -> inter
-//   pass 2: stride 2, inter          -> filtered
-//   pass 3: stride 4, filtered       -> inter
-//   pass 4: stride 8, inter          -> filtered (consumed by deferred4)
+// Four-pass a-trous pyramid (wide to narrow):
+//   pass 1: stride 8, temporal output -> inter
+//   pass 2: stride 4, inter          -> filtered
+//   pass 3: stride 2, filtered       -> inter
+//   pass 4: stride 1, inter          -> filtered (consumed by deferred4)
 #ifndef RTGI_FILTER_PASS
 #define RTGI_FILTER_PASS 1
 #endif
@@ -198,22 +198,20 @@ void main() {
     float var_normalized = clamp01(relative_se);
     float sigma_n = mix(128.0, 8.0, var_normalized);
 
-    // P3: strides run 8 -> 4 -> 2 -> 1, wide to narrow.
-    //
+    // Strides run 8 -> 4 -> 2 -> 1, wide to narrow:
     // Every pass in an a-trous pyramid blurs, and the LAST pass is the one
-    // whose footprint the final image inherits. With narrow -> wide the last
-    // pass was stride 8, so the image the player sees was the output of the
-    // widest, sparsest kernel in the stack: a flat, evenly lit room and a
-    // Standard SVGF progression: 1 -> 2 -> 4 -> 8.
-    // Early passes eliminate local pixel variance so wider strides do not ring or streak.
+    // whose footprint the final image inherits. Narrow -> wide put stride 8
+    // last, exposing sparse 8-texel stepping and cubic banding at 90-degree
+    // block connections. Wide -> narrow spends wide passes on noisy raw input
+    // and finishes with dense stride 1 polish, eliminating discrete banding.
     #if RTGI_FILTER_PASS == 1
-    const int step_size = 1;
-    #elif RTGI_FILTER_PASS == 2
-    const int step_size = 2;
-    #elif RTGI_FILTER_PASS == 3
-    const int step_size = 4;
-    #else
     const int step_size = 8;
+    #elif RTGI_FILTER_PASS == 2
+    const int step_size = 4;
+    #elif RTGI_FILTER_PASS == 3
+    const int step_size = 2;
+    #else
+    const int step_size = 1;
     #endif
     // Tangent plane depth tolerance. Constant in 3D metric space:
     // planar distance dot(pos_diff, normal) is mathematically 0 everywhere on the same plane

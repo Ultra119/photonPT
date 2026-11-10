@@ -518,3 +518,20 @@ flowchart TD
   - Shaders reloaded cleanly via `reload_shaders` with 0 GLSL diagnostics.
   - Captured in-game frame via `capture_frame` at identical camera pose: edge halos around hanging blocks, counters, and lamps are completely eliminated, leaving crisp, sharp geometric silhouettes against dark backgrounds.
   - All test contracts pass: `rtgi_upsample_test.py`, `clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`, and `rt_boundary_test.py` exit 0.
+
+### Step 17: Inward 90-Degree Block Connection Banding & Cubic Bleed Resolution
+- **Root Cause Analysis:** User reported that while outward (silhouette/convex) block edges were fixed, 90-degree internal block connections (inward concave corners, such as where a sunlit wall meets an unlit wall, ceiling, or counter at 90 degrees) displayed prominent stepped vertical/horizontal bands and cubic light stepping:
+  1. **Sparse Kernel Footprint Inheritance in Narrow-to-Wide Stride Order:** In [`rtgi_filter.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_filter.csh#L209), the à-trous filter pyramid had been set to forward strides `1 -> 2 -> 4 -> 8`. The final pass (pass 4) that writes the output image consumed by `deferred4` was running at `step_size = 8`.
+  2. **Asymmetric Geometry Rejection across Inward Corners:** At an inward 90-degree corner, the perpendicular wall has normal orthogonal to the receiving wall ($\vec{n}_1 \cdot \vec{n}_2 = 0$, $w_{\text{normal}} = 0$). As the filter center approaches within $2 \times s$ of the corner, the sparse kernel taps on the perpendicular side are rejected, causing the filter to become an asymmetric one-sided gather pulling bright direct/bounce light from the open wall.
+  3. **Discrete Pop/Step Discontinuities at Stride Multiples:** Because taps in a sparse kernel are spaced by $s$ texels with no samples in between, moving 1 texel across $x = s$ or $x = 2s$ causes an entire tap of weight $0.25$ or $0.0625$ to abruptly switch from rejected ($0$) to accepted ($1$), creating instant discontinuous jumps in filtered luminance. When pass 4 ran at stride 8 last, this sparse 8-texel and 16-texel stepping was imprinted directly onto the final frame without any subsequent passes to smooth it.
+- **Permanent Fix:**
+  - Re-ordered the à-trous filter pyramid to wide-to-narrow (`8 -> 4 -> 2 -> 1`) in [`rtgi_filter.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_filter.csh#L209):
+    - Pass 1 runs at `step_size = 8` on the noisy raw temporal buffer where large spatial support is needed.
+    - Pass 2 runs at `step_size = 4`.
+    - Pass 3 runs at `step_size = 2`.
+    - Pass 4 runs at `step_size = 1` (dense 1-pixel kernel) immediately before deferred shading.
+  - Because pass 4 runs at stride 1 with full single-pixel tap density, all discrete gaps and multi-texel stepping bands from wider passes are completely blended and smoothed into continuous physical gradients, eliminating all stepped stripes and cubic bloom at 90-degree corners.
+- **Verification:**
+  - Re-loaded shaders via `reload_shaders` with 0 GLSL diagnostics/errors.
+  - Dumped `rtgi_filtered_sampler` and captured frames under the hanging cabinet and along 90-degree corners: the stepped vertical banding is completely eliminated, yielding silky smooth, continuous contact shadow and bounce gradients.
+  - Unit tests (`rtgi_upsample_test.py`, `clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`, `rt_boundary_test.py`) pass 100%.
