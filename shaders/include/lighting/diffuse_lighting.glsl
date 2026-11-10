@@ -188,10 +188,33 @@ vec4 sample_rtgi_smooth(
     }
 
     // At a silhouette the GI buffer can hold no texel of this surface at all,
-    // which would reject every tap. Fall back to the plain bilinear rather
-    // than letting the pixel go black.
-    return (sum_weight > 1e-4) ? (sum / sum_weight)
-                               : textureLod(rtgi_sampler, coord, 0.0);
+    // which would reject every tap. Fall back to searching nearby background taps
+    // rather than letting foreground occluder GI bleed onto the background.
+    if (sum_weight > 1e-4) {
+        return sum / sum_weight;
+    }
+
+    const ivec2 fallback_offsets[8] = ivec2[8](
+        ivec2(-1, 0), ivec2(2, 0), ivec2(0, -1), ivec2(0, 2),
+        ivec2(-1, -1), ivec2(2, -1), ivec2(-1, 2), ivec2(2, 2)
+    );
+    for (int k = 0; k < 8; ++k) {
+        ivec2 t = clamp(base + fallback_offsets[k], ivec2(0), gi_res - 1);
+        vec2 t_uv = (vec2(t) + 0.5) * texel_size;
+        ivec2 t_px = ivec2(clamp(t_uv * view_res, vec2(0.0), vec2(depth_res) - 1.0));
+        float t_depth = linearize_depth(texelFetch(depthtex1, t_px, 0).x);
+        vec4 t_aux = ping ? texelFetch(rtgi_sky_accum_sampler, t, 0)
+                          : texelFetch(rtgi_sky_history_sampler, t, 0);
+        float weight_normal = pow(
+            max(0.0, dot(decode_unit_vector(t_aux.ba), center_world_normal)),
+            32.0
+        );
+        if (abs(t_depth - center_linear_depth) < 2.0 * sigma_z && weight_normal > 0.1) {
+            return texelFetch(rtgi_sampler, t, 0);
+        }
+    }
+
+    return textureLod(rtgi_sampler, coord, 0.0);
 #endif
 }
 #endif

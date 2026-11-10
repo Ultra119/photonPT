@@ -215,7 +215,11 @@ void main() {
     #else
     const int step_size = 8;
     #endif
-    float sigma_z = max(center_dist * 0.05, 0.10) * float(step_size);
+    // Tangent plane depth tolerance. Constant in 3D metric space:
+    // planar distance dot(pos_diff, normal) is mathematically 0 everywhere on the same plane
+    // and does NOT grow with filter stride. Multiplying by step_size broke geometry edge rejection
+    // at wide strides (strides 4 and 8), causing severe block-edge cubic light bleeding.
+    float sigma_z = max(center_dist * 0.03, 0.08);
 
     // Luminance tolerance: variance-guided SVGF scale with perceptual floor.
     // Provides an adequate baseline floor so smooth diffuse gradients from blocklight
@@ -261,11 +265,17 @@ void main() {
             vec3 n_world_normal = decode_unit_vector(n_aux.ba);
             float n_sky_weight = clamp01(unpack_sky_count(n_aux.g).x);
 
-            // 1. Tangent-plane depth weight: zero on flat surfaces regardless of view angle
+            // 1. Tangent-plane depth weight: zero on flat surfaces regardless of view angle.
+            // Uses quadratic (Gaussian) falloff to eliminate heavy-tail light leakage across block edges.
             vec3 pos_diff = n_view_pos - center_view_pos;
             float plane_signed = dot(pos_diff, center_view_normal);
             float plane_dist = abs(plane_signed);
-            float weight_depth = exp(-plane_dist / sigma_z);
+            float weight_depth = exp(-sqr(plane_dist / sigma_z));
+
+            // Strict occluder rejection: a foreground block closer to camera must never bleed onto background surfaces behind it
+            if (n_view_pos.z - center_view_pos.z > max(center_dist * 0.04, 0.12)) {
+                continue;
+            }
 
             // 2. Variance-guided normal weight (SVGF standard bilateral geometry rejection)
             float normal_dot = max(0.0, dot(center_world_normal, n_world_normal));
