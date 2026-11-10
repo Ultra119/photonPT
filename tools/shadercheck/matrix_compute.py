@@ -48,6 +48,8 @@ VARIANTS = {
     "vulkan_intel": ["+IRIS_VULKAN", "+MC_GL_VENDOR_INTEL"],
     "clipmap_64": ["RT_CLIPMAP_SIZE=64"],
     "clipmap_96": ["RT_CLIPMAP_SIZE=96"],
+    "clipmap_256": ["RT_CLIPMAP_SIZE=256"],
+    "clipmap_384": ["RT_CLIPMAP_SIZE=384"],
     "rt_ao_off": ["RT_AO_STRENGTH=0.00"],
     "rt_ao_8rays": ["RT_AO_RAYS=8", "RT_AO_RADIUS=2.00"],
 }

@@ -777,8 +777,15 @@ option.RTGI_INTENSITY                                               = RTGI Physi
 option.RTGI_INTENSITY.comment                                       = Calibrated single-bounce physical indirect lighting multiplier (default 1.00). In a diffuse enclosure, energy conservation guarantees indirect illuminance matches the incoming radiance.
 option.RTGI_BRIGHTNESS                                              = RTGI Indirect Brightness
 option.RTGI_BRIGHTNESS.comment                                      = Controls the strength and radiance of the indirect bounced lighting field. Higher values make GI bounces more prominent and vibrant.
-option.RT_CLIPMAP_SIZE = RT Voxel Grid Size
-option.RT_CLIPMAP_SIZE.comment = Texel side length of the voxel volume (1 block per voxel). 128 spans 128 blocks across. Larger sizes cost more VRAM and DDA steps.
+option.RT_CLIPMAP_SIZE = PT Light Distance
+option.RT_CLIPMAP_SIZE.comment = Maximum distance from the camera where voxel path-traced indirect lighting and shadows are evaluated. 4 chunks = 64 blocks, 8 chunks = 128 blocks, 16 chunks = 256 blocks. Higher distances require more VRAM and DDA steps.
+value.RT_CLIPMAP_SIZE.64 = 2 Chunks (32m)
+value.RT_CLIPMAP_SIZE.96 = 3 Chunks (48m)
+value.RT_CLIPMAP_SIZE.128 = 4 Chunks (64m)
+value.RT_CLIPMAP_SIZE.192 = 6 Chunks (96m)
+value.RT_CLIPMAP_SIZE.256 = 8 Chunks (128m)
+value.RT_CLIPMAP_SIZE.384 = 12 Chunks (192m)
+value.RT_CLIPMAP_SIZE.512 = 16 Chunks (256m)
 option.RT_AO_STRENGTH = RT Contact AO Strength
 option.RT_AO_STRENGTH.comment = Strength of short voxel-ray contact occlusion on direct light and highlights. Traced indirect lighting is not multiplied again. 0 disables contact rays.
 option.RT_AO_RADIUS = RT Contact AO Radius

@@ -6,7 +6,7 @@
 
 // Single-volume fine voxel grid layout: 1 block per voxel.
 #ifndef RT_CLIPMAP_SIZE
-#define RT_CLIPMAP_SIZE 128
+#define RT_CLIPMAP_SIZE 256
 #endif
 
 const int rt_voxel_dim = RT_CLIPMAP_SIZE;

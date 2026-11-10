@@ -74,7 +74,7 @@ def exit_distance(camera: float, dim: int, level: int, direction: float = 1.0) -
 def main() -> int:
     failures: list[str] = []
 
-    for dim in (64, 96, 128):
+    for dim in (64, 96, 128, 192, 256, 384, 512):
         for cell in (-2 * dim - 3, -dim, -1, 0, 1, dim - 1, dim, 2 * dim + 7):
             t = texel(cell, dim)
             if not (0 <= t < dim):

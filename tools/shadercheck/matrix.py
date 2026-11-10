@@ -37,6 +37,8 @@ VARIANTS={
 'gi_debug_variance':['DEBUG_VIEW=DEBUG_VIEW_GI','GI_DEBUG=GI_DEBUG_VARIANCE'],
 'clipmap_64':['RT_CLIPMAP_SIZE=64'],
 'clipmap_96':['RT_CLIPMAP_SIZE=96'],
+'clipmap_256':['RT_CLIPMAP_SIZE=256'],
+'clipmap_384':['RT_CLIPMAP_SIZE=384'],
 'gi_debug_coverage':['DEBUG_VIEW=DEBUG_VIEW_GI','GI_DEBUG=GI_DEBUG_COVERAGE'],
 }
 fail=[];total=0

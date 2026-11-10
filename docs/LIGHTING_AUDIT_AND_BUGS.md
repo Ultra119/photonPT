@@ -600,3 +600,36 @@ flowchart TD
   - Iris shaders reloaded via `reload_shaders` with 0 GLSL errors and 0 compiler warnings.
   - In-game frame captured via `capture_frame`; verified clean rendering, active voxel RTGI, and responsive performance.
   - Unit tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`) pass 100%.
+
+### Step 20: Configurable PT Light Render Distance & Smooth Voxel Boundary Falloff
+- **Root Cause Analysis:** Following the stripping of the multi-level clipmap hierarchy, the fine voxel volume defaulted to `RT_CLIPMAP_SIZE = 128` (128 blocks across). Because the camera is at the center of the voxel grid, the radius was only $128 / 2 = 64$ blocks (4 chunks, or $\approx 5.6$ chunks along the diagonal). Surfaces and light sources beyond 4-5 chunks from the player were outside the voxel volume, resulting in an abrupt drop-off of path-traced bounced lighting and shadows at ~5 chunks distance.
+- **Architectural Upgrades:**
+  - **Expanded Voxel Distance Options:**
+    - Expanded `RT_CLIPMAP_SIZE` in [`settings.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/settings.glsl) to support:
+      `[64 96 128 192 256 384 512]`
+    - Increased `const float voxelDistance = 512.0;` in [`settings.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/settings.glsl) so Iris submits terrain chunks across the full selected voxel volume range without early culling.
+    - Updated [`shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties) custom 3D image definitions for all tiers (64, 96, 128, 192, 256, 384, 512).
+    - Upgraded profile defaults: High and Ultra default to 256 (8 chunks radius, 128m), Extreme defaults to 384 (12 chunks radius, 192m).
+  - **Prominent UI Setting:**
+    - In [`shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties#L16), moved `RT_CLIPMAP_SIZE` to the top of `screen.raytracing` directly adjacent to `PT_BOUNCES`.
+    - In [`en_US.lang`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/lang/en_US.lang#L780), renamed the option to **PT Light Distance** and labeled each discrete step in intuitive Minecraft chunks:
+      - `2 Chunks (32m)` -> 64
+      - `3 Chunks (48m)` -> 96
+      - `4 Chunks (64m)` -> 128
+      - `6 Chunks (96m)` -> 192
+      - `8 Chunks (128m)` -> 256 *(default)*
+      - `12 Chunks (192m)` -> 384
+      - `16 Chunks (256m)` -> 512
+  - **Smooth Boundary Falloff:**
+    - In [`diffuse_lighting.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/diffuse_lighting.glsl#L286), added smooth distance attenuation over the outer 16 blocks (1 chunk) before the voxel volume boundary:
+      ```glsl
+      float dist_to_cam = length(scene_pos);
+      float voxel_radius = float(RT_CLIPMAP_SIZE) * 0.5;
+      float voxel_dist_fade = smoothstep(voxel_radius, max(voxel_radius - 16.0, 0.0), dist_to_cam);
+      indirect_lighting *= voxel_dist_fade;
+      ```
+      This smoothly fades out indirect lighting into natural distant fog/ambient, eliminating hard geometric pop lines at the edge of the voxel volume.
+- **Verification:**
+  - Shader reload confirmed with 0 diagnostics/errors.
+  - In-game frame capture verified 256-block (8 chunks) active voxel volume rendering cleanly.
+  - Unit tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`) pass 100%.

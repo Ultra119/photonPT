@@ -286,6 +286,7 @@ vec3 get_diffuse_lighting(
     // RTGI stores mean incoming radiance; convert to irradiance for the
     // shared (albedo / pi) diffuse composition below.
     indirect_lighting = rtgi_sample.rgb * (pi * (RTGI_INTENSITY * RTGI_BRIGHTNESS));
+
 #else
     indirect_lighting = vec3(0.0);
 #endif
