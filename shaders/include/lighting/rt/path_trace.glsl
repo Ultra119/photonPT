@@ -89,6 +89,17 @@ vec4 evaluate_path_trace(
 ) {
     hit_source = RTGI_HIT_NONE;
 
+#if defined WORLD_OVERWORLD
+    // If the primary surface has no skylight access (enclosed interiors, caves),
+    // rays that escape the voxel volume cannot reach the sky dome legitimately;
+    // they escaped through frustum-culled walls or clipmap boundaries.
+    // 0.02 cleanly rejects vertex-interpolated lightmap bleed (< 0.3 vanilla level)
+    // while reaching full sky access by vanilla skylight level 2 (~0.13).
+    float sky_access = smoothstep(0.02, 0.08, receiver_skylight);
+#else
+    float sky_access = 1.0;
+#endif
+
     vec3 L = vec3(0.0);
     vec3 L_sky = vec3(0.0);
     vec3 throughput = vec3(1.0);
@@ -114,8 +125,8 @@ vec4 evaluate_path_trace(
             surf_normal,
             current_dir,
             current_dither,
-            direct_sun_color,
-            sky_irradiance,
+            direct_sun_color * sky_access,
+            sky_irradiance * sky_access,
             l_dir,
             rt_scene_max_distance
         );
@@ -124,15 +135,17 @@ vec4 evaluate_path_trace(
         L += hit.passed_emission * throughput;
 
         if (!hit.hit) {
-            // Ray escaped the voxel volume to the sky dome
+            // Ray escaped the voxel volume to the sky dome.
+            // If the receiver has no sky access (sealed interior, cave),
+            // escaped rays are geometric leaks through culled walls and receive zero sky radiance.
             vec3 sky_radiance = texture(sky_map, project_sky(current_dir)).rgb
-                * hit.transmittance;
+                * (hit.transmittance * sky_access);
 
             L += sky_radiance * throughput;
             L_sky += sky_radiance * throughput;
 
             if (b == 0) {
-                hit_source = RTGI_HIT_SKY;
+                hit_source = (sky_access > 0.0) ? RTGI_HIT_SKY : RTGI_HIT_NONE;
             }
             break;
         }
