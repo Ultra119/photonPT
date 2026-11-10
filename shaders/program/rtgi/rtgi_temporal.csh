@@ -515,13 +515,20 @@ void main() {
             // The neighbourhood already spans surfaces at geometric edges, and
             // that makes this test self-limiting there: `raw_sigma` inflates
             // with the same mismatch, so the denominator grows with it.
+            // Two-sample z-score: standard error of the difference between the 3x3
+            // current neighbourhood mean and the accumulated history mean.
+            // Bounded by both spatial_sigma and history variance (prev_var) so intermittent
+            // Monte Carlo hits on small emitters (torches/lanterns) do not collapse the denominator
+            // to epsilon and falsely trigger adaptive resets on 0-hit stationary frames.
             float spatial_lum = dot(raw_m1, luminance_weights);
             float spatial_sigma = sqrt(max(
                 dot(raw_sigma * raw_sigma, luminance_weights * luminance_weights),
                 0.0
             ));
+            float test_var = (spatial_sigma * spatial_sigma + prev_var) * (1.0 / 9.0);
+            float test_sigma = sqrt(max(test_var, 0.0));
             float z_score = abs(spatial_lum - prev_m1)
-                / (spatial_sigma * (1.0 / 3.0) + RTGI_ADAPT_SIGMA_EPS);
+                / (test_sigma + RTGI_ADAPT_SIGMA_EPS);
 
             bool accumulating = static_state.camera_static
                 && static_state.projection_static

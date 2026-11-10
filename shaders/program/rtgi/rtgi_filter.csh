@@ -217,8 +217,10 @@ void main() {
     #endif
     float sigma_z = max(center_dist * 0.05, 0.10) * float(step_size);
 
-    // Luminance tolerance: variance-guided SVGF scale with perceptual floor
-    float sigma_l = PHI_COLOUR * (center_std + 0.04 * center_m1 + 1e-4);
+    // Luminance tolerance: variance-guided SVGF scale with perceptual floor.
+    // Provides an adequate baseline floor so smooth diffuse gradients from blocklight
+    // diffuse naturally across strides 1..8 without clamping shut when stationary.
+    float sigma_l = PHI_COLOUR * (center_std + max(0.12 * center_m1, 0.06) + 1e-4);
 
     vec3 sum_radiance = vec3(0.0);
     float sum_sky_weight = 0.0;
@@ -265,24 +267,9 @@ void main() {
             float plane_dist = abs(plane_signed);
             float weight_depth = exp(-plane_dist / sigma_z);
 
-            // 2. Variance-guided normal weight
+            // 2. Variance-guided normal weight (SVGF standard bilateral geometry rejection)
             float normal_dot = max(0.0, dot(center_world_normal, n_world_normal));
-
-            // 4. Anti-bleed rule (SEUS PathTraceDenoiser concept, section 6
-            // item 4): a tap that sits BEHIND the centre's tangent plane,
-            // faces back toward the centre, and is DARKER than the centre
-            // bypasses the normal penalty and gets a bounded boost instead —
-            // dark occluded geometry keeps its value at corners and edges, so
-            // bright regions cannot smear across them. The boost only applies
-            // once the signal has converged (variance-driven, like SEUS's
-            // 4/variance) and fades out on noisy pixels.
-            vec3 n_view_normal = mat3(gbufferModelView) * n_world_normal;
-            bool darker_behind = plane_signed < -0.05
-                && n_m1 < center_m1
-                && dot(-pos_diff, n_view_normal) > 0.0;
-            float weight_normal = darker_behind
-                ? mix(4.0, 1.0, var_normalized)
-                : pow(normal_dot, sigma_n);
+            float weight_normal = pow(normal_dot, sigma_n);
 
             // 3. Variance-guided luminance weight (preserves high-confidence indirect contrast)
             float luma_diff = abs(n_m1 - center_m1);
