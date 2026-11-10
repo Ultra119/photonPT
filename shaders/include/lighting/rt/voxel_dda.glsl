@@ -360,6 +360,17 @@ void shade_voxel_hit(
     // slit or window, causing massive artificial color bounce on unlit floors (reverted to 75c8382).
 
     vec3 bounce_albedo = mat.albedo;
+
+    // Physical dielectric Fresnel (~4% broadband specular reflection) and bounce saturation
+    // control: prevents synthetic digital pixel-art textures (e.g. wool, carpet) from
+    // causing unnatural neon color bleeding while preserving rich bounce color and white fill.
+#ifndef GI_BOUNCE_SATURATION
+#define GI_BOUNCE_SATURATION 0.75
+#endif
+    float bounce_lum = dot(bounce_albedo, luminance_weights);
+    bounce_albedo = mix(vec3(bounce_lum), bounce_albedo, GI_BOUNCE_SATURATION);
+    bounce_albedo = mix(bounce_albedo, vec3(1.0), 0.04);
+
     result.albedo = bounce_albedo;
 
     // Solid voxels never inject analytic block ambient. Emission is

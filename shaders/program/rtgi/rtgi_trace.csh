@@ -79,6 +79,7 @@ uniform vec2 taa_offset;
 #include "/include/utility/random.glsl"
 #include "/include/lighting/rt/path_trace.glsl"
 #include "/include/lighting/rt/pt_state.glsl"
+#include "/include/lighting/rt/contact_bleed.glsl"
 
 void main() {
 #if RTGI_RESOLUTION == 0
@@ -222,6 +223,27 @@ void main() {
     vec4 final_radiance = accum_radiance * (1.0 / path_divisor);
     final_radiance.a = clamp01(final_radiance.a);
     float valid_path_fraction = valid_paths / float(RTGI_RAY_COUNT);
+
+#if defined WORLD_OVERWORLD && defined COPLANAR_CONTACT_BLEED
+    vec4 contact_bleed = gather_contact_diffuse_bleed(
+        uv,
+        depth,
+        scene_pos,
+        world_normal,
+        receiver_skylight,
+        direct_light_col,
+        light_dir,
+        dither,
+        voxel_sampler
+    );
+    final_radiance.rgb += contact_bleed.rgb;
+    if (contact_bleed.a > 0.0) {
+        float bleed_lum = dot(contact_bleed.rgb, luminance_weights);
+        float final_lum = dot(final_radiance.rgb, luminance_weights);
+        final_radiance.a = mix(final_radiance.a, 1.0, clamp01(bleed_lum / max(final_lum, eps)));
+        valid_path_fraction = max(valid_path_fraction, 1.0);
+    }
+#endif
 
     imageStore(rtgi_raw_img, texel, final_radiance);
     imageStore(

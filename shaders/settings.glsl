@@ -117,6 +117,12 @@ const float wetnessHalflife         = 70.0;
   #define EMISSION_ANCHOR 16.0 // [4.0 6.0 8.0 10.0 12.0 16.0 20.0 24.0 32.0]
   // Sunlight indirect bounce energy multiplier into cave openings and covered areas.
   #define SUN_INDIRECT_BOOST 2.50 // [1.00 1.25 1.50 1.75 2.00 2.50 3.00 3.50 4.00 5.00]
+  // Diffuse bounce saturation: desaturates synthetic pixel-art albedos to avoid neon color bleed.
+  #define GI_BOUNCE_SATURATION 0.75 // [0.00 0.10 0.20 0.30 0.40 0.50 0.60 0.70 0.75 0.80 0.85 0.90 1.00]
+  // Screen-space contact diffuse bleed: lateral direct sunlight scatter on flat surfaces (walls/floors).
+  #define COPLANAR_CONTACT_BLEED
+  #define COPLANAR_BLEED_STRENGTH 0.40 // [0.00 0.10 0.20 0.30 0.40 0.50 0.60 0.75 1.00]
+  #define COPLANAR_BLEED_RADIUS 1.8 // [0.5 1.0 1.5 1.8 2.0 2.5 3.0]
 
   #define RTGI_RESOLUTION 1 // [0 1 2]
   #define RTGI_RAY_COUNT 1 // [1 2 4 8]

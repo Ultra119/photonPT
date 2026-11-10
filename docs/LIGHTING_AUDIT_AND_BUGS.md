@@ -475,3 +475,28 @@ flowchart TD
 - **Verification:**
   - Captured frames in-game facing away from the lava lake in deep cavern; previously pitch black cave walls now receive continuous, rich bounced illumination regardless of camera orientation or distance.
   - All unit tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`, `rt_boundary_test.py`) exit 0.
+
+### Step 15: Colored Carpet Bounce Saturation Correction & Screen-Space Coplanar Sunlight Bleed
+- **Root Cause Analysis:** User noted two core physical and geometric anomalies:
+  1. **Colored Carpet Bounce Overestimation:** In real life, light bouncing off a colored carpet is not pure saturated color; the shader caused intense, unnatural neon color wash on white surfaces. In physical reality, dielectric materials (wool fibers, dyes, acrylics) have an air-interface Fresnel reflection ($F_0 \approx 0.04$) where ~4% of incoming light reflects immediately at fiber boundaries before entering pigment, producing broadband white specular sheen that desaturates diffuse bounce. In contrast, Minecraft textures are 8-bit synthetic sRGB swatches with zero green/blue in saturated red wool, and Lambertian bounce had zero white component ($R_{\text{eff}} = \rho$), multiplying 100% of incoming energy by saturated primaries.
+  2. **Coplanar Direct Sunlight Scatter (White Wall Sunbeam Bleed):** Direct sunlight hitting a flat white wall failed to illuminate the surrounding wall ("no whitening around the direct rays and bounces to the side"). In geometry and path tracing, a flat plane has normal $\vec{n}$; all other points on that same plane lie at $\theta = 90^\circ$ ($\vec{\omega} \cdot \vec{n} = 0$, the geometric horizon). Cosine hemisphere sampling samples $\vec{\omega} \cdot \vec{n} > 0$ and ray offsets push rays away into the 3D room volume. **A flat surface can never see itself in standard ray tracing.** In physical reality, microscopic roughness, lateral subsurface scattering (BSSRDF), and near-field contact bounce cause high-energy sunlight to diffuse laterally across the surface plane.
+- **Physical Dielectric Fresnel & Diffuse Saturation Control:**
+  - In [`voxel_dda.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/voxel_dda.glsl#L362), added physical dielectric Fresnel ($F_0 \approx 0.04$) broadband white floor and `GI_BOUNCE_SATURATION` (default 0.75):
+    ```glsl
+    float bounce_lum = dot(bounce_albedo, luminance_weights);
+    bounce_albedo = mix(vec3(bounce_lum), bounce_albedo, GI_BOUNCE_SATURATION);
+    bounce_albedo = mix(bounce_albedo, vec3(1.0), 0.04);
+    ```
+    This preserves rich bounce color while eliminating radioactive neon wash and supplying natural broadband white fill across all bounces.
+- **Screen-Space Contact Diffuse Bleed:**
+  - Created [`contact_bleed.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/contact_bleed.glsl), which gathers direct sunlight from neighboring screen pixels sharing the same geometric tangent plane and normal orientation using a 6-tap randomized Poisson disc kernel within metric radius `COPLANAR_BLEED_RADIUS` (1.8 blocks).
+  - In [`rtgi_trace.csh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/rtgi_trace.csh#L226), injected `contact_bleed` into the raw RTGI buffer:
+    ```glsl
+    final_radiance.rgb += contact_bleed.rgb;
+    ```
+    Because it is injected directly into `rtgi_raw_img`, the contact bounce automatically benefits from SVGF temporal history stabilization (`rtgi_temporal.csh`) and edge-avoiding à-trous wavelet filtering (`rtgi_filter.csh`), producing silky-smooth, noise-free luminous gradients around direct sunbeams on walls and floors.
+  - Added user sliders and options in [`settings.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/settings.glsl), [`shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties), and [`en_US.lang`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/lang/en_US.lang).
+- **Verification:**
+  - Shaders successfully reloaded via `reload_shaders` with 0 GLSL diagnostics/errors.
+  - 60 ticks stepped via `control_ticks`; frame captured via `capture_frame`.
+  - All unit tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`, `rt_boundary_test.py`) pass 100%.
