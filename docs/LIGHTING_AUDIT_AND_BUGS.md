@@ -462,3 +462,16 @@ flowchart TD
 - **Verification:**
   - Stepped 60 stationary ticks in-game via `control_ticks`; captured frames before and after. Stationary lighting level remained 100% identical in brightness, warmth, and stability to moving frames.
   - Python tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`, `rt_boundary_test.py`) all passed.
+
+### Step 14: Underground Cave Shadow Culling Elimination & Full 360° Voxel Retention
+- **Root Cause Analysis:** User reported that when standing near a lava lake and looking away, the cave remained lit, but walking ~10 blocks away caused all bounced light on far cave walls to suddenly vanish. Turning 45° restored the light.
+  1. **Frustum-Based Shadow Culling in Caves:** Iris / Sodium applies aggressive shadow culling by default: chunks that cannot cast direct shadows into the camera view from the sun are skipped in the shadow pass. In underground caves, solid stone blocks direct sunlight from reaching caverns, so Sodium skips underground cave chunks in the shadow pass.
+  2. **Camera Frustum Dependence:** As a result, cave chunks were *only* rendered in the camera pass (`gbuffers_terrain`).
+  3. **Chunk Boundary Crossing:** When standing close to the lava, the player is inside the same $16\times16$ chunk (or near the boundary), and Sodium never culls the player's active chunk. However, walking ~10 blocks away crosses into an adjacent chunk. The lava chunk, now completely behind the camera frustum, is culled by `gbuffers`.
+  4. **Voxel Grid De-Population:** Because `voxel_img` is cleared each frame, any chunk not drawn in that frame vanishes from the voxel grid. When the path tracer traced rays backward from far cave walls toward the lava, rays traversed empty air cells (`0u`), losing all illumination. Rotating 45° brought the edge of the lava chunk back into the camera FOV, re-rendering it and re-voxelizing the lava.
+- **Permanent Fix:**
+  - In [`shaders.properties`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/shaders.properties#L140), added `shadow.culling = false`. This instructs Iris and Sodium to completely disable shadow frustum culling, ensuring all chunks within the 128-block shadow radius (including underground caves and areas behind the player) are submitted to [`shadow.vsh`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/program/shadow.vsh) and continuously voxelized.
+  - In [`settings.glsl`](file:///c:/Users/pasas/Desktop/minecraft/mods_src/shaders/photon/shaders/settings.glsl#L21), added `const float voxelDistance = 128.0;` to match `RT_CLIPMAP_SIZE = 128`.
+- **Verification:**
+  - Captured frames in-game facing away from the lava lake in deep cavern; previously pitch black cave walls now receive continuous, rich bounced illumination regardless of camera orientation or distance.
+  - All unit tests (`clipmap_test.py`, `dda_test.py`, `voxel_packing_test.py`, `rt_boundary_test.py`) exit 0.
