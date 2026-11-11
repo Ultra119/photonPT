@@ -197,22 +197,26 @@ struct VoxelHit {
 };
 
 // Voxel march for direct sun shadow visibility
-const float voxel_sun_shadow_dist = 48.0;
-const int voxel_sun_shadow_max_steps = 48;
+const float voxel_sun_shadow_dist = 32.0;
+const int voxel_sun_shadow_max_steps = 40;
 
 float trace_sun_visibility(
     usampler3D voxel_grid,
     vec3 start_scene,
     vec3 l_dir_in
 ) {
+    float max_shadow_dist = voxel_sun_shadow_dist;
 #ifdef VOXEL_DDA_USE_SHADOWMAP
     vec3 shadow_view_pos = transform(shadowModelView, start_scene + l_dir_in * 0.45);
     vec3 shadow_clip_pos = project_ortho(shadowProjection, shadow_view_pos);
-    if (all(lessThan(abs(shadow_clip_pos), vec3(1.0)))) {
+    if (all(lessThan(abs(shadow_clip_pos), vec3(0.99)))) {
         vec3 shadow_screen_pos = distort_shadow_space(shadow_clip_pos) * 0.5 + 0.5;
         if (texture(shadowtex1, vec3(shadow_screen_pos.xy, shadow_screen_pos.z - 0.0025)) < 0.01) {
             return 0.0;
         }
+        // Shadow map already verified long-range sun visibility beyond the 0.45m bias;
+        // only march voxels across the near-field bias gap.
+        max_shadow_dist = 4.5;
     }
 #endif
 
@@ -230,7 +234,7 @@ float trace_sun_visibility(
     vec3 tfar = max(t0, t1);
     float tenter = max(max(tnear.x, tnear.y), tnear.z);
     float texit = min(min(tfar.x, tfar.y), tfar.z);
-    float seg_end = min(texit, voxel_sun_shadow_dist);
+    float seg_end = min(texit, max_shadow_dist);
     if (seg_end < max(tenter, 0.0)) {
         return 1.0;
     }
@@ -245,7 +249,8 @@ float trace_sun_visibility(
         * delta_t;
     vec3 mask;
 
-    for (int i = 0; i < voxel_sun_shadow_max_steps; ++i) {
+    int max_steps = min(voxel_sun_shadow_max_steps, int(ceil((seg_end - t) * 1.75)) + 2);
+    for (int i = 0; i < max_steps; ++i) {
         if (!is_inside_voxel_grid(current_voxel) || t > seg_end) break;
 
         // i == 0 is the (biased) origin cell on the hit face — never occlude
@@ -254,20 +259,18 @@ float trace_sun_visibility(
             uint packed = texelFetch(voxel_grid, current_voxel, 0).r;
             if (packed != 0u) {
                 VoxelSample sample_data = unpack_voxel_data(packed);
-                if (sample_data.block_id != 0u) {
-                    VoxelMaterial mat =
-                        get_voxel_material(sample_data.block_id, sample_data.color);
-                    // Glass/tinted materials are non-solid in the material table
-                    // and are skipped, matching the main loop's transmission.
-                    if (mat.is_solid || sample_data.is_emitter) {
-                        float shape_t;
-                        vec3 shape_n;
-                        if (test_voxel_shape_hit(
-                            sample_data.shape_class, current_voxel, start_voxel, inv_dir,
-                            t, seg_end, -sign(l_dir), shape_t, shape_n
-                        )) {
-                            return 0.0;
-                        }
+                // Clear & stained glass (80..96) transmit direct sun; all other voxelized blocks occlude.
+                if (sample_data.block_id < 80u || sample_data.block_id > 96u) {
+                    if (sample_data.shape_class == VOXEL_SHAPE_CUBE) {
+                        return 0.0;
+                    }
+                    float shape_t;
+                    vec3 shape_n;
+                    if (test_voxel_shape_hit(
+                        sample_data.shape_class, current_voxel, start_voxel, inv_dir,
+                        t, seg_end, -sign(l_dir), shape_t, shape_n
+                    )) {
+                        return 0.0;
                     }
                 }
             }
@@ -410,7 +413,8 @@ VoxelHit trace_voxel_dda(
     float t = seg_start;
     vec3 ray_transmittance = vec3(1.0);
 
-    for (int i = 0; i < voxel_dda_max_steps; ++i) {
+    int max_steps = min(voxel_dda_max_steps, int(ceil((seg_end - seg_start) * 1.75)) + 3);
+    for (int i = 0; i < max_steps; ++i) {
         if (!is_inside_voxel_grid(current_voxel) || t > seg_end) break;
 
         float next_t = min(min(t_max.x, t_max.y), t_max.z);
@@ -420,40 +424,35 @@ VoxelHit trace_voxel_dda(
             uint packed = texelFetch(voxel_grid, current_voxel, 0).r;
             if (packed != 0u) {
                 VoxelSample sample_data = unpack_voxel_data(packed);
-                if (sample_data.block_id != 0u) {
-                    VoxelMaterial mat = get_voxel_material(sample_data.block_id, sample_data.color);
-                    if (sample_data.block_id >= 81u && sample_data.block_id <= 96u) {
-                        ray_transmittance *= mat.albedo;
-                    } else if (sample_data.block_id == 80u) {
-                        // Clear glass passes through.
-                    } else if (mat.is_solid || sample_data.is_emitter) {
-                        float hit_t;
-                        vec3 hit_norm;
-                        vec3 entry_norm = (dot(mask, mask) > 0.5) ? (-mask * step_dir) : -sign(dda_dir);
-
-                        uint shape = sample_data.shape_class;
-                        // Thin emitters
-                        bool thin_emitter = (sample_data.is_emitter && shape != VOXEL_SHAPE_CUBE);
-                        bool did_hit = test_voxel_shape_hit(
-                            thin_emitter ? VOXEL_SHAPE_CUBE : shape,
-                            current_voxel, start_voxel, inv_dir,
+                uint bid = sample_data.block_id;
+                if (bid >= 81u && bid <= 96u) {
+                    ray_transmittance *= max0(voxel_tint_color_table[bid - 81u] * rec709_to_rec2020);
+                } else if (bid != 80u) {
+                    vec3 entry_norm = (dot(mask, mask) > 0.5) ? (-mask * step_dir) : -sign(dda_dir);
+                    uint shape = sample_data.shape_class;
+                    bool thin_emitter = (sample_data.is_emitter && shape != VOXEL_SHAPE_CUBE);
+                    float hit_t = t;
+                    vec3 hit_norm = entry_norm;
+                    bool did_hit = true;
+                    if (!thin_emitter && shape != VOXEL_SHAPE_CUBE) {
+                        did_hit = test_voxel_shape_hit(
+                            shape, current_voxel, start_voxel, inv_dir,
                             t, clamped_next_t, entry_norm, hit_t, hit_norm
                         );
-                        if (did_hit) {
-                            if (thin_emitter) {
-                                // Thin emitter pass-through: contribute emission without terminating the ray.
-                                result.passed_emission +=
-                                    mat.emission * ray_transmittance;
-                            } else {
-                                vec3 hit_face_scene = start_scene + dda_dir * hit_t;
-                                shade_voxel_hit(
-                                    result, sample_data, mat, hit_face_scene,
-                                    hit_norm, ray_transmittance, voxel_grid,
-                                    direct_sun_color, l_dir
-                                );
-                                result.distance = distance(hit_face_scene, ray_origin_scene);
-                                return result;
-                            }
+                    }
+                    if (did_hit) {
+                        VoxelMaterial mat = get_voxel_material(bid, sample_data.color);
+                        if (thin_emitter) {
+                            result.passed_emission += mat.emission * ray_transmittance;
+                        } else if (mat.is_solid || sample_data.is_emitter) {
+                            vec3 hit_face_scene = start_scene + dda_dir * hit_t;
+                            shade_voxel_hit(
+                                result, sample_data, mat, hit_face_scene,
+                                hit_norm, ray_transmittance, voxel_grid,
+                                direct_sun_color, l_dir
+                            );
+                            result.distance = distance(hit_face_scene, ray_origin_scene);
+                            return result;
                         }
                     }
                 }
@@ -517,6 +516,9 @@ bool trace_any_hit(
                 VoxelSample sample_data = unpack_voxel_data(packed);
 
                 if (sample_data.is_solid && !sample_data.is_translucent) {
+                    if (sample_data.shape_class == VOXEL_SHAPE_CUBE) {
+                        return true;
+                    }
                     float hit_t;
                     vec3 hit_norm;
                     vec3 entry_norm = (dot(mask, mask) > 0.5) ? (-mask * step_dir) : -sign(dda_dir);

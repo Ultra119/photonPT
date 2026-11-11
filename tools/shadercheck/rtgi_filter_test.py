@@ -61,7 +61,7 @@ def check_wiring_and_hazards(failures: list[str]) -> None:
         ("unpack_hit_count(center_aux.g)", "primary hit-distance + sample-count guide"),
         ("unpack_oct_normal_f16", "exact fp16 octahedral normal unpacking"),
         ("smoothstep(1.0,12.0,accum_count)", "self-stabilizing recurrent weight taper"),
-        ("bspline_kernel", "dense 5x5 stride-1 Pass-4 polish"),
+        ("gauss3_kernel", "dense 3x3 stride-1 pre/post bilateral kernel"),
     ):
         if token not in flat:
             failures.append(f"rtgi_filter.csh missing {desc} ({token})")
@@ -152,7 +152,7 @@ def check_corner_and_oblique_models(failures: list[str]) -> tuple[float, float, 
                     ws += wk
                 nxt[y, x] = acc / ws
         cur = nxt
-    cur = dense_pass(cur, w1d)
+    cur = dense_pass(cur, [0.25, 0.5, 0.25])
     prof = cur.mean(axis=0)
 
     kink_1248 = float(np.abs(np.diff(np.diff(a1248[20:46]))).max())

@@ -11,7 +11,7 @@ const vec2 workGroupsRender = vec2(1.0, 1.0);
 #else
 const vec2 workGroupsRender = vec2(0.5, 0.5);
 #endif
-layout(local_size_x = 16, local_size_y = 16) in;
+layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(rgba16f) writeonly uniform image2D rtgi_raw_img;
 layout(rgba16f) writeonly uniform image2D rtgi_state_img;
@@ -133,6 +133,27 @@ void main() {
         texelFetch(noisetex, (texel + temporal_tile_shift + ivec2(249, 137)) & 511, 0).b
     );
     dither = r2(frame_wrapped, dither);
+
+    // Fast-path for distant surfaces outside the voxel volume: evaluate sky dome
+    // directly in 0 DDA steps instead of marching backward into the player's local grid.
+    if (!rt_voxel_contains_world(scene_pos + cameraPosition)) {
+        vec3 sky_dir = sample_cosine_hemisphere(mapped_normal, dither);
+        if (dot(sky_dir, world_normal) <= 0.0) {
+            sky_dir = reflect(sky_dir, world_normal);
+        }
+#if defined WORLD_OVERWORLD
+        float sky_vis = smoothstep(0.02, 0.25, receiver_skylight) * receiver_skylight;
+#else
+        const float sky_vis = 1.0;
+#endif
+        vec3 far_sky_rad = texture(colortex4, project_sky(sky_dir)).rgb * sky_vis;
+        imageStore(rtgi_raw_img, texel, vec4(far_sky_rad, 32.0 / 34.0));
+        imageStore(rtgi_state_img, texel, pt_state_pack(PT_RESET_NONE, 0.0, 1.0, 0.0));
+#if GI_DEBUG == GI_DEBUG_HIT
+        imageStore(rtgi_hit_img, texel, vec4(0.0, 0.0, float(sky_vis > 0.0), 1.0));
+#endif
+        return;
+    }
 
     // Direct sun/moon color encoded in colortex4 column 191
     vec3 direct_light_col = texelFetch(colortex4, ivec2(191, 0), 0).rgb;

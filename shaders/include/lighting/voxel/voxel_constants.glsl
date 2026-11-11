@@ -10,8 +10,9 @@
 #endif
 
 const int rt_voxel_dim = RT_CLIPMAP_SIZE;
-const ivec3 rt_voxel_size = ivec3(RT_CLIPMAP_SIZE);
-const vec3 rt_voxel_size_f = vec3(float(RT_CLIPMAP_SIZE));
+const int rt_voxel_height = (RT_CLIPMAP_SIZE > 128) ? 128 : RT_CLIPMAP_SIZE;
+const ivec3 rt_voxel_size = ivec3(RT_CLIPMAP_SIZE, rt_voxel_height, RT_CLIPMAP_SIZE);
+const vec3 rt_voxel_size_f = vec3(float(RT_CLIPMAP_SIZE), float(rt_voxel_height), float(RT_CLIPMAP_SIZE));
 
 // Voxel shape classification
 const uint VOXEL_SHAPE_CUBE          = 0u; // Full 1x1x1 solid block
@@ -34,7 +35,7 @@ const uint VOXEL_SHAPE_COVER         = 8u; // Thin covers (carpets, pressure pla
 
 // Grid-snapped world-space origin (1 block per voxel)
 vec3 rt_voxel_origin_world() {
-    return floor(cameraPosition - vec3(float(rt_voxel_dim) * 0.5));
+    return floor(cameraPosition - rt_voxel_size_f * 0.5);
 }
 
 vec3 rt_voxel_origin_scene() {
@@ -65,9 +66,13 @@ ivec3 clamp_to_voxel_grid(ivec3 pos) {
     return clamp(pos, ivec3(0), rt_voxel_size - 1);
 }
 
-const float rt_scene_max_distance =
-    float(RT_CLIPMAP_SIZE) * 0.5 * 1.73205080757;
+// Decouple voxel volume coverage radius from per-ray diffuse trace distance:
+// Distant surfaces inside the volume still trace local indirect lighting, without
+// sky-escaping rays marching across the full volume diagonal.
+const float rt_primary_max_distance = min(float(RT_CLIPMAP_SIZE) * 0.5, 72.0);
+const float rt_bounce_max_distance = min(float(RT_CLIPMAP_SIZE) * 0.25, 24.0);
+const float rt_scene_max_distance = rt_primary_max_distance;
 
-const int voxel_dda_max_steps = (RT_CLIPMAP_SIZE * 7) / 4 + 4;
+const int voxel_dda_max_steps = min(RT_CLIPMAP_SIZE + 16, 144);
 
 #endif // INCLUDE_LIGHTING_VOXEL_CONSTANTS

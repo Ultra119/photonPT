@@ -86,6 +86,7 @@ vec4 evaluate_path_trace(
     float current_dither = dither.x;
 
     for (int b = 0; b < PT_BOUNCES; ++b) {
+        float bounce_max_dist = (b == 0) ? rt_primary_max_distance : rt_bounce_max_distance;
         VoxelHit hit = trace_voxel_dda(
             voxel_grid,
             ray_origin,
@@ -94,7 +95,7 @@ vec4 evaluate_path_trace(
             current_dither,
             direct_sun_color,
             l_dir,
-            rt_scene_max_distance
+            bounce_max_dist
         );
 
         // Thin-emitter pass-through gathered along this ray segment (torches, lanterns)
@@ -141,9 +142,9 @@ vec4 evaluate_path_trace(
         // Physical Lambertian diffuse continuation throughput
         throughput *= hit.albedo * hit.transmittance;
 
-        // Russian roulette path termination starting at bounce 2
-        if (b >= 1) {
-            float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+        // Russian roulette path termination for dark/low-throughput bounces
+        float q = clamp(max(throughput.r, max(throughput.g, throughput.b)) * 1.6, 0.15, 1.0);
+        if (q < 0.999) {
             float rr_rand = hash1(vec3(dither, float(ray_index * PT_BOUNCES + b + 17)));
             if (rr_rand > q) {
                 break;

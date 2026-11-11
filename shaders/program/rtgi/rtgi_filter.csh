@@ -13,7 +13,7 @@ const vec2 workGroupsRender = vec2(1.0, 1.0);
 #else
 const vec2 workGroupsRender = vec2(0.5, 0.5);
 #endif
-layout(local_size_x = 16, local_size_y = 16) in;
+layout(local_size_x = 8, local_size_y = 8) in;
 
 #ifndef RTGI_FILTER_PASS
 #define RTGI_FILTER_PASS 1
@@ -76,7 +76,6 @@ vec4 sample_aux_data(ivec2 t, bool ping) {
 }
 
 const float gauss3_kernel[3] = float[3](0.25, 0.5, 0.25);
-const float bspline_kernel[5] = float[5](0.0625, 0.25, 0.375, 0.25, 0.0625);
 
 // 12-tap isotropic Vogel spiral disk inside the unit circle
 const vec2 vogel_disk_12[12] = vec2[12](
@@ -184,14 +183,17 @@ void main() {
             if (taau_uv_outside_viewport(n_uv)) {
                 continue;
             }
-            ivec2 n_full = ivec2(n_uv * view_res);
-            float n_depth = texelFetch(depthtex1, n_full, 0).x;
-            if (n_depth >= 1.0) {
+            vec4 n_sample = sample_accum_data(n_texel, ping);
+            float n_dist = n_sample.a;
+            if (n_dist <= 0.05) {
                 continue;
             }
-
-            vec3 n_view_pos = screen_to_view_space(vec3(taau_projection_uv(n_uv), n_depth), true);
-            vec4 n_sample = sample_accum_data(n_texel, ping);
+            vec2 n_ndc = taau_projection_uv(n_uv) * 2.0 - 1.0;
+            vec3 n_view_pos = vec3(
+                (n_ndc.x + gbufferProjection[2][0]) * n_dist / max(gbufferProjection[0][0], 1e-4),
+                (n_ndc.y + gbufferProjection[2][1]) * n_dist / max(gbufferProjection[1][1], 1e-4),
+                -n_dist
+            );
             vec4 n_aux = sample_aux_data(n_texel, ping);
             vec3 n_world_norm = unpack_oct_normal_f16(n_aux.b);
             vec3 n_view_norm = mat3(gbufferModelView) * n_world_norm;
@@ -346,7 +348,7 @@ void main() {
 
 #else
     // -------------------------------------------------------------------------
-    // Pass 4: Dense 5x5 Stride-1 Bilateral Polish (removes disk rotation grain)
+    // Pass 4: Dense 3x3 Stride-1 Bilateral Polish (removes disk rotation grain)
     // -------------------------------------------------------------------------
     vec4 center_sample = texelFetch(rtgi_filter_inter_sampler, texel, 0);
     vec3 center_radiance = center_sample.rgb;
@@ -356,16 +358,16 @@ void main() {
 
     float sigma_n = mix(128.0, 16.0, clamp01(relative_se));
     float sigma_l = PHI_COLOUR * (center_se + max(0.05 * center_m1, 0.02) + 1e-4);
-    float max_chord_sq = sqr(4.0 * texel_world_size / cos_view + 0.25);
+    float max_chord_sq = sqr(3.0 * texel_world_size / cos_view + 0.25);
 
     vec3 sum_rad = vec3(0.0);
     float sum_se = 0.0;
     float sum_w = 0.0;
 
-    for (int dy = -2; dy <= 2; ++dy) {
-        float wy = bspline_kernel[dy + 2];
-        for (int dx = -2; dx <= 2; ++dx) {
-            float w_spatial = bspline_kernel[dx + 2] * wy;
+    for (int dy = -1; dy <= 1; ++dy) {
+        float wy = gauss3_kernel[dy + 1];
+        for (int dx = -1; dx <= 1; ++dx) {
+            float w_spatial = gauss3_kernel[dx + 1] * wy;
             ivec2 n_texel = clamp(texel + ivec2(dx, dy), ivec2(0), active_res - 1);
             vec2 n_uv = (vec2(n_texel) + 0.5) * target_pixel_size;
             if (taau_uv_outside_viewport(n_uv)) {
