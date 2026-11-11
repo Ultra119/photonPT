@@ -88,7 +88,7 @@ Each item below is scoped as an independent, verifiable Git commit.
 - [x] **Step 1d:** Remove the dead `sky_irradiance` parameter chain from `rtgi_trace.csh` / `path_trace.glsl` / `voxel_dda.glsl` and fix RNG reuse in `PT_GLOSSY_TRANSPORT`.
 
 ### Phase 2: Voxelization Accuracy, Priority & Throughput
-- [ ] **Step 2a:** Move `is_emitter` to bit 31 in `pack_voxel_data` so emitters win `imageAtomicMax` races, add top-face priority so dirt sides/bottoms stop overwriting green grass tops, and fix stale bitfield comments.
+- [x] **Step 2a:** Move `is_emitter` to bit 31 in `pack_voxel_data` so emitters win `imageAtomicMax` races, add top-face priority so dirt sides/bottoms stop overwriting green grass tops, and fix stale bitfield comments.
 - [ ] **Step 2b:** Align `voxel_palette.glsl` material cases with `block.properties`, remove orphan IDs (`99..101`, `103`), and run `at_midBlock` slab shape detection before `0u -> 111u` remapping.
 - [ ] **Step 2c:** Deduplicate per-quad vertex atomic writes (`gl_VertexID % 4 == 0`), avoid redundant terrain + shadow double-voxelization, remove the no-op `rt_clip_texel` float division on cleared volumes (or transition to slice-cleared persistent toroidal storage).
 

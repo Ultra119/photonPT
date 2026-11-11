@@ -147,10 +147,13 @@ void update_rt_voxel_grid(
 ) {
     vec3 model_pos = gl_Vertex.xyz + mid_block_attr * (1.0 / 64.0);
     vec3 view_pos = (gl_ModelViewMatrix * vec4(model_pos, 1.0)).xyz;
+    vec3 view_normal = mat3(gl_ModelViewMatrix) * gl_Normal;
 #ifdef PROGRAM_SHADOW
     vec3 scene_pos = (shadowModelViewInverse * vec4(view_pos, 1.0)).xyz;
+    vec3 world_normal = normalize(mat3(shadowModelViewInverse) * view_normal);
 #else
     vec3 scene_pos = (gbufferModelViewInverse * vec4(view_pos, 1.0)).xyz;
+    vec3 world_normal = normalize(mat3(gbufferModelViewInverse) * view_normal);
 #endif
     vec3 world_pos = scene_pos + cameraPosition;
 
@@ -186,7 +189,10 @@ void update_rt_voxel_grid(
         vec3 voxel_albedo = is_emitter ? get_voxel_light_color(block_id) : linear_albedo;
         // Only actual light-emitting blocks (torches, lanterns, glowstone, lava)
         float voxel_block_light = is_emitter ? 1.0 : 0.0;
-        uint shape_class = get_voxel_shape_class(block_id, mid_block_attr, gl_Normal);
+        uint shape_class = get_voxel_shape_class(block_id, mid_block_attr, world_normal);
+        uint face_priority = (world_normal.y > 0.5)
+            ? 2u
+            : ((world_normal.y < -0.5) ? 0u : 1u);
 
         uint packed_data = pack_voxel_data(
             block_id,
@@ -194,7 +200,8 @@ void update_rt_voxel_grid(
             shape_class,
             voxel_albedo,
             is_translucent,
-            is_emitter
+            is_emitter,
+            face_priority
         );
 
         vec3 local = world_pos - rt_voxel_origin_world();
