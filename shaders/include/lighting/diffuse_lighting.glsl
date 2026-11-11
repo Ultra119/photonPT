@@ -21,6 +21,7 @@ uniform sampler2D rtgi_sky_history_sampler;
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/space_conversion.glsl"
 #include "/include/lighting/voxel/voxel_constants.glsl"
+#include "/include/lighting/rt/pt_state.glsl"
 #endif
 
 const float sss_density = 14.0;
@@ -87,7 +88,8 @@ vec4 sample_rtgi_smooth(
     sampler2D rtgi_sampler,
     vec2 coord,
     float center_linear_depth,
-    vec3 center_world_normal
+    vec3 center_world_normal,
+    float cos_slope
 ) {
     ivec2 gi_res = textureSize(rtgi_sampler, 0);
     ivec2 active_gi_res = max(ivec2(1), ivec2(vec2(gi_res) * taau_render_scale));
@@ -111,7 +113,7 @@ vec4 sample_rtgi_smooth(
     ivec2 base = ivec2(floor(pos));
     vec2 f = pos - floor(pos);
 
-    float sigma_z = max(0.05 * center_linear_depth, 1e-3);
+    float sigma_z = max(0.03 * center_linear_depth, 0.04) / max(cos_slope, 0.15);
 
     vec4 sum = vec4(0.0);
     float sum_weight = 0.0;
@@ -133,7 +135,7 @@ vec4 sample_rtgi_smooth(
             vec4 t_aux = ping ? texelFetch(rtgi_sky_accum_sampler, t, 0)
                               : texelFetch(rtgi_sky_history_sampler, t, 0);
             float weight_normal = pow(
-                max(0.0, dot(decode_unit_vector(t_aux.ba),
+                max(0.0, dot(unpack_oct_normal_f16(t_aux.b),
                              center_world_normal)),
                 32.0
             );
@@ -160,7 +162,7 @@ vec4 sample_rtgi_smooth(
         vec4 t_aux = ping ? texelFetch(rtgi_sky_accum_sampler, t, 0)
                           : texelFetch(rtgi_sky_history_sampler, t, 0);
         float weight_normal = pow(
-            max(0.0, dot(decode_unit_vector(t_aux.ba), center_world_normal)),
+            max(0.0, dot(unpack_oct_normal_f16(t_aux.b), center_world_normal)),
             32.0
         );
         if (abs(t_depth - center_linear_depth) < 2.0 * sigma_z && weight_normal > 0.1) {
@@ -279,11 +281,13 @@ vec3 get_diffuse_lighting(
     vec2 rtgi_coord = taau_framebuffer_uv(uv);
     ivec2 depth_px = ivec2(clamp(rtgi_coord * view_res, vec2(0.0),
                                  vec2(textureSize(depthtex1, 0)) - 1.0));
+    float geom_cos_slope = abs(dot(flat_normal, normalize(-scene_pos + vec3(1e-6))));
     vec4 rtgi_sample = sample_rtgi_smooth(
         rtgi_filtered_sampler,
         rtgi_coord,
         linearize_depth(texelFetch(depthtex1, depth_px, 0).x),
-        flat_normal
+        flat_normal,
+        geom_cos_slope
     );
     // RTGI stores mean incoming radiance; convert to irradiance for the
     // shared (albedo / pi) diffuse composition below.

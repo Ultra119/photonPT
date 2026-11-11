@@ -165,10 +165,11 @@ def check_wiring(failures: list[str]) -> None:
     for token, why in (
         ("center_linear_depth", "the full-res pixel's linear depth"),
         ("center_world_normal", "the full-res pixel's world normal"),
+        ("cos_slope", "geometric grazing-slope depth compensation"),
         ("weight_depth", "a depth-similarity weight per tap"),
         ("weight_normal", "a normal-similarity weight per tap"),
-        ("decode_unit_vector(t_aux.ba)",
-         "the GI-resolution normal from the P1 aux channel"),
+        ("unpack_oct_normal_f16(t_aux.b)",
+         "the GI-resolution normal from the packed fp16 aux channel"),
         ("linearize_depth", "linearised depth, so the tolerance is in distance"),
         ("(frameCounter&1)==0", "the ping-pong half written this frame"),
     ):
@@ -183,11 +184,14 @@ def check_wiring(failures: list[str]) -> None:
             "would divide by zero"
         )
 
-    # The tolerances the model was measured with.
-    if not re.search(r"sigma_z\s*=\s*max\s*\(\s*0\.05\s*\*\s*center_linear_depth", flat):
+    # Grazing-compensated relative depth tolerance.
+    if not re.search(r"sigma_z\s*=\s*max\s*\(\s*0\.03\s*\*\s*center_linear_depth", flat):
         failures.append(
-            "sigma_z is not 0.05 * center_linear_depth; the CPU model in this "
-            "test was measured with that relative tolerance"
+            "sigma_z does not use the tightened 0.03 * center_linear_depth base"
+        )
+    if "/max(cos_slope,0.15)" not in flat:
+        failures.append(
+            "sigma_z is missing grazing-slope compensation / max(cos_slope, 0.15)"
         )
     if "32.0" not in flat:
         failures.append("the normal exponent is not the 32.0 this test models")

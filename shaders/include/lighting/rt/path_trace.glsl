@@ -53,7 +53,7 @@ vec3 sample_specular_direction(vec3 normal, vec3 viewer_dir, float roughness, ve
 }
 
 // Evaluates explicit path tracing for one sample ray.
-// Returns vec4(radiance, sky_weight) and writes hit_source (RTGI_HIT_*).
+// Returns vec4(radiance, norm_hit_dist) and writes hit_source (RTGI_HIT_*).
 vec4 evaluate_path_trace(
     vec3 scene_pos,
     vec3 world_normal,
@@ -70,8 +70,8 @@ vec4 evaluate_path_trace(
     hit_source = RTGI_HIT_NONE;
 
     vec3 L = vec3(0.0);
-    vec3 L_sky = vec3(0.0);
     vec3 throughput = vec3(1.0);
+    float primary_hit_dist = 32.0;
 
     vec2 u0 = r2(ray_index * PT_BOUNCES, dither);
 
@@ -116,25 +116,22 @@ vec4 evaluate_path_trace(
                 * (hit.transmittance * escaped_sky_gate);
 
             L += sky_radiance * throughput;
-            L_sky += sky_radiance * throughput;
 
             if (b == 0) {
                 hit_source = (escaped_sky_gate > 0.0) ? RTGI_HIT_SKY : RTGI_HIT_NONE;
+                primary_hit_dist = 32.0;
             }
             break;
         }
 
         if (b == 0) {
             hit_source = RTGI_HIT_VOXEL;
+            primary_hit_dist = max(hit.distance, 0.0);
         }
 
-        // Direct hit radiance: direct sun (with voxel shadow visibility) + solid block emission + bounced sky light
-        vec3 hit_rad = hit.radiance;
-        vec3 hit_sky = hit_rad * hit.sky_weight;
-        vec3 direct_radiance = hit_rad * hit.transmittance;
-
+        // Direct hit radiance: direct sun (with voxel shadow visibility) + solid block emission
+        vec3 direct_radiance = hit.radiance * hit.transmittance;
         L += direct_radiance * throughput;
-        L_sky += hit_sky * hit.transmittance * throughput;
 
         // Path termination at maximum bounces
         if (b == PT_BOUNCES - 1) {
@@ -186,11 +183,11 @@ vec4 evaluate_path_trace(
         return vec4(0.0);
     }
 
-    float total_lum = dot(L, luminance_weights);
-    float sky_lum = dot(L_sky, luminance_weights);
-    float sky_weight = clamp01(sky_lum / max(total_lum, eps));
+    // Saturating normalized primary hit distance (ReBLUR-style contact guide):
+    // ~0.05 at 0.1m contact corners, 0.50 at 2m, ~0.94 on far/sky rays.
+    float norm_hit_dist = primary_hit_dist / (primary_hit_dist + 2.0);
 
-    return vec4(L, sky_weight);
+    return vec4(L, norm_hit_dist);
 }
 
 #endif // INCLUDE_LIGHTING_RT_PATH_TRACE

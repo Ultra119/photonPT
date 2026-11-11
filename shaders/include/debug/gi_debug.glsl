@@ -182,10 +182,12 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
 #elif GI_DEBUG == GI_DEBUG_FILTERED
     return gi_debug_tonemap(texture(rtgi_filtered_sampler, rtgi_uv).rgb);
 #elif GI_DEBUG == GI_DEBUG_VARIANCE
-    vec4 aux_sample = ping ? texture(rtgi_sky_accum_sampler, rtgi_uv)
-                           : texture(rtgi_sky_history_sampler, rtgi_uv);
-    vec4 accum_sample = ping ? texture(rtgi_accum_sampler, rtgi_uv)
-                             : texture(rtgi_history_sampler, rtgi_uv);
+    ivec2 var_size = textureSize(rtgi_sky_accum_sampler, 0);
+    ivec2 var_texel = clamp(ivec2(rtgi_uv * vec2(var_size)), ivec2(0), var_size - 1);
+    vec4 aux_sample = ping ? texelFetch(rtgi_sky_accum_sampler, var_texel, 0)
+                           : texelFetch(rtgi_sky_history_sampler, var_texel, 0);
+    vec4 accum_sample = ping ? texelFetch(rtgi_accum_sampler, var_texel, 0)
+                             : texelFetch(rtgi_history_sampler, var_texel, 0);
     float m1 = dot(accum_sample.rgb, luminance_weights);
     float m2 = aux_sample.r;
     float variance = max(0.0, m2 - m1 * m1);
@@ -200,10 +202,12 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
                    : mix(col_yellow, col_red, (t_var - 0.66) * 3.0);
     return var_color;
 #elif GI_DEBUG == GI_DEBUG_SPP
-    // Accumulated samples per pixel (0..RTGI_SPP_CAP).
-    vec4 spp_aux = ping ? texture(rtgi_sky_accum_sampler, rtgi_uv)
-                        : texture(rtgi_sky_history_sampler, rtgi_uv);
-    float spp = unpack_sky_count(spp_aux.g).y;
+    // Accumulated samples per pixel (0..RTGI_SPP_CAP), point-sampled to preserve packed integer code.
+    ivec2 spp_size = textureSize(rtgi_sky_accum_sampler, 0);
+    ivec2 spp_texel = clamp(ivec2(rtgi_uv * vec2(spp_size)), ivec2(0), spp_size - 1);
+    vec4 spp_aux = ping ? texelFetch(rtgi_sky_accum_sampler, spp_texel, 0)
+                        : texelFetch(rtgi_sky_history_sampler, spp_texel, 0);
+    float spp = unpack_hit_count(spp_aux.g).y;
     float spp_t = clamp01(spp / max(float(RTGI_SPP_CAP), 1.0));
     return mix(vec3(0.0, 0.15, 0.45), vec3(1.0, 0.85, 0.20), spp_t);
 #elif GI_DEBUG == GI_DEBUG_RESET
@@ -239,12 +243,14 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     }
     return vec3(0.00, 0.70, 0.65);              // SPATIAL: fallback gather
 #elif GI_DEBUG == GI_DEBUG_BYPASS
-    // Filter convergence bypass debug visualization.
-    vec4 bp_aux = ping ? texture(rtgi_sky_accum_sampler, rtgi_uv)
-                       : texture(rtgi_sky_history_sampler, rtgi_uv);
-    vec4 bp_accum = ping ? texture(rtgi_accum_sampler, rtgi_uv)
-                         : texture(rtgi_history_sampler, rtgi_uv);
-    float bp_count = unpack_sky_count(bp_aux.g).y;
+    // Filter convergence & hit-distance guide debug visualization.
+    ivec2 bp_size = textureSize(rtgi_sky_accum_sampler, 0);
+    ivec2 bp_texel = clamp(ivec2(rtgi_uv * vec2(bp_size)), ivec2(0), bp_size - 1);
+    vec4 bp_aux = ping ? texelFetch(rtgi_sky_accum_sampler, bp_texel, 0)
+                       : texelFetch(rtgi_sky_history_sampler, bp_texel, 0);
+    vec4 bp_accum = ping ? texelFetch(rtgi_accum_sampler, bp_texel, 0)
+                         : texelFetch(rtgi_history_sampler, bp_texel, 0);
+    float bp_count = unpack_hit_count(bp_aux.g).y;
     float bp_m1 = dot(bp_accum.rgb, luminance_weights);
     float bp_var = max(0.0, bp_aux.r - bp_m1 * bp_m1);
     float bp_se = sqrt(bp_var / max(bp_count, 1.0)) / (bp_m1 + 0.02);

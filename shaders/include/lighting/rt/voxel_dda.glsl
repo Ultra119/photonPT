@@ -189,7 +189,6 @@ struct VoxelHit {
     vec3 radiance;
     float distance;
     vec3 transmittance;
-    float sky_weight;
     // Emission accumulated from non-solid emitters along the ray
     vec3 passed_emission;
     vec3 albedo;
@@ -297,7 +296,6 @@ VoxelHit make_miss_voxel_hit(vec3 ray_origin_scene, vec3 ray_dir, float max_dist
     result.radiance = vec3(0.0);
     result.distance = max_dist;
     result.transmittance = vec3(1.0);
-    result.sky_weight = 0.0;
     result.passed_emission = vec3(0.0);
     result.albedo = vec3(0.0);
     result.roughness = 1.0;
@@ -341,12 +339,6 @@ void shade_voxel_hit(
 #define SUN_INDIRECT_BOOST 2.5
 #endif
     vec3 bounce_radiance = bounce_albedo * (sun_irradiance * SUN_INDIRECT_BOOST) * voxel_bounce_rcp_pi;
-
-    vec3 sky_lit = bounce_radiance;
-    vec3 local_lit = emission_radiance;
-    float sky_lum = dot(sky_lit, luminance_weights);
-    float local_lum = dot(local_lit, luminance_weights);
-    result.sky_weight = clamp01(sky_lum / max(sky_lum + local_lum, eps));
 
     // Outgoing radiance at the hit is unattenuated; callers multiply by the accumulated transmittance.
     result.radiance = emission_radiance + bounce_radiance;

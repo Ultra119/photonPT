@@ -124,12 +124,15 @@ void main() {
     vec3 view_pos = screen_to_view_space(screen_pos, true);
     vec3 scene_pos = view_to_scene_space(view_pos);
 
-    // Spatio-temporal dither using channel .b (blue noise, NOT .rg which is 2D Worley cellular noise)
+    // Spatio-temporal blue-noise dither: wrap frameCounter to preserve fp32
+    // mantissa precision across multi-hour play sessions.
+    int frame_wrapped = frameCounter & 4095;
+    ivec2 temporal_tile_shift = ivec2(frame_wrapped * 59, frame_wrapped * 97);
     vec2 dither = vec2(
-        texelFetch(noisetex, texel & 511, 0).b,
-        texelFetch(noisetex, (texel + 249) & 511, 0).b
+        texelFetch(noisetex, (texel + temporal_tile_shift) & 511, 0).b,
+        texelFetch(noisetex, (texel + temporal_tile_shift + ivec2(249, 137)) & 511, 0).b
     );
-    dither = r2(frameCounter, dither);
+    dither = r2(frame_wrapped, dither);
 
     // Direct sun/moon color encoded in colortex4 column 191
     vec3 direct_light_col = texelFetch(colortex4, ivec2(191, 0), 0).rgb;

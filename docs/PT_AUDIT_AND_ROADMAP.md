@@ -94,8 +94,11 @@ Each item below is scoped as an independent, verifiable Git commit.
 
 ### Phase 3: SVGF Temporal & Spatial Reconstruction
 - [x] **Step 3a:** Fix double `taau_framebuffer_uv` scaling in `pt_spatial_fallback` and clamp all RTGI/upsample neighbor taps to `active_res - 1`.
-- [ ] **Step 3b:** Guard 4×4 Catmull-Rom history resampling in `rtgi_temporal.csh` with bilateral 2×2 AABB clamping and synchronize `prev_m1` with resampled radiance.
-- [ ] **Step 3c:** Restore narrow-to-wide SVGF à-trous strides (`1 -> 2 -> 4 -> 8`) in `rtgi_filter.csh` with 3×3 variance pre-filtering, variance propagation across passes, and proper tangent-plane depth weighting (removing the oblique-wall view-Z hard cutoff).
+- [x] **Step 3b:** Guard 4×4 Catmull-Rom history resampling in `rtgi_temporal.csh` with bilateral depth/normal validation, 2×2 AABB clamping, and synchronized `prev_m1` / `prev_m2`.
+- [x] **Step 3c:** Replace dead `sky_weight` channel with saturating primary ray `hit_dist`, pack exact `fp16` `(hit_dist, sample_count)` + `63×63` octahedral normal + `fast_m1` in auxiliary history, and wrap `frameCounter` in `rtgi_trace.csh`.
+- [x] **Step 3d:** Overhaul `rtgi_temporal.csh` with 3D tangent-plane disocclusion, subpixel 2×2 bilateral + clamped Catmull-Rom reprojection, bilateral 3×3 raw moment seeding, and dual-history (`fast_m1` vs `main_m1`) dynamic reactivity during motion and rest.
+- [x] **Step 3e:** Overhaul `rtgi_filter.csh` into a 4-stage ReBLUR-style world-space tangent-plane rotated Poisson denoiser with hit-distance contact sharpening, self-stabilizing recurrent Pass-1 feedback, and dense `5×5` Pass-4 polish.
+- [x] **Step 3f:** Upgrade `sample_rtgi_smooth` in `diffuse_lighting.glsl` with grazing-compensated depth weighting and update reconstruction tests & shader instructions.
 
 ### Phase 4: Base-Photon Integration, Fallbacks & Bloat Cleanup
 - [ ] **Step 4a:** Restore Photon's analytical sky + blocklight indirect fallback for forward translucents, distant chunks beyond `RT_CLIPMAP_SIZE / 2` (with smooth boundary blend), Distant Horizons / Voxy (`combined_depth_tex`), and Nether/End ambient (`NETHER_I`, `END_AMBIENT_I`), reconnecting `SKYLIGHT_I` and `BLOCKLIGHT_I` / `BLOCKLIGHT_R/G/B`.

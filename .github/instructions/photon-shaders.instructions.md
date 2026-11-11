@@ -59,14 +59,16 @@ vec3 n_view = screen_to_view_space(vec3(taau_projection_uv(n_uv), depth), true);
 - Keep `shaders/block.properties` (`block.10001`..`block.10113`), `voxel_palette.glsl`, and `voxel_update.glsl` strictly synchronized. Run `at_midBlock` geometry shape classification *before* remapping unassigned `block_id == 0u` to generic cube `111u`, or unlisted slabs will become full cubes.
 - Do not add user options to `settings.glsl` / `shaders.properties` without reading them in shader code and keeping `shaders/lang/` and `tools/shadercheck/properties_lint.py` consistent.
 
-## 5. Physical Path Tracing & SVGF Denoising Discipline
+## 5. Physical Path Tracing & ReBLUR Spatio-Temporal Denoising Discipline
 
 - **Fix root causes, never symptoms:** Do not add non-physical bounce multipliers (`pow(albedo, 0.8) * 1.35` clamping >0.69 albedos to `1.0`), screen-space unoccluded bleed passes that duplicate bounce light, or 15-block vanilla `receiver_skylight` gates that zero out world-space rays inside rooms and caves.
-- **RNG independence:** Never reuse the same random component `u.x` for both discrete lobe selection (`u.x < p`) and continuous angle sampling without rescaling (`u.x / p` vs `(u.x - p) / (1.0 - p)`).
-- **SVGF wavelet filtering (`rtgi_filter.csh`):**
-  - À-trous passes must progress narrow-to-wide (`1 -> 2 -> 4 -> 8`) while propagating spatially filtered variance across passes.
-  - Reject depth discontinuities using tangent-plane distance (`abs(dot(n_view_pos - center_view_pos, center_view_normal))`), never a raw view-space `n_view_pos.z - center_view_pos.z` cutoff (which slices off half the filter kernel on every obliquely viewed flat wall or floor).
-  - Clamp bicubic (Catmull-Rom) temporal history taps to bilateral 2x2 neighborhood bounds so negative lobes and zeroed sky texels cannot ring or halo across silhouettes.
+- **RNG independence:** Never reuse the same random component `u.x` for both discrete lobe selection (`u.x < p`) and continuous angle sampling without rescaling, and always wrap `frameCounter & 4095` before converting to `float` so quasirandom `r1`/`r2` sequences keep `fp32` mantissa precision over multi-hour sessions.
+- **ReBLUR spatio-temporal denoising (`rtgi_temporal.csh` & `rtgi_filter.csh`):**
+  - Do **not** use Cartesian grid à-trous pyramids (`1 -> 2 -> 4 -> 8` imprints 16–32 px step bands at 90° block corners; `8 -> 4 -> 2 -> 1` creates modulo-8 sub-lattice crosses on raw 1-SPP noise).
+  - Sample world-space **3D surface tangent-plane rotated Vogel/Poisson disks** (`Pass 2` wide, `Pass 3` medium) bracketed by a dense `3×3` pre-stabilizer (`Pass 1`) and a dense `5×5` stride-1 polish (`Pass 4`), scaling world radius with normalized primary hit distance (`hit_dist`) and standard error (`sigma / sqrt(N)`).
+  - Keep Pass 2's self-stabilizing recurrent history writeback strictly bounded to low sample counts (`accum_count < 12`, `0.0` at convergence) and never alias the same resource as both `sampler2D` and `image2D` in a single pass.
+  - Reject depth discontinuities using **symmetric 3D tangent-plane distance + bounded 3D chord distance**—never a raw view-space `n_view_pos.z - center_view_pos.z` cutoff (which slices off half the kernel on every obliquely viewed flat wall or floor).
+  - Always point-fetch (`texelFetch`, never `texture()`) auxiliary buffers carrying exact `fp16`-packed integers (`pack_hit_count`, `pack_oct_normal_f16`).
 
 ## 6. Compiling & Validating Shaders Locally
 
