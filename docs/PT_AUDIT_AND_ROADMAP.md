@@ -89,7 +89,7 @@ Each item below is scoped as an independent, verifiable Git commit.
 
 ### Phase 2: Voxelization Accuracy, Priority & Throughput
 - [x] **Step 2a:** Move `is_emitter` to bit 31 in `pack_voxel_data` so emitters win `imageAtomicMax` races, add top-face priority so dirt sides/bottoms stop overwriting green grass tops, and fix stale bitfield comments.
-- [ ] **Step 2b:** Align `voxel_palette.glsl` material cases with `block.properties`, remove orphan IDs (`99..101`, `103`), and run `at_midBlock` slab shape detection before `0u -> 111u` remapping.
+- [x] **Step 2b:** Align `voxel_palette.glsl` material cases with `block.properties` (including crimson/warped stems, wood `29u`, copper `27u`, gems/quartz `13u`, and double cut-copper slabs) and allow `111u` generic blocks to reach `at_midBlock` slab shape detection.
 - [ ] **Step 2c:** Deduplicate per-quad vertex atomic writes (`gl_VertexID % 4 == 0`), avoid redundant terrain + shadow double-voxelization, remove the no-op `rt_clip_texel` float division on cleared volumes (or transition to slice-cleared persistent toroidal storage).
 
 ### Phase 3: SVGF Temporal & Spatial Reconstruction

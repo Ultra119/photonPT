@@ -67,10 +67,6 @@ uint get_voxel_shape_class(uint block_id, vec3 mid_block_attr, vec3 normal) {
     if (block_id == 110u) {
         return VOXEL_SHAPE_STAIRS_T_W;
     }
-    if (block_id == 111u) {
-        // Generic solid for unassigned terrain
-        return VOXEL_SHAPE_CUBE;
-    }
     if (block_id == 112u) {
         return VOXEL_SHAPE_SLAB_BOTTOM;
     }
@@ -164,10 +160,6 @@ void update_rt_voxel_grid(
         block_id = 111u;
     }
 #endif
-
-    // Nether stem emission mapping
-    if (19u <= block_id && block_id < 23u) block_id = 46u;
-    if (23u <= block_id && block_id < 27u) block_id = 58u;
 
     // The packed voxel payload has a 7-bit block ID
     if (block_id > 127u) {
