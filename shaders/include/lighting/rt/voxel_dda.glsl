@@ -207,6 +207,17 @@ float trace_sun_visibility(
     vec3 start_scene,
     vec3 l_dir_in
 ) {
+#ifdef VOXEL_DDA_USE_SHADOWMAP
+    vec3 shadow_view_pos = transform(shadowModelView, start_scene + l_dir_in * 0.45);
+    vec3 shadow_clip_pos = project_ortho(shadowProjection, shadow_view_pos);
+    if (all(lessThan(abs(shadow_clip_pos), vec3(1.0)))) {
+        vec3 shadow_screen_pos = distort_shadow_space(shadow_clip_pos) * 0.5 + 0.5;
+        if (texture(shadowtex1, vec3(shadow_screen_pos.xy, shadow_screen_pos.z - 0.0025)) < 0.01) {
+            return 0.0;
+        }
+    }
+#endif
+
     // safe_ray_dir keeps axis-aligned light directions from producing
     // infinite/NaN DDA inv_dir terms when the origin sits on a grid plane.
     vec3 l_dir = safe_ray_dir(l_dir_in);
@@ -480,6 +491,8 @@ VoxelHit trace_voxel_dda(
         current_voxel += ivec3(mask * step_dir);
     }
 
+    result.hit_pos = start_scene + dda_dir * seg_end;
+    result.distance = distance(result.hit_pos, ray_origin_scene);
     result.transmittance = ray_transmittance;
     return result;
 }

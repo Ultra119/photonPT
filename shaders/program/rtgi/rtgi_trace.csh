@@ -21,7 +21,10 @@ layout(rgba8) writeonly uniform image2D rtgi_hit_img;
 #endif
 
 #include "/include/lighting/rt/voxel_samplers.glsl"
-uniform sampler2D shadowtex0;
+#if defined SHADOW && !defined WORLD_NETHER
+uniform sampler2DShadow shadowtex1;
+#define VOXEL_DDA_USE_SHADOWMAP
+#endif
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
 uniform sampler2D colortex1; // gbuffer0
@@ -52,6 +55,7 @@ uniform vec3 light_dir;
 uniform float near;
 uniform float far;
 uniform vec2 taa_offset;
+uniform float eye_skylight;
 
 #define TEMPORAL_REPROJECTION
 #include "/include/utility/color.glsl"

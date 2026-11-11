@@ -70,13 +70,6 @@ vec4 evaluate_path_trace(
 ) {
     hit_source = RTGI_HIT_NONE;
 
-#if defined WORLD_OVERWORLD
-    // Gated sky access: prevents escaped rays from leaking sky light in caves/interiors
-    float sky_access = smoothstep(0.02, 0.08, receiver_skylight);
-#else
-    float sky_access = 1.0;
-#endif
-
     vec3 L = vec3(0.0);
     vec3 L_sky = vec3(0.0);
     vec3 throughput = vec3(1.0);
@@ -100,8 +93,8 @@ vec4 evaluate_path_trace(
             surf_normal,
             current_dir,
             current_dither,
-            direct_sun_color * sky_access,
-            sky_irradiance * sky_access,
+            direct_sun_color,
+            sky_irradiance,
             l_dir,
             rt_scene_max_distance
         );
@@ -110,15 +103,25 @@ vec4 evaluate_path_trace(
         L += hit.passed_emission * throughput;
 
         if (!hit.hit) {
-            // Escaped ray: sample sky dome if receiver has sky access
+#if defined WORLD_OVERWORLD
+            // Only suppress escaped sky dome on subterranean out-of-volume misses
+            float exit_world_y = hit.hit_pos.y + cameraPosition.y;
+            bool subterranean_void_exit = (receiver_skylight < 0.01)
+                && (eye_skylight < 0.01)
+                && (exit_world_y < SEA_LEVEL - 4.0)
+                && (current_dir.y < 0.15);
+            float escaped_sky_gate = subterranean_void_exit ? 0.0 : 1.0;
+#else
+            const float escaped_sky_gate = 1.0;
+#endif
             vec3 sky_radiance = texture(sky_map, project_sky(current_dir)).rgb
-                * (hit.transmittance * sky_access);
+                * (hit.transmittance * escaped_sky_gate);
 
             L += sky_radiance * throughput;
             L_sky += sky_radiance * throughput;
 
             if (b == 0) {
-                hit_source = (sky_access > 0.0) ? RTGI_HIT_SKY : RTGI_HIT_NONE;
+                hit_source = (escaped_sky_gate > 0.0) ? RTGI_HIT_SKY : RTGI_HIT_NONE;
             }
             break;
         }
