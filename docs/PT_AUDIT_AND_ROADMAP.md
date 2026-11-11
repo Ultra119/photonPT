@@ -100,7 +100,8 @@ Each item below is scoped as an independent, verifiable Git commit.
 - [x] **Step 3e:** Overhaul `rtgi_filter.csh` into a 4-stage ReBLUR-style world-space tangent-plane rotated Poisson denoiser with hit-distance contact sharpening, self-stabilizing recurrent Pass-1 feedback, and dense `5×5` Pass-4 polish.
 - [x] **Step 3f:** Upgrade `sample_rtgi_smooth` in `diffuse_lighting.glsl` with grazing-compensated depth weighting and update reconstruction tests & shader instructions.
 
-### Phase 4: Base-Photon Integration, Fallbacks & Bloat Cleanup
+### Phase 4: Performance Optimization, Preset Calibration, Base-Photon Integration & Cleanup
+- [x] **Step 4p (Viewfinder GPU Profiling & Preset Calibration):** Automated 44-setting GPU pass benchmark on RX 6800 XT (`./PERFORMANCE_BENCHMARK.md`), optimized voxel PT traversal/shadow marches/wave occupancy/ReBLUR passes (`2.4×–3.6×` speedup, up to `75%` less 3D VRAM), fixed `AIR_FOG_COLORED_LIGHT_SHAFTS` in Iris, and tuned `Low`–`Extreme` presets (`0.5x` RTGI on Low–High, `1.0x` on Ultra–Extreme).
 - [ ] **Step 4a:** Restore Photon's analytical sky + blocklight indirect fallback for forward translucents, distant chunks beyond `RT_CLIPMAP_SIZE / 2` (with smooth boundary blend), Distant Horizons / Voxy (`combined_depth_tex`), and Nether/End ambient (`NETHER_I`, `END_AMBIENT_I`), reconnecting `SKYLIGHT_I` and `BLOCKLIGHT_I` / `BLOCKLIGHT_R/G/B`.
 - [ ] **Step 4b:** Apply `fix_hand_depth` / hand handling in RTGI passes and restore `c22_copy_ao.fsh` for Intel AO history safety.
-- [ ] **Step 4c:** Gate `rtgi_state_img` behind `GI_DEBUG == GI_DEBUG_RESET`, merge duplicate `RTGI_INTENSITY` / `RTGI_BRIGHTNESS`, prune dead debug modes (`GI_DEBUG_PROBE`, `GI_DEBUG_BYPASS`) and `conserve_diffuse_energy` stub, restore deleted upstream `.lang` files, and clean up `tools/shadercheck/` + stale docs.
+- [ ] **Step 4c:** Gate `rtgi_state_img` behind `GI_DEBUG == GI_DEBUG_RESET`, merge duplicate `RTGI_INTENSITY` / `RTGI_BRIGHTNESS`, prune dead debug modes (`GI_DEBUG_PROBE`, `GI_DEBUG_BYPASS`) and `conserve_diffuse_energy` stub, and clean up `tools/shadercheck/` + stale docs.
