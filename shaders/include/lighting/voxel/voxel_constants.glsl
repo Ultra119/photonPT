@@ -13,11 +13,6 @@ const int rt_voxel_dim = RT_CLIPMAP_SIZE;
 const ivec3 rt_voxel_size = ivec3(RT_CLIPMAP_SIZE);
 const vec3 rt_voxel_size_f = vec3(float(RT_CLIPMAP_SIZE));
 
-// Legacy aliases for compatibility
-const int rt_clipmap_dim = rt_voxel_dim;
-const ivec3 rt_clipmap_size = rt_voxel_size;
-const vec3 rt_clipmap_size_f = rt_voxel_size_f;
-
 // Voxel shape classification
 const uint VOXEL_SHAPE_CUBE          = 0u; // Full 1x1x1 solid block
 const uint VOXEL_SHAPE_SLAB_BOTTOM   = 1u; // Bottom half-slab (y in 0.0 .. 0.5)
@@ -46,34 +41,10 @@ vec3 rt_voxel_origin_scene() {
     return rt_voxel_origin_world() - cameraPosition;
 }
 
-// Compatibility overloads
-vec3 rt_clip_origin_world() {
-    return rt_voxel_origin_world();
-}
-vec3 rt_clip_origin_world(int level) {
-    return rt_voxel_origin_world();
-}
-vec3 rt_clip_origin_scene() {
-    return rt_voxel_origin_scene();
-}
-vec3 rt_clip_origin_scene(int level) {
-    return rt_voxel_origin_scene();
-}
-
-// Toroidal addressing
-ivec3 rt_clip_texel(ivec3 cell) {
-    vec3 wrapped = vec3(cell) - rt_voxel_size_f * floor(vec3(cell) / rt_voxel_size_f);
-    return ivec3(wrapped);
-}
-
-bool rt_clip_contains_world(vec3 world_pos) {
+bool rt_voxel_contains_world(vec3 world_pos) {
     vec3 local = world_pos - rt_voxel_origin_world();
     return all(greaterThanEqual(local, vec3(0.0)))
         && all(lessThan(local, rt_voxel_size_f));
-}
-
-bool rt_clip_contains_world(vec3 world_pos, int level) {
-    return rt_clip_contains_world(world_pos);
 }
 
 // Voxel space conversions: 1 block per voxel

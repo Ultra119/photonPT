@@ -252,7 +252,7 @@ float trace_sun_visibility(
         // i == 0 is the (biased) origin cell on the hit face — never occlude
         // against the surface the march started from.
         if (i > 0) {
-            uint packed = texelFetch(voxel_grid, rt_clip_texel(current_voxel), 0).r;
+            uint packed = texelFetch(voxel_grid, current_voxel, 0).r;
             if (packed != 0u) {
                 VoxelSample sample_data = unpack_voxel_data(packed);
                 if (sample_data.block_id != 0u) {
@@ -287,16 +287,6 @@ float trace_sun_visibility(
     }
 
     return 1.0;
-}
-
-// Compatibility overload
-float trace_sun_visibility(
-    usampler3D voxel_grid,
-    int level,
-    vec3 start_scene,
-    vec3 l_dir_in
-) {
-    return trace_sun_visibility(voxel_grid, start_scene, l_dir_in);
 }
 
 VoxelHit make_miss_voxel_hit(vec3 ray_origin_scene, vec3 ray_dir, float max_dist) {
@@ -386,7 +376,7 @@ VoxelHit trace_voxel_dda(
     for (int esc = 0; esc < 2; ++esc) {
         ivec3 s_cell = ivec3(floor(start_scene - origin_scene));
         if (!is_inside_voxel_grid(s_cell)) break;
-        uint s_packed = texelFetch(voxel_grid, rt_clip_texel(s_cell), 0).r;
+        uint s_packed = texelFetch(voxel_grid, s_cell, 0).r;
         if (unpack_voxel_data(s_packed).block_id == 0u) break;
         start_scene += surface_normal * 0.02;
     }
@@ -435,7 +425,7 @@ VoxelHit trace_voxel_dda(
         float clamped_next_t = min(next_t, seg_end);
 
         if (current_voxel != origin_voxel && current_voxel != origin_voxel_ray) {
-            uint packed = texelFetch(voxel_grid, rt_clip_texel(current_voxel), 0).r;
+            uint packed = texelFetch(voxel_grid, current_voxel, 0).r;
             if (packed != 0u) {
                 VoxelSample sample_data = unpack_voxel_data(packed);
                 if (sample_data.block_id != 0u) {
@@ -530,7 +520,7 @@ bool trace_any_hit(
         float clamped_next_t = min(next_t, max_dist);
 
         if (current_voxel != origin_voxel && current_voxel != origin_voxel_ray) {
-            uint packed = texelFetch(voxel_grid, rt_clip_texel(current_voxel), 0).r;
+            uint packed = texelFetch(voxel_grid, current_voxel, 0).r;
             if (packed != 0u) {
                 VoxelSample sample_data = unpack_voxel_data(packed);
 

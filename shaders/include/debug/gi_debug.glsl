@@ -29,10 +29,10 @@ vec3 gi_debug_tonemap(vec3 radiance) {
 #if GI_DEBUG == GI_DEBUG_COVERAGE
 // Voxel volume coverage: red = populated voxel, dark red = inside bounds, magenta = outside volume
 vec3 gi_debug_coverage(vec3 world_pos) {
-    if (!rt_clip_contains_world(world_pos)) return vec3(0.6, 0.0, 0.6);
+    if (!rt_voxel_contains_world(world_pos)) return vec3(0.6, 0.0, 0.6);
 
     vec3 local = world_pos - rt_voxel_origin_world();
-    ivec3 coord = rt_clip_texel(ivec3(floor(local)));
+    ivec3 coord = ivec3(local);
 
     uint packed = texelFetch(voxel_sampler, coord, 0).r;
     bool populated = unpack_voxel_data(packed).block_id != 0u;
