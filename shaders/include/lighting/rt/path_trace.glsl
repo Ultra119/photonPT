@@ -63,7 +63,6 @@ vec4 evaluate_path_trace(
     usampler3D voxel_grid,
     sampler2D sky_map,
     vec3 direct_sun_color,
-    vec3 sky_irradiance,
     vec3 l_dir,
     int ray_index,
     out int hit_source
@@ -94,7 +93,6 @@ vec4 evaluate_path_trace(
             current_dir,
             current_dither,
             direct_sun_color,
-            sky_irradiance,
             l_dir,
             rt_scene_max_distance
         );
@@ -165,10 +163,11 @@ vec4 evaluate_path_trace(
         vec2 next_u = r2(ray_index * PT_BOUNCES + (b + 1), bounce_seed);
 
 #if defined PT_GLOSSY_TRANSPORT
-        // Optional glossy bounce on smooth materials (e.g. water, polished surfaces)
-        if (hit.albedo.r > 0.0 && next_u.x < 0.2) {
+        // Optional glossy bounce on smooth materials using an independent lobe selector
+        float lobe_rand = hash1(vec3(dither.xy, float(ray_index * PT_BOUNCES + b + 31)));
+        if (hit.roughness < 0.45 && lobe_rand < 0.2) {
             vec3 viewer_dir = -current_dir;
-            current_dir = sample_specular_direction(surf_normal, viewer_dir, 0.2, next_u);
+            current_dir = sample_specular_direction(surf_normal, viewer_dir, hit.roughness, next_u);
         } else {
             current_dir = sample_cosine_hemisphere(surf_normal, next_u);
         }

@@ -131,10 +131,8 @@ void main() {
     );
     dither = r2(frameCounter, dither);
 
-    // Direct lighting & ambient colors encoded in colortex4 column 191
+    // Direct sun/moon color encoded in colortex4 column 191
     vec3 direct_light_col = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
-    // Sky irradiance feeds the skylight-bounce term of voxel hit shading.
-    vec3 sky_irradiance_col = texelFetch(colortex4, ivec2(191, 1), 0).rgb;
 
 #ifndef RTGI_RAY_COUNT
 #define RTGI_RAY_COUNT 2
@@ -158,7 +156,6 @@ void main() {
             voxel_sampler,
             colortex4,
             direct_light_col,
-            sky_irradiance_col,
             light_dir,
             r,
             hit_source

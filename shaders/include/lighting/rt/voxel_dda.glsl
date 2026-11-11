@@ -190,11 +190,10 @@ struct VoxelHit {
     float distance;
     vec3 transmittance;
     float sky_weight;
-    // S4 emitter pass-through: emission gathered from thin (non-cube) emitters
-    // along the path, already multiplied by the transmittance accumulated at
     // Emission accumulated from non-solid emitters along the ray
     vec3 passed_emission;
     vec3 albedo;
+    float roughness;
     bool is_emitter;
 };
 
@@ -311,6 +310,7 @@ VoxelHit make_miss_voxel_hit(vec3 ray_origin_scene, vec3 ray_dir, float max_dist
     result.sky_weight = 0.0;
     result.passed_emission = vec3(0.0);
     result.albedo = vec3(0.0);
+    result.roughness = 1.0;
     result.is_emitter = false;
     return result;
 }
@@ -324,13 +324,13 @@ void shade_voxel_hit(
     vec3 ray_transmittance,
     usampler3D voxel_grid,
     vec3 direct_sun_color,
-    vec3 sky_irradiance,
     vec3 l_dir
 ) {
     result.hit = true;
     result.hit_normal = hit_norm;
     result.hit_pos = hit_face_scene;
     result.transmittance = ray_transmittance;
+    result.roughness = mat.roughness;
     result.is_emitter = sample_data.is_emitter;
 
     float NoL = max(0.0, dot(hit_norm, l_dir));
@@ -370,7 +370,6 @@ VoxelHit trace_voxel_dda(
     vec3 ray_dir,
     float dither,
     vec3 direct_sun_color,
-    vec3 sky_irradiance,
     vec3 l_dir,
     float max_dist
 ) {
@@ -468,7 +467,7 @@ VoxelHit trace_voxel_dda(
                                 shade_voxel_hit(
                                     result, sample_data, mat, hit_face_scene,
                                     hit_norm, ray_transmittance, voxel_grid,
-                                    direct_sun_color, sky_irradiance, l_dir
+                                    direct_sun_color, l_dir
                                 );
                                 result.distance = distance(hit_face_scene, ray_origin_scene);
                                 return result;
