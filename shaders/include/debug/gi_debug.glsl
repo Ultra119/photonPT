@@ -186,7 +186,7 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
                            : texture(rtgi_sky_history_sampler, rtgi_uv);
     vec4 accum_sample = ping ? texture(rtgi_accum_sampler, rtgi_uv)
                              : texture(rtgi_history_sampler, rtgi_uv);
-    float m1 = dot(accum_sample.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float m1 = dot(accum_sample.rgb, luminance_weights);
     float m2 = aux_sample.r;
     float variance = max(0.0, m2 - m1 * m1);
     float rel_std_dev = sqrt(variance) / (m1 + 0.05);
@@ -245,7 +245,7 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     vec4 bp_accum = ping ? texture(rtgi_accum_sampler, rtgi_uv)
                          : texture(rtgi_history_sampler, rtgi_uv);
     float bp_count = unpack_sky_count(bp_aux.g).y;
-    float bp_m1 = dot(bp_accum.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float bp_m1 = dot(bp_accum.rgb, luminance_weights);
     float bp_var = max(0.0, bp_aux.r - bp_m1 * bp_m1);
     float bp_se = sqrt(bp_var / max(bp_count, 1.0)) / (bp_m1 + 0.02);
     float bp_count_ramp

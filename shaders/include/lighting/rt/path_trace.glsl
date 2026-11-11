@@ -140,9 +140,8 @@ vec4 evaluate_path_trace(
             break;
         }
 
-        // Diffuse continuation throughput
-        vec3 continuation_albedo = clamp01(pow(hit.albedo, vec3(0.8)) * 1.35);
-        throughput *= continuation_albedo * hit.transmittance;
+        // Physical Lambertian diffuse continuation throughput
+        throughput *= hit.albedo * hit.transmittance;
 
         // Russian roulette path termination starting at bounce 2
         if (b >= 1) {

@@ -332,16 +332,6 @@ void shade_voxel_hit(
     vec3 sun_irradiance = direct_sun_color * (sun_vis * NoL);
 
     vec3 bounce_albedo = mat.albedo;
-
-    // Physical dielectric Fresnel (~4% broadband specular reflection) and bounce saturation
-    // control: reduce the albedo's saturation to avoid GI color bleeding and over-saturation
-#ifndef GI_BOUNCE_SATURATION
-#define GI_BOUNCE_SATURATION 0.75
-#endif
-    float bounce_lum = dot(bounce_albedo, luminance_weights);
-    bounce_albedo = mix(vec3(bounce_lum), bounce_albedo, GI_BOUNCE_SATURATION);
-    bounce_albedo = mix(bounce_albedo, vec3(1.0), 0.04);
-
     result.albedo = bounce_albedo;
 
     vec3 emission_radiance = mat.emission;

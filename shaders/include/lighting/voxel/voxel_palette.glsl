@@ -3,6 +3,7 @@
 
 // global.glsl included by parent program
 #include "/include/lighting/voxel/light_colors.glsl"
+#include "/include/utility/color.glsl"
 
 struct VoxelMaterial {
     vec3 albedo;
@@ -45,7 +46,8 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color) {
             mat.is_solid = (block_id != 58u);
         } else {
             uint light_idx = clamp(block_id - 32u, 0u, 47u);
-            mat.emission = get_voxel_light_color(block_id)
+            vec3 emit_rec2020 = max0(get_voxel_light_color(block_id) * rec709_to_rec2020);
+            mat.emission = emit_rec2020
                 * (EMISSION_ANCHOR * EMISSION_STRENGTH
                    * voxel_light_response(voxel_light_level_table[light_idx]));
             mat.roughness = 0.5;
@@ -224,6 +226,7 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color) {
             break;
     }
 
+    mat.albedo = max0(mat.albedo * rec709_to_rec2020);
     return mat;
 }
 
