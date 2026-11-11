@@ -93,7 +93,7 @@ Each item below is scoped as an independent, verifiable Git commit.
 - [x] **Step 2c:** Deduplicate per-quad vertex atomic writes (`(gl_VertexID & 3) == 0`), early-out before vertex texture fetches for out-of-bounds/non-voxelized blocks, right-size `voxelDistance` (`256.0` max radius), and remove the no-op `rt_clip_texel` float division and dead clipmap overloads.
 
 ### Phase 3: SVGF Temporal & Spatial Reconstruction
-- [ ] **Step 3a:** Fix double `taau_framebuffer_uv` scaling in `pt_spatial_fallback` and clamp all RTGI/upsample neighbor taps to `active_res - 1`.
+- [x] **Step 3a:** Fix double `taau_framebuffer_uv` scaling in `pt_spatial_fallback` and clamp all RTGI/upsample neighbor taps to `active_res - 1`.
 - [ ] **Step 3b:** Guard 4×4 Catmull-Rom history resampling in `rtgi_temporal.csh` with bilateral 2×2 AABB clamping and synchronize `prev_m1` with resampled radiance.
 - [ ] **Step 3c:** Restore narrow-to-wide SVGF à-trous strides (`1 -> 2 -> 4 -> 8`) in `rtgi_filter.csh` with 3×3 variance pre-filtering, variance propagation across passes, and proper tangent-plane depth weighting (removing the oblique-wall view-Z hard cutoff).
 

@@ -90,13 +90,15 @@ vec4 sample_rtgi_smooth(
     vec3 center_world_normal
 ) {
     ivec2 gi_res = textureSize(rtgi_sampler, 0);
+    ivec2 active_gi_res = max(ivec2(1), ivec2(vec2(gi_res) * taau_render_scale));
     ivec2 depth_res = textureSize(depthtex1, 0);
+    ivec2 active_depth_res = max(ivec2(1), ivec2(vec2(depth_res) * taau_render_scale));
 
 #if RTGI_RESOLUTION == 2
     // 1:1 -- there is nothing to upsample.
     return texelFetch(
         rtgi_sampler,
-        clamp(ivec2(coord * vec2(gi_res)), ivec2(0), gi_res - 1),
+        clamp(ivec2(coord * vec2(gi_res)), ivec2(0), active_gi_res - 1),
         0
     );
 #else
@@ -116,14 +118,14 @@ vec4 sample_rtgi_smooth(
 
     for (int j = 0; j <= 1; ++j) {
         for (int i = 0; i <= 1; ++i) {
-            ivec2 t = clamp(base + ivec2(i, j), ivec2(0), gi_res - 1);
+            ivec2 t = clamp(base + ivec2(i, j), ivec2(0), active_gi_res - 1);
 
             float bilinear = (i == 0 ? 1.0 - f.x : f.x)
                            * (j == 0 ? 1.0 - f.y : f.y);
 
             vec2 t_uv = (vec2(t) + 0.5) * texel_size;
             ivec2 t_px = ivec2(clamp(t_uv * view_res, vec2(0.0),
-                                     vec2(depth_res) - 1.0));
+                                     vec2(active_depth_res) - 1.0));
             float t_depth = linearize_depth(texelFetch(depthtex1, t_px, 0).x);
             float weight_depth
                 = exp(-abs(t_depth - center_linear_depth) / sigma_z);
@@ -151,9 +153,9 @@ vec4 sample_rtgi_smooth(
         ivec2(-1, -1), ivec2(2, -1), ivec2(-1, 2), ivec2(2, 2)
     );
     for (int k = 0; k < 8; ++k) {
-        ivec2 t = clamp(base + fallback_offsets[k], ivec2(0), gi_res - 1);
+        ivec2 t = clamp(base + fallback_offsets[k], ivec2(0), active_gi_res - 1);
         vec2 t_uv = (vec2(t) + 0.5) * texel_size;
-        ivec2 t_px = ivec2(clamp(t_uv * view_res, vec2(0.0), vec2(depth_res) - 1.0));
+        ivec2 t_px = ivec2(clamp(t_uv * view_res, vec2(0.0), vec2(active_depth_res) - 1.0));
         float t_depth = linearize_depth(texelFetch(depthtex1, t_px, 0).x);
         vec4 t_aux = ping ? texelFetch(rtgi_sky_accum_sampler, t, 0)
                           : texelFetch(rtgi_sky_history_sampler, t, 0);

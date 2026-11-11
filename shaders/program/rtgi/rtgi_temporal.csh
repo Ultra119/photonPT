@@ -87,6 +87,7 @@ void write_zero(ivec2 texel, bool ping, float reason) {
 void pt_spatial_fallback(
     ivec2 texel,
     ivec2 target_res,
+    ivec2 active_res,
     float current_dist,
     vec3 current_normal,
     vec3 current_view_pos,
@@ -102,9 +103,12 @@ void pt_spatial_fallback(
 
     for (int sy = -3; sy <= 3; sy += 2) {
         for (int sx = -3; sx <= 3; sx += 2) {
-            ivec2 n_coord = clamp(texel + ivec2(sx, sy), ivec2(0), target_res - 1);
+            ivec2 n_coord = clamp(texel + ivec2(sx, sy), ivec2(0), active_res - 1);
             vec2 n_uv = (vec2(n_coord) + 0.5) / vec2(target_res);
-            ivec2 n_full = ivec2(taau_framebuffer_uv(n_uv) * view_res);
+            if (taau_uv_outside_viewport(n_uv)) {
+                continue;
+            }
+            ivec2 n_full = ivec2(n_uv * view_res);
 
             float n_depth = texelFetch(depthtex1, n_full, 0).x;
             if (n_depth >= 1.0) {
@@ -175,6 +179,7 @@ void main() {
 
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 target_res = ivec2(view_res * render_scale);
+    ivec2 active_res = max(ivec2(1), ivec2(vec2(target_res) * taau_render_scale));
 
     if (texel.x >= target_res.x || texel.y >= target_res.y) {
         return;
@@ -222,7 +227,7 @@ void main() {
 
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
-            ivec2 n_coord = clamp(texel + ivec2(dx, dy), ivec2(0), target_res - 1);
+            ivec2 n_coord = clamp(texel + ivec2(dx, dy), ivec2(0), active_res - 1);
             vec3 n_val = texelFetch(rtgi_raw_sampler, n_coord, 0).rgb;
             raw_m1 += n_val;
             raw_m2 += n_val * n_val;
@@ -329,7 +334,7 @@ void main() {
             ivec2 prev_texel = clamp(
                 ivec2(tap_uv * vec2(target_res)),
                 ivec2(0),
-                target_res - 1
+                active_res - 1
             );
             // Neighbor taps can round to the same texel; harmless duplicate.
             prev_sample = ping ? texelFetch(rtgi_history_sampler, prev_texel, 0)
@@ -384,7 +389,7 @@ void main() {
                 for (int ox = -1; ox <= 2; ++ox) {
                     float wx = hist_wx[ox + 1];
                     ivec2 c = clamp(
-                        hist_base + ivec2(ox, oy), ivec2(0), target_res - 1
+                        hist_base + ivec2(ox, oy), ivec2(0), active_res - 1
                     );
                     float w = wx * wy;
                     prev_rad += (ping ? texelFetch(rtgi_history_sampler, c, 0).rgb
@@ -470,6 +475,7 @@ void main() {
             pt_spatial_fallback(
                 texel,
                 target_res,
+                active_res,
                 current_dist,
                 current_world_normal,
                 view_pos,
