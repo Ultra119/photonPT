@@ -84,7 +84,7 @@ Each item below is scoped as an independent, verifiable Git commit.
 ### Phase 1: Physical Light Transport & Removal of Compensating Hacks
 - [x] **Step 1a:** Convert voxel materials, emitter colors, and tints into linear **Rec.2020** (`* rec709_to_rec2020`), fix `GI_DEBUG_VARIANCE` luminance weights, remove the fake `GI_BOUNCE_SATURATION` / 4% white diffuse floor hack, and restore physical Lambertian `continuation_albedo = hit.albedo`.
 - [x] **Step 1b:** Add hardware `shadowtex1` opaque macro-occlusion to `trace_sun_visibility`, store exact voxel-volume exit positions on misses, and remove the 15-block `receiver_skylight` `sky_access` cutoff on voxel hits (retaining only a subterranean out-of-volume void guard).
-- [ ] **Step 1c:** Remove the screen-space `contact_bleed.glsl` pass and `COPLANAR_*` settings that double-counted corner bounce, leaked through thin walls, and ran up to 7 extra shadow marches per pixel.
+- [x] **Step 1c:** Remove the screen-space `contact_bleed.glsl` pass and `COPLANAR_*` settings that double-counted corner bounce, leaked through thin walls, and ran up to 7 extra shadow marches per pixel.
 - [ ] **Step 1d:** Remove the dead `sky_irradiance` parameter chain from `rtgi_trace.csh` / `path_trace.glsl` / `voxel_dda.glsl` and fix RNG reuse in `PT_GLOSSY_TRANSPORT`.
 
 ### Phase 2: Voxelization Accuracy, Priority & Throughput
