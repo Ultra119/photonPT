@@ -56,7 +56,7 @@ vec3 n_view = screen_to_view_space(vec3(taau_projection_uv(n_uv), depth), true);
 - `voxel_img` is a single-channel `r32ui` 3D image populated via `imageAtomicMax`. Higher bit positions strictly win write races:
   - Keep priority flags (`is_emitter`) above `block_id` so generic terrain (`111u`) or stairs/slabs (`98u..113u`) never overwrite light emitters (`32u..79u`).
   - Within a single block's 6 faces, tie-breaking falls through to the lowest bits; avoid letting bottom/side dirt faces overwrite top biome-tinted grass/nylium faces solely because dirt has a larger blue channel.
-- Keep `shaders/block.properties` (`block.10001`..`block.10113`), `voxel_palette.glsl`, and `voxel_update.glsl` strictly synchronized. Run `at_midBlock` geometry shape classification *before* remapping unassigned `block_id == 0u` to generic cube `111u`, or unlisted slabs will become full cubes.
+- Keep `shaders/block.properties` (`block.10001`..`block.10113`), `voxel_palette.glsl`, and `voxel_update.glsl` strictly synchronized. Generic ID `111u` must continue through `at_midBlock` geometric shape heuristics after the unassigned-ID remap, or unlisted slabs will become full cubes.
 - Do not add user options to `settings.glsl` / `shaders.properties` without reading them in shader code and keeping `shaders/lang/` and `tools/shadercheck/properties_lint.py` consistent.
 
 ## 5. Physical Path Tracing & ReBLUR Spatio-Temporal Denoising Discipline
@@ -65,7 +65,7 @@ vec3 n_view = screen_to_view_space(vec3(taau_projection_uv(n_uv), depth), true);
 - **RNG independence:** Never reuse the same random component `u.x` for both discrete lobe selection (`u.x < p`) and continuous angle sampling without rescaling, and always wrap `frameCounter & 4095` before converting to `float` so quasirandom `r1`/`r2` sequences keep `fp32` mantissa precision over multi-hour sessions.
 - **ReBLUR spatio-temporal denoising (`rtgi_temporal.csh` & `rtgi_filter.csh`):**
   - Do **not** use Cartesian grid à-trous pyramids (`1 -> 2 -> 4 -> 8` imprints 16–32 px step bands at 90° block corners; `8 -> 4 -> 2 -> 1` creates modulo-8 sub-lattice crosses on raw 1-SPP noise).
-  - Sample world-space **3D surface tangent-plane rotated Vogel/Poisson disks** (`Pass 2` wide, `Pass 3` medium) bracketed by a dense `3×3` pre-stabilizer (`Pass 1`) and a dense `5×5` stride-1 polish (`Pass 4`), scaling world radius with normalized primary hit distance (`hit_dist`) and standard error (`sigma / sqrt(N)`).
+  - Sample world-space **3D surface tangent-plane rotated Vogel/Poisson disks** (`Pass 2` wide, `Pass 3` medium) bracketed by a dense `3×3` pre-stabilizer (`Pass 1`) and a dense `3×3` stride-1 polish (`Pass 4`), scaling world radius with normalized primary hit distance (`hit_dist`) and standard error (`sigma / sqrt(N)`).
   - Keep Pass 2's self-stabilizing recurrent history writeback strictly bounded to low sample counts (`accum_count < 12`, `0.0` at convergence) and never alias the same resource as both `sampler2D` and `image2D` in a single pass.
   - Reject depth discontinuities using **symmetric 3D tangent-plane distance + bounded 3D chord distance**—never a raw view-space `n_view_pos.z - center_view_pos.z` cutoff (which slices off half the kernel on every obliquely viewed flat wall or floor).
   - Always point-fetch (`texelFetch`, never `texture()`) auxiliary buffers carrying exact `fp16`-packed integers (`pack_hit_count`, `pack_oct_normal_f16`).
@@ -73,3 +73,26 @@ vec3 n_view = screen_to_view_space(vec3(taau_projection_uv(n_uv), depth), true);
 ## 6. Compiling & Validating Shaders Locally
 
 Use `tools/shadercheck/check.py`'s `build(shader_path, stage, defs)` helper to expand `#include`s and Iris uniforms, then validate across `world0` (Overworld), `world-1` (Nether), and `world1` (End). On Windows without `glslang`, `ctypes.windll.opengl32` (`wglCreateContext` + `glCompileShader` for `GL_COMPUTE_SHADER=0x91B9`, `GL_FRAGMENT_SHADER=0x8B30`, `GL_VERTEX_SHADER=0x8B31`) compiles assembled shaders directly against the GPU driver in milliseconds.
+
+## Learnings
+
+- Iris parses compute dispatch directives independently of GLSL constant folding:
+  `const ivec3 workGroups = ivec3(16, 8, 16);` works, while
+  `const ivec3 workGroups = (level_size + 3) / 4;` does not, even if it compiles.
+  After preprocessing, the constructor must contain three integer literals;
+  keep each directive on one line. For volume passes, verify the parsed dispatch
+  covers all three dimensions, as in `tools/shadercheck/rtgi_emitter_test.py`.
+- Temporal M2 measures the ray-averaged frame estimator, so its standard error
+  uses accumulated frames (`sample_count / RTGI_RAY_COUNT`), bounded by the blend
+  floor. Dividing that variance by accumulated rays again falsely reduces the
+  denoiser radius as ray count increases.
+- Firefly rejection must run before temporal accumulation and the lighting-change
+  detector. Exclude the tested sample and trim a bright neighbour when estimating
+  spatial support. Include established temporal variance in the acceptance range:
+  a spatial-only cap permanently dims valid light behind partial occluders. Test
+  both a single impulse and repeated intermittent light through the complete pass.
+- Terrain's `colortex18` is previous-minus-current world displacement (`RGB16F`),
+  evaluated from vertex wind animation at both frame times. Apply it before both
+  history projection and previous-camera geometry validation for vegetation.
+  Camera reprojection alone does not follow swaying cutouts. Iris vector clear
+  directives require all four literal components, including an all-zero vec4.

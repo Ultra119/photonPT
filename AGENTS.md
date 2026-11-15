@@ -1,0 +1,80 @@
+# Photon PT/RT fork
+
+## Read first
+
+- For shader work, use `minecraft-shaders` and read
+  `.github/instructions/photon-shaders.instructions.md` plus `docs/style_guide.md`.
+  Known drift in those instructions: final polish is 3×3, and generic ID 111
+  still reaches geometric shape heuristics after remapping.
+- Read `docs/PT_AUDIT_AND_ROADMAP.md` for completed work and remaining Phase 4
+  integration, then `docs/PERFORMANCE_BENCHMARK.md` for current optimizations.
+  The roadmap's initial bug catalogue is historical. Upstream `README.md`,
+  older audits, and `docs/rt_pt_lighting_comparison.md.md` are not current
+  architecture/compatibility specifications; resolve conflicts against code.
+
+## Live pipeline
+
+- Iris `CUSTOM_IMAGES` and `COMPUTE_SHADERS` are required. Voxel diffuse PT
+  coexists with raster direct lighting, voxel contact AO, and SSR. The five
+  `low`–`extreme` profiles are quality tiers, not separate RT/PT modes.
+- `shaders/world0`, `world-1`, and `world1` are Overworld/Nether/End wrappers;
+  edit shared `shaders/program/` and `shaders/include/` implementations.
+  Leading `/` in shader includes resolves under `shaders/`, not the OS root.
+- RTGI runs `deferred1_a` trace → `deferred2_a` temporal → `deferred3_a`–`_d`
+  four filter passes → `deferred4` lighting. Shared compute implementations
+  are in `shaders/program/rtgi/`; `deferred3.fsh` separately runs contact AO.
+  Do not multiply traced indirect lighting by AO again.
+- Despite its name, `RT_CLIPMAP_SIZE` controls one grid-snapped, 1-block/voxel
+  volume, not nested/toroidal clipmaps. Y is capped at 128; coverage and ray
+  distances differ. See `shaders/include/lighting/voxel/voxel_constants.glsl`.
+- `voxel_img` is cleared/rebuilt each frame from shadow and G-buffer draws.
+  Keep shadow programs enabled and `shadow.culling=false` even without visual
+  shadows; the Nether must update voxels before discarding shadow vertices.
+
+## Editing traps
+
+- Working radiance is linear Rec.2020, but packed voxel fallback albedo is
+  linear Rec.709 until `voxel_palette.glsl` converts it. Do not double-convert.
+- `rtgi_sky_*` are auxiliary histories, not sky fractions. Their packed
+  hit/count and normal fields require `texelFetch`; channel semantics live in
+  `shaders/include/lighting/rt/pt_state.glsl`, not old debug documentation.
+- Options span `shaders/settings.glsl`, shader consumers, menus/profiles in
+  `shaders/shaders.properties`, and `shaders/lang/`. Preserve settings' empty
+  `#ifdef` decoys: Iris does not discover booleans from `#if defined` alone.
+- Custom `image.*` fields are `sampler format internalFormat pixelType clear
+  relative width height [depth]`: the second boolean is **relative**, not
+  mipmaps. Keep single-space separators and at most 16 active images; RTGI
+  allocations must match pass resolution.
+- Respect `.clang-format-ignore`; `shaders/program/voxy.json` is intentionally
+  preprocessed configuration, not plain JSON.
+
+## Validation
+
+- See `tools/shadercheck/README.md`. Checks need a POSIX environment with Bash,
+  `python3`, `cpp`, writable `/tmp`, and NumPy—not unchanged PowerShell.
+- Export `GLSLANG` as a validator path; if needed,
+  `bash tools/shadercheck/bootstrap_glslang.sh` builds 15.0.0 and prints the export.
+  Use `export SHADER_ROOT="$PWD/shaders"` in renamed checkouts; some checks
+  otherwise assume the repository is named `photon`.
+- From the repository root:
+
+  ```sh
+  bash tools/shadercheck/run_checks.sh
+  NO_INJECT=shadowtex0 python3 tools/shadercheck/check.py /world0/deferred1_a.csh comp
+  python3 tools/shadercheck/voxel_packing_test.py
+  ```
+
+- Compile world wrappers in all three dimensions, not bare shared programs.
+  `check.py` accepts `NAME=value` settings overrides, `!NAME` to undefine,
+  and `+NAME` for environment defines before settings (`+DISTANT_HORIZONS`).
+- Read `matrix.py`'s reported failure count: it does not return a failing
+  exit code for shader failures. Do not run same-basename/defines checks
+  concurrently across worlds; their `/tmp/check_*` filenames collide.
+- The suite is not a clean baseline: `properties_lint.py` still requires
+  removed voxel-cache resources/temporary PT guards, and `pt_state_test.py`
+  opens missing `program/rtgi/voxel_cache_generate.csh`. Diagnose against live
+  shaders rather than restoring obsolete paths just to satisfy assertions.
+  Without `cpp`, properties checks also count inactive branches and misreport.
+- Static compilation does not validate bindings, image hazards, driver behavior,
+  or lighting. Verify in-game with Iris; use `docs/testing/reference_scenes.md`
+  for scene ideas, but ignore its removed mode/multi-clipmap settings.
