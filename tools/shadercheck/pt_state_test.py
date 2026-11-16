@@ -107,7 +107,7 @@ def check_packing(failures: list[str]) -> None:
 
     # Unpacker must mirror the packer's constants.
     u = re.search(
-        r"vec2 unpack_sky_count\(float packed\)\s*\{(.*?)\n\}", src, re.S
+        r"vec2 unpack_sky_count\(float \w+\)\s*\{(.*?)\n\}", src, re.S
     )
     if not u:
         failures.append("unpack_sky_count() not found in pt_state.glsl")

@@ -34,8 +34,8 @@ vec3 gi_debug_coverage(vec3 world_pos) {
     vec3 local = world_pos - rt_voxel_origin_world();
     ivec3 coord = ivec3(local);
 
-    uint packed = texelFetch(voxel_sampler, coord, 0).r;
-    bool populated = unpack_voxel_data(packed).block_id != 0u;
+    uint packed_val = texelFetch(voxel_sampler, coord, 0).r;
+    bool populated = unpack_voxel_data(packed_val).block_id != 0u;
 
     vec3 color = vec3(0.9, 0.2, 0.2);
     // Dark hue = inside voxel volume bounds but no voxel record at this point.
@@ -51,8 +51,8 @@ vec3 gi_debug_coverage(vec3 world_pos) {
 
 #endif // GI_DEBUG_COVERAGE
 
-vec3 gi_debug_voxel_id(uint packed) {
-    VoxelSample voxel = unpack_voxel_data(packed);
+vec3 gi_debug_voxel_id(uint packed_val) {
+    VoxelSample voxel = unpack_voxel_data(packed_val);
     if (voxel.block_id == 0u) {
         return voxel.block_light > 0.0
             ? vec3(0.10) + 0.25 * voxel.block_light
@@ -62,8 +62,8 @@ vec3 gi_debug_voxel_id(uint packed) {
 }
 
 // R = block light, G = sky light
-vec3 gi_debug_voxel_light(uint packed) {
-    VoxelSample voxel = unpack_voxel_data(packed);
+vec3 gi_debug_voxel_light(uint packed_val) {
+    VoxelSample voxel = unpack_voxel_data(packed_val);
     if (voxel.is_emitter) {
         return max(voxel.color, vec3(0.2)) * 2.0;
     }
@@ -73,8 +73,8 @@ vec3 gi_debug_voxel_light(uint packed) {
     return vec3(voxel.block_light, voxel.sky_light, 0.0);
 }
 
-vec3 gi_debug_voxel_albedo(uint packed) {
-    VoxelSample voxel = unpack_voxel_data(packed);
+vec3 gi_debug_voxel_albedo(uint packed_val) {
+    VoxelSample voxel = unpack_voxel_data(packed_val);
     if (voxel.block_id == 0u && voxel.block_light <= 0.0) {
         return vec3(0.0);
     }
@@ -302,14 +302,14 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
         return vec3(0.6, 0.0, 0.6);
     }
 
-    uint packed = texelFetch(voxel_sampler, voxel_coord, 0).r;
+    uint packed_val = texelFetch(voxel_sampler, voxel_coord, 0).r;
 
 #if GI_DEBUG == GI_DEBUG_VOXEL_ID
-    return gi_debug_voxel_id(packed);
+    return gi_debug_voxel_id(packed_val);
 #elif GI_DEBUG == GI_DEBUG_VOXEL_LIGHT
-    return gi_debug_voxel_light(packed);
+    return gi_debug_voxel_light(packed_val);
 #elif GI_DEBUG == GI_DEBUG_VOXEL_ALBEDO
-    return gi_debug_voxel_albedo(packed);
+    return gi_debug_voxel_albedo(packed_val);
 #else
     return fallback;
 #endif

@@ -37,11 +37,11 @@ uint pack_unorm_rgb555(vec3 color) {
     return quantized.r | (quantized.g << 5u) | (quantized.b << 10u);
 }
 
-vec3 unpack_unorm_rgb555(uint packed) {
+vec3 unpack_unorm_rgb555(uint packed_val) {
     uvec3 quantized = uvec3(
-        packed & 0x1Fu,
-        (packed >> 5u) & 0x1Fu,
-        (packed >> 10u) & 0x1Fu
+        packed_val & 0x1Fu,
+        (packed_val >> 5u) & 0x1Fu,
+        (packed_val >> 10u) & 0x1Fu
     );
     return vec3(quantized) * (1.0 / 31.0);
 }
@@ -87,20 +87,20 @@ uint pack_voxel_data(
 }
 
 // Unpack voxel cell data from one R32UI texel value.
-VoxelSample unpack_voxel_data(uint packed) {
+VoxelSample unpack_voxel_data(uint packed_val) {
     VoxelSample sample_data;
-    sample_data.block_id = (packed >> 24u) & 0x7Fu;
+    sample_data.block_id = (packed_val >> 24u) & 0x7Fu;
     sample_data.is_solid = sample_data.block_id != 0u;
-    sample_data.block_light = float((packed >> 15u) & 0x3u) * (1.0 / 3.0);
+    sample_data.block_light = float((packed_val >> 15u) & 0x3u) * (1.0 / 3.0);
     sample_data.sky_light = 0.0;
-    sample_data.shape_class = (packed >> 19u) & 0xFu;
+    sample_data.shape_class = (packed_val >> 19u) & 0xFu;
 
-    sample_data.is_translucent = ((packed >> 23u) & 1u) != 0u;
-    sample_data.is_emitter = ((packed >> 31u) != 0u)
+    sample_data.is_translucent = ((packed_val >> 23u) & 1u) != 0u;
+    sample_data.is_emitter = ((packed_val >> 31u) != 0u)
         || (sample_data.block_id >= 32u && sample_data.block_id < 80u
             && sample_data.block_id != 58u && sample_data.block_id != 63u);
 
-    sample_data.color = unpack_unorm_rgb555(packed & 0x7FFFu);
+    sample_data.color = unpack_unorm_rgb555(packed_val & 0x7FFFu);
 
     return sample_data;
 }

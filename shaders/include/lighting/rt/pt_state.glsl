@@ -48,8 +48,8 @@ float pack_hit_count(float hit_norm, float count) {
     return (code >= 2048.0) ? (code - 4096.0) : code;
 }
 
-vec2 unpack_hit_count(float packed) {
-    float p = round(packed);
+vec2 unpack_hit_count(float packed_val) {
+    float p = round(packed_val);
     float code = clamp((p < 0.0) ? (p + 4096.0) : p, 0.0, 4095.0);
     float count = floor(code * (1.0 / 16.0));
     float hit_norm = (code - count * 16.0) * (1.0 / 15.0);
@@ -60,8 +60,8 @@ vec2 unpack_hit_count(float packed) {
 float pack_sky_count(float hit_norm, float count) {
     return pack_hit_count(hit_norm, count);
 }
-vec2 unpack_sky_count(float packed) {
-    return unpack_hit_count(packed);
+vec2 unpack_sky_count(float packed_val) {
+    return unpack_hit_count(packed_val);
 }
 
 // 63x63 octahedral unit-normal grid packed into one signed IEEE fp16 integer in
@@ -73,8 +73,8 @@ float pack_oct_normal_f16(vec3 normal) {
     return (q.x + q.y * 63.0) - 1984.0;
 }
 
-vec3 unpack_oct_normal_f16(float packed) {
-    float code = clamp(round(packed) + 1984.0, 0.0, 3968.0);
+vec3 unpack_oct_normal_f16(float packed_val) {
+    float code = clamp(round(packed_val) + 1984.0, 0.0, 3968.0);
     float iy = floor(code * (1.0 / 63.0));
     float ix = code - iy * 63.0;
     return decode_unit_vector(vec2(ix, iy) * (1.0 / 62.0));

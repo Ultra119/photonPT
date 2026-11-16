@@ -256,9 +256,9 @@ float trace_sun_visibility(
         // i == 0 is the (biased) origin cell on the hit face — never occlude
         // against the surface the march started from.
         if (i > 0) {
-            uint packed = texelFetch(voxel_grid, current_voxel, 0).r;
-            if (packed != 0u) {
-                VoxelSample sample_data = unpack_voxel_data(packed);
+            uint packed_val = texelFetch(voxel_grid, current_voxel, 0).r;
+            if (packed_val != 0u) {
+                VoxelSample sample_data = unpack_voxel_data(packed_val);
                 // Clear & stained glass (80..96) transmit direct sun; all other voxelized blocks occlude.
                 if (sample_data.block_id < 80u || sample_data.block_id > 96u) {
                     if (sample_data.shape_class == VOXEL_SHAPE_CUBE) {
@@ -421,9 +421,9 @@ VoxelHit trace_voxel_dda(
         float clamped_next_t = min(next_t, seg_end);
 
         if (current_voxel != origin_voxel && current_voxel != origin_voxel_ray) {
-            uint packed = texelFetch(voxel_grid, current_voxel, 0).r;
-            if (packed != 0u) {
-                VoxelSample sample_data = unpack_voxel_data(packed);
+            uint packed_val = texelFetch(voxel_grid, current_voxel, 0).r;
+            if (packed_val != 0u) {
+                VoxelSample sample_data = unpack_voxel_data(packed_val);
                 uint bid = sample_data.block_id;
                 if (bid >= 81u && bid <= 96u) {
                     ray_transmittance *= max0(voxel_tint_color_table[bid - 81u] * rec709_to_rec2020);
@@ -511,9 +511,9 @@ bool trace_any_hit(
         float clamped_next_t = min(next_t, max_dist);
 
         if (current_voxel != origin_voxel && current_voxel != origin_voxel_ray) {
-            uint packed = texelFetch(voxel_grid, current_voxel, 0).r;
-            if (packed != 0u) {
-                VoxelSample sample_data = unpack_voxel_data(packed);
+            uint packed_val = texelFetch(voxel_grid, current_voxel, 0).r;
+            if (packed_val != 0u) {
+                VoxelSample sample_data = unpack_voxel_data(packed_val);
 
                 if (sample_data.is_solid && !sample_data.is_translucent) {
                     if (sample_data.shape_class == VOXEL_SHAPE_CUBE) {
