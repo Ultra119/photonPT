@@ -1,6 +1,47 @@
 # Photon RTGI raw transport and voxel scene
 
-The audit is pinned to `5f0a3e6`. Source links are repository-relative and line ranges refer to that revision. **Verified** denotes observable shader behavior or a counterexample derived from its equations. **Runtime check** denotes an effect that needs an Iris capture. **Proposed** describes the replacement. The static arithmetic checks below used the unmodified workspace.
+The audit is pinned to `5f0a3e6`. Source links in the audit refer to that revision. **Verified** denotes observable shader behavior or a counterexample derived from its equations. **Runtime check** denotes an effect that needs an Iris capture. **Proposed** describes the replacement.
+
+## Implementation
+
+- Shadow and terrain draws write one conservative mark for each relevant
+  8³ cluster. `deferred_a` scans the marked clusters' finalized
+  `voxel_sampler` records. The following lettered passes reduce exact
+  counts up to the root and overwrite zero counts for empty clusters.
+  The two `R32UI` images add 1.14 MiB at grid size 256 and 4.54 MiB at 512.
+  A normal frame uses 13 custom images and a diagnostic can use a 14th.
+  [Layout](../../shaders/include/lighting/voxel/emitter_index_layout.glsl) · [Index passes](../../shaders/program/rtgi/rtgi_emitter_index.csh)
+- The index includes sea lanterns, glowstone, lit redstone lamps, lava's
+  full-cell proxy, jack o' lanterns, froglights, lit copper bulbs and the
+  configured modded light blocks. Torch and lantern families use compact
+  box proxies. The wall variants share the centered torch approximation.
+  ID-specific emission stays separate from texture-derived reflectance.
+  Compact sources scale emitted radiance by the old full-cell area divided
+  by proxy area to preserve approximate unobstructed flux. Other emissive
+  records contribute through continuation rays. [Block IDs](../../shaders/block.properties) · [Box bounds](../../shaders/include/lighting/voxel/emitter_shape.glsl) · [Radiance and reflectance](../../shaders/include/lighting/voxel/voxel_palette.glsl)
+- One light sample at the registered receiver uses a tree proposal weighted by
+  subtree count and distance. Bounds outside the primary reach or hemisphere
+  have zero weight. Selection is uniform within the chosen leaf, and
+  receiver-facing faces are selected in proportion to area. The reverse
+  calculation checks exact leaf membership and uses the same branch
+  probabilities. The power heuristic includes the selected diffuse ray count.
+  MIS weights only primary emitter radiance. Later bounces use cosine sampling.
+  [Selection and both PDFs](../../shaders/include/lighting/rt/rtgi_emitters.glsl) · [Path terms](../../shaders/include/lighting/rt/path_trace.glsl)
+- The shared DDA handles parallel axes and tied crossings and distinguishes an
+  opaque hit, volume exit, distance cap, step exhaustion and an invalid or
+  inside-solid start. Visibility checks match the selected emitter cell and
+  face and include tinted glass along the segment. The sky map still models
+  illumination beyond completed distance and volume limits. Ray exhaustion
+  and invalid rays drop the observation from temporal accumulation. The raw
+  alpha field still carries the conditional first opaque hit distance.
+  [Traversal](../../shaders/include/lighting/rt/voxel_dda.glsl) · [Trace output](../../shaders/program/rtgi/rtgi_trace.csh)
+
+The headless OpenGL fixture sampled a white cube at 2, 5, 10, 20 and 40 blocks
+with 131,072 observations per distance. The MIS mean matched area quadrature
+within 0.03% across those distances. A blocker, stained glass, a compact torch,
+emitter removal, diagonal ties, and matching forward and reverse tree
+probabilities passed separately. These are transport fixtures. The combined
+in-game image and GPU timings need Iris measurements.
 
 ## Transport and storage contracts
 

@@ -32,6 +32,7 @@ RTGI_SCREEN_OPTIONS = [
     "RTGI_BRIGHTNESS",
     "RT_AO_STRENGTH",
     "RTGI_VOXELIZE_ENTITIES",
+    "RTGI_EMITTER_SAMPLING",
     "RTGI_RAY_COUNT",
     "RTGI_RESOLUTION",
     "RTGI_FILTER_PHI",
@@ -361,7 +362,7 @@ def check_image_directives(
     # once per CI-relevant GI_DEBUG value instead of trusting the default.
     resolution = settings.get("RTGI_RESOLUTION", "1")
     variants = [preprocessed]
-    for debug in ("GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET"):
+    for debug in ("GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER"):
         variants.append(preprocess_properties({"RTGI_RESOLUTION": resolution, "GI_DEBUG": debug}))
     for variant in variants:
         errors.extend(_rtgi_size_errors(variant, settings))

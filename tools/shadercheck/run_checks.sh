@@ -48,3 +48,5 @@ echo "== RTGI joint bilateral upsample (P3) =="
 python3 tools/shadercheck/rtgi_upsample_test.py
 echo "== scene TAA and contact AO motion histories =="
 python3 tools/shadercheck/scene_history_test.py
+echo "== RTGI emitter index and MIS reference =="
+python3 tools/shadercheck/rtgi_emitter_test.py

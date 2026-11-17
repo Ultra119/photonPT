@@ -18,9 +18,11 @@ off-screen reset on a turn, and AO rejection of a parallel layer half a block
 away at native, 0.71×, and 0.50× render scales. Both wrapper matrices passed.
 The Iris motion capture and GPU timings remain open.
 
-The next raw-transport milestone is shared finite-segment visibility and
-explicit sampling of supported voxel emitters with matching MIS. The in-game
-motion retest establishes a baseline for evaluating that change.
+The raw transport milestone adds one explicit block-light proposal per
+covered receiver and power MIS on primary ray hits. The emitter index uses
+current voxel data, and both proposals use the same bounded traversal. The
+implementation notes record supported shapes, sample weighting, the headless
+reference results and the Iris comparison procedure. [Raw transport implementation](lighting-raw-transport.md#implementation) · [Iris emitter retest](../testing/debug_views.md#finite-emitter-retest)
 
 ## Audit modules
 

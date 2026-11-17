@@ -195,7 +195,7 @@ def check_images():
     }
     defaults = read_settings_defines()
     for resolution in ("0", "1", "2"):
-        for debug in ("GI_DEBUG_OFF", "GI_DEBUG_REJECT", "GI_DEBUG_HIT", "GI_DEBUG_RESET"):
+        for debug in ("GI_DEBUG_OFF", "GI_DEBUG_REJECT", "GI_DEBUG_HIT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER"):
             options = {"RTGI_RESOLUTION": resolution, "GI_DEBUG": debug}
             props = preprocess_properties(options)
             images = dict(line.split("=", 1) for line in props.splitlines()
@@ -205,7 +205,7 @@ def check_images():
                 assert images[name][2] == format_name, (name, resolution, debug)
             assert images["rtgi_frame_state_img"][4:] == ["false", "false", "3", "2"]
             assert ("rtgi_state_img" in images) == (debug == "GI_DEBUG_RESET")
-            assert len(images) == (11 if debug == "GI_DEBUG_OFF" else 12)
+            assert len(images) == (13 if debug == "GI_DEBUG_OFF" else 14)
             errors, _ = check_image_directives(source, props, {**defaults, **options})
             assert not errors, errors
 

@@ -36,6 +36,26 @@ magenta for invalid observations, and orange for confirmed lighting changes.
 Its underlying `rtgi_state_img` also holds accepted footprint weight in G,
 current observation validity in B, and current blend weight in A.
 
+## Finite-emitter retest
+
+Place one torch or emissive cube opposite a matte wall in a dark room. Keep
+exposure and the camera fixed while comparing source distances of roughly
+5, 10 and 20 blocks. In **Ray Tracing**, set **GI Radiance Cap** to **Reference**
+for the comparison. Toggle **Sample Block Lights** to compare the two
+estimators over the same voxel geometry. Restore the production cap afterward.
+Use **GI Buffers → Raw** for the per-frame result and **Filtered** for the
+stabilized result.
+
+**Direct Emitter Sample** shows the weighted explicit light contribution
+before the GI cap. Dark red marks a sampled candidate rejected by geometry,
+reach or visibility. Black marks no candidate. Place a solid block and then
+stained glass between the source and the wall to check blockage and tint.
+Remove the emitter while displaying the direct sample to check the index
+rebuild independently of the slower lighting history.
+
+**Hit Source** shows opaque hits in green, exits from the represented volume
+in blue, distance caps in amber and invalid observations in red.
+
 ## Camera-motion retest
 
 Use the same preset and TAA mode as the reported trail. In a matte room with a

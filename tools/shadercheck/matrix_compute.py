@@ -11,6 +11,8 @@ CHECK = str(HERE / "check.py")
 
 FILES = [
     ("/world0/deferred1_a.csh", "comp"),
+    ("/world-1/deferred1_a.csh", "comp"),
+    ("/world1/deferred1_a.csh", "comp"),
     ("/world0/deferred2_a.csh", "comp"),
     ("/world0/deferred3_a.csh", "comp"),
     ("/world0/deferred3_b.csh", "comp"),
@@ -44,6 +46,7 @@ VARIANTS = {
     "normal_taau": ["NORMAL_MAPPING", "TAAU", "TAAU_RENDER_SCALE=0.75"],
     "res0_8rays": ["RTGI_RESOLUTION=0", "RTGI_RAY_COUNT=8", "RT_CLIPMAP_SIZE=128"],
     "res2_8rays": ["RTGI_RESOLUTION=2", "RTGI_RAY_COUNT=8", "RT_CLIPMAP_SIZE=128"],
+    "emitter_reference": ["!RTGI_EMITTER_SAMPLING", "RTGI_MAX_RADIANCE=0.0"],
     "no_vl": ["!VL"],
     "no_shadow": ["!SHADOW", "!SHADOW_SSRT"],
     "colorwheel": ["+COLORWHEEL"],

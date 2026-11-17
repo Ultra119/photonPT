@@ -48,6 +48,7 @@ EXPECTED = {
     "GI_DEBUG_FILTERED":     ({"tonemap"}, {"rtgi_filtered"}),
     "GI_DEBUG_VARIANCE":     (set(), {"rtgi_accum", "rtgi_history", "rtgi_stats_even", "rtgi_stats_odd"}),
     "GI_DEBUG_HIT":          ({"hit_mask"}, {"rtgi_hit"}),
+    "GI_DEBUG_EMITTER":      ({"tonemap"}, {"rtgi_emitter_debug"}),
     "GI_DEBUG_REJECT":       ({"reject_mask"}, {"rtgi_reject"}),
     "GI_DEBUG_VOXEL_ID":     ({"voxel_id"}, set()),
     "GI_DEBUG_VOXEL_LIGHT":  ({"voxel_light"}, set()),
@@ -62,6 +63,7 @@ EXPECTED = {
 # (world wrapper, stage, image name, the value of GI_DEBUG that writes it)
 WRITERS = [
     ("/world0/deferred1_a.csh", "comp", "rtgi_hit_img", "GI_DEBUG_HIT"),
+    ("/world0/deferred1_a.csh", "comp", "rtgi_emitter_debug_img", "GI_DEBUG_EMITTER"),
     ("/world0/deferred2_a.csh", "comp", "rtgi_reject_img", "GI_DEBUG_REJECT"),
     ("/world0/deferred2_a.csh", "comp", "rtgi_state_img", "GI_DEBUG_RESET"),
 ]
@@ -208,6 +210,7 @@ def main() -> int:
     else:
         for image, owner in (
             ("rtgi_hit_img", "GI_DEBUG_HIT"),
+            ("rtgi_emitter_debug_img", "GI_DEBUG_EMITTER"),
             ("rtgi_reject_img", "GI_DEBUG_REJECT"),
             ("rtgi_state_img", "GI_DEBUG_RESET"),
         ):

@@ -143,12 +143,13 @@ def main() -> int:
             defines.pop(key, None)
         defines.update(overrides)
         images, count = active_images(preprocessed, defines, width, height)
-        views = ("GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET")
+        views = ("GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER")
         debug_images = [active_images(preprocess_properties({**overrides, "GI_DEBUG": view}, undef),
                                       defines, width, height) for view in views]
         total = sum(size for _, size in images)
-        scene = sum(size for n, size in images if n.startswith("voxel_"))
-        chain = sum(size for n, size in images if n.startswith("rtgi_"))
+        scene = sum(size for n, size in images
+                    if n.startswith(("voxel_", "rtgi_emitter_")))
+        chain = total - scene
         rows.append(
             {
                 "profile": name,
@@ -188,7 +189,7 @@ def main() -> int:
     print("## Debug views")
     print()
     print(
-        "Hit, reject and reset views allocate an extra image at the RTGI scale. "
+        "Hit, reject, reset and direct emitter views allocate an extra image at the RTGI scale. "
         "The table reports the largest allocation per tier."
     )
     print()

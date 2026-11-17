@@ -21,6 +21,9 @@
 - `shaders/world0`, `world-1`, and `world1` are Overworld/Nether/End wrappers;
   edit shared `shaders/program/` and `shaders/include/` implementations.
   Leading `/` in shader includes resolves under `shaders/`, not the OS root.
+- With `RTGI_EMITTER_SAMPLING`, `deferred_a` and the following lettered
+  passes build the current voxel emitter index before tracing. Keep
+  `allowConcurrentCompute=false` so the dependent passes see earlier writes.
 - RTGI runs `deferred1_a` trace → `deferred2_a` temporal → `deferred3_a`–`_d`
   four filter passes → `deferred4` lighting. Shared compute implementations
   are in `shaders/program/rtgi/`; `deferred3.fsh` separately runs contact AO.
@@ -36,6 +39,8 @@
 
 - Working radiance is linear Rec.2020, but packed voxel fallback albedo is
   linear Rec.709 until `voxel_palette.glsl` converts it. Do not double-convert.
+- Voxel albedo encodes reflectance. Emitter radiance comes from the ID palette.
+  `emitter_shape.glsl` defines the common bounds for the sampler and traversal.
 - RTGI uses point-loaded FP32 mean/statistics banks and integer guide banks.
   `rtgi_surface.glsl` defines the raster anchors and `pt_state.glsl` defines
   history state. `deferred1_a` publishes jitter and guides, `deferred2_a`
