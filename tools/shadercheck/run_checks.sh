@@ -46,3 +46,5 @@ echo "== RTGI spatial filter contract (P3) =="
 python3 tools/shadercheck/rtgi_filter_test.py
 echo "== RTGI joint bilateral upsample (P3) =="
 python3 tools/shadercheck/rtgi_upsample_test.py
+echo "== scene TAA and contact AO motion histories =="
+python3 tools/shadercheck/scene_history_test.py

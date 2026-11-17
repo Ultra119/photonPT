@@ -68,7 +68,9 @@ def main() -> int:
     ao_pass = read("program/d3_ao.fsh")
     if "compute_rt_ao" not in ao_pass or "voxel_sampler" not in ao_pass:
         failures.append("AO pass is not wired to voxel contact rays")
-    if "RT_AO_STRENGTH <= 0.0" not in ao_pass or "is_hand" not in ao_pass:
+    if ("RT_AO_STRENGTH <= 0.0" not in ao_pass
+            or "surface.kind != rtgi_world" not in ao_pass
+            or "ambient = vec4(1.0, 0.0, 0.0, 0.0)" not in ao_pass):
         failures.append("AO neutral/disabled/hand guards missing")
 
     props = read("shaders.properties")

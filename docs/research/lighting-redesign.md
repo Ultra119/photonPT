@@ -2,6 +2,28 @@
 
 Baseline **`copy-arena` at `5f0a3e6`**. This is a source and numerical audit with shader compilation. The proposed changes and release thresholds below need GPU captures and Iris playtesting. The current checkout was used read-only apart from these research documents.
 
+## Implementation status
+
+`ffebbb8` introduced the registered receiver, FP32 temporal banks and display-only
+reconstruction. Finite-emitter transport still relies on cosine rays hitting
+the source, so residual noise under lamps and noisy newly exposed surfaces are
+expected. The in-game report of trails prompted a motion correction before
+changing the estimator. Scene TAA now validates each previous color tap by
+surface class and depth in the resolved display lattice. Contact AO validates
+point-loaded geometry in its own raster lattice and uses neutral visibility
+when reconstruction has no matching surface. [Scene history](../../shaders/include/post_processing/scene_history.glsl) · [Contact AO](../../shaders/program/d3_ao.fsh) · [Iris motion retest](../testing/debug_views.md#camera-motion-retest)
+
+Headless OpenGL replay verified history rejection on a translated silhouette,
+off-screen reset on a turn, and AO rejection of a parallel layer half a block
+away at native, 0.71×, and 0.50× render scales. Both wrapper matrices passed.
+The Iris motion capture and GPU timings remain open.
+
+The next raw-transport milestone is shared finite-segment visibility and
+explicit sampling of supported voxel emitters with matching MIS. The in-game
+motion retest establishes a baseline for evaluating that change.
+
+## Audit modules
+
 | Audit | Scope |
 | --- | --- |
 | [Pass graph, AOVs and host/composite audit](lighting-pipeline.md) | Execution order through final display, formats and sizes, Iris uniforms, synchronization, direct lighting, AO, SSR, LoD, forward translucency, volumetrics, scene TAA and exposure |
