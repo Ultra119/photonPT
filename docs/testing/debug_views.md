@@ -21,7 +21,22 @@ The views always have buffers to read: the PT-only fork has no GI-off mode, so
 there is no "nothing to display" case. (The magenta screen that used to signal
 a disabled GI path is gone with it.)
 
-## Status
+## Registered RTGI
+
+`Raw` displays the current demodulated diffuse observation. `History` displays
+the FP32 temporal mean, and `Filtered` displays the result after the four
+spatial passes. The filters write their own images, so comparing the last two
+views isolates display reconstruction.
+
+`Variance` shows the estimated variance of the temporal mean. `Accumulated
+Samples` displays history support in ray equivalents. `History Rejected`
+point-samples the rejected and surviving footprint weight in red and green.
+`Reset Reason` uses blue for hand receivers, teal for uncovered receivers,
+magenta for invalid observations, and orange for confirmed lighting changes.
+Its underlying `rtgi_state_img` also holds accepted footprint weight in G,
+current observation validity in B, and current blend weight in A.
+
+## Original field runs
 
 | | |
 |---|---|

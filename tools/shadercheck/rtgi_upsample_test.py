@@ -1,221 +1,115 @@
 #!/usr/bin/env python3
-"""Assert the P3 joint bilateral RTGI upsample.
+"""Check the registered low-resolution diffuse gather used by deferred4."""
 
-The GI buffer is RTGI_RESOLUTION-scaled, so deferred4 has to upsample it. The
-fetch that used to be here was a bare bilinear textureLod, and bilinear cannot
-tell a foreground surface from the wall behind it: at every depth silhouette it
-blended the two, bleeding indirect light around object edges and adding 2x2
-blockiness on top of the filter's square support.
-
-This check carries a compact CPU model of that, because the interesting claim is
-not "the code looks bilateral" but "the silhouette error really drops". A model
-that only greps the source would pass on an upsample that is bilateral and
-useless.
-
-Exit code 0 means every assertion held.
-"""
-from __future__ import annotations
-
-import pathlib
-import re
-import sys
+from pathlib import Path
 
 import numpy as np
 
-HERE = pathlib.Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
-SHADERS = ROOT / "shaders"
-DIFFUSE = SHADERS / "include/lighting/diffuse_lighting.glsl"
-
-LEAK = 0.15          # cross-surface contamination baked into each GI texel
-NORMAL_EXP = 32.0    # must match the exponent in the shader
-SIGMA_Z_REL = 0.05   # must match the relative depth tolerance in the shader
+from pt_state_test import active_size, anchor, axis_taps
+from rtgi_filter_test import geometry_weight
 
 
-def read(path: pathlib.Path) -> str:
-    return path.read_text(encoding="utf-8")
+SHADERS = Path(__file__).resolve().parents[2] / "shaders"
 
 
-def strip_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
+def upsample(rgb, positions, normals, material, valid, pixel, full_size, max_chord, fallback):
+    x, y = pixel
+    gi_height, gi_width = rgb.shape
+    full_width, full_height = full_size
+    gx = [anchor(i, full_width, gi_width) for i in range(gi_width)]
+    gy = [anchor(i, full_height, gi_height) for i in range(gi_height)]
+
+    def tap_weight(tx, ty):
+        if not (0 <= tx < gi_width and 0 <= ty < gi_height) or not valid[ty, tx]:
+            return 0.0
+        nx, ny = gx[tx], gy[ty]
+        if material[ny, nx] != material[y, x]:
+            return 0.0
+        d = positions[ny, nx] - positions[y, x]
+        return geometry_weight(d, normals[y, x], normals[ny, nx], 0.5, max_chord)
+
+    seen = set()
+    average = weight_sum = 0.0
+    for tx, wx in axis_taps(x + 0.5, full_width, gi_width):
+        for ty, wy in axis_taps(y + 0.5, full_height, gi_height):
+            weight = wx * wy
+            if weight <= 0.0:
+                continue
+            seen.add((tx, ty))
+            w = weight * tap_weight(tx, ty)
+            if w > 0.0:
+                average += w * rgb[ty, tx]
+                weight_sum += w
+    if weight_sum > 1e-4:
+        return average / weight_sum
+
+    cx = ((x + 1) * gi_width - 1) // full_width
+    cy = ((y + 1) * gi_height - 1) // full_height
+    score = 0.0
+    value = fallback
+    for ty in range(cy - 1, cy + 2):
+        for tx in range(cx - 1, cx + 2):
+            if (tx, ty) in seen:
+                continue
+            w = tap_weight(tx, ty)
+            if w > 0.0:
+                candidate_score = w / (1.0 + (gx[tx] - x) ** 2 + (gy[ty] - y) ** 2)
+                if candidate_score > score:
+                    value = rgb[ty, tx]
+                    score = candidate_score
+    return value
 
 
-# --------------------------------------------------------------------------
-# CPU model: full-res scene, half-res GI buffer, both upsamplers.
-# --------------------------------------------------------------------------
+def check_scene():
+    width, height = 97, 71
+    fallback = 0.125
+    for scale in (0.71, 0.75, 1.0):
+        w, h = active_size(width, scale), active_size(height, scale)
+        y, x = np.mgrid[0:h, 0:w]
+        near = x < w // 2
+        thin = x == w // 2
+        same_material = np.zeros_like(x)
+        thin_material = np.where(thin, 1, 0)
+        normals = np.broadcast_to(np.array([0.0, 0.0, 1.0]), (*x.shape, 3))
+        # Far receiver and foreground differ by only half a block, with the
+        # same normal and material. View-Z similarity would blend these.
+        z = np.where(near, -63.5, -64.0)
+        positions = np.stack((0.05 * x, 0.05 * y, z), axis=-1)
+        radiance = np.where(near, 10.0, 0.0)
+        for divisor in (1, 2, 4):
+            gw, gh = active_size(width // divisor, scale), active_size(height // divisor, scale)
+            gx = [anchor(i, w, gw) for i in range(gw)]
+            gy = [anchor(i, h, gh) for i in range(gh)]
+            sampled = radiance[np.ix_(gy, gx)]
+            valid = np.ones_like(sampled, dtype=bool)
+            for px in (0, w // 2 - 1, w // 2, w - 1):
+                py = h // 2
+                result = upsample(sampled, positions, normals, same_material, valid,
+                                  (px, py), (w, h), 1.5, fallback)
+                assert abs(result - radiance[py, px]) < 1e-6
+            if w // 2 not in gx:
+                result = upsample(sampled, positions, normals, thin_material, valid,
+                                  (w // 2, h // 2), (w, h), 1.5, fallback)
+                assert result == fallback
 
-def build(n: int = 96):
-    yy, xx = np.mgrid[0:n, 0:n]
-    detail = (0.05*np.sin(xx*2*np.pi/13.0)
-              + 0.035*np.sin(yy*2*np.pi/9.0 + 1.0)
-              + 0.030*np.sin((xx+yy)*2*np.pi/6.0))
-
-    depth = np.full((n, n), 20.0)
-    normal = np.tile(np.array([0.0, 0.0, 1.0]), (n, n, 1))
-    gi = 0.80 + detail
-
-    def place(mask, d, nvec, g):
-        for c in range(3):
-            normal[..., c] = np.where(mask, nvec[c], normal[..., c])
-        depth[mask] = d
-        gi[mask] = g + detail[mask]
-
-    # box only 2 units in front of the wall: the depth term has to do the work
-    box = (np.abs(xx - n*0.27) < n*0.12) & (np.abs(yy - n*0.72) < n*0.12)
-    place(box, 18.0, np.array([-0.62, 0.30, 0.72]), 0.35)
-    # object far in front: large depth gap
-    far = (np.abs(xx - n*0.69) < n*0.15) & (np.abs(yy - n*0.31) < n*0.15)
-    place(far, 6.0, np.array([0.45, 0.0, 0.89]), 0.20)
-
-    # half-resolution GI buffer; each texel straddles the silhouette
-    h = n // 2
-    g_depth = np.zeros((h, h)); g_gi = np.zeros((h, h))
-    g_norm = np.zeros((h, h, 3))
-    for j in range(h):
-        for i in range(h):
-            blk_d = depth[2*j:2*j+2, 2*i:2*i+2].ravel()
-            maj = np.bincount(np.round(blk_d).astype(int)).argmax()
-            w = np.where(np.round(blk_d) == maj, 1.0 - LEAK, LEAK)
-            w = w / w.sum()
-            g_gi[j, i] = float((w*gi[2*j:2*j+2, 2*i:2*i+2].ravel()).sum())
-            g_depth[j, i] = float((w*blk_d).sum())
-            for c in range(3):
-                g_norm[j, i, c] = float(
-                    (w*normal[2*j:2*j+2, 2*i:2*i+2, c].ravel()).sum())
-
-    def band(mask, k=3):
-        o = mask.copy()
-        for _ in range(k):
-            o = (o | np.roll(o, 1, 0) | np.roll(o, -1, 0)
-                 | np.roll(o, 1, 1) | np.roll(o, -1, 1))
-        return o
-    edge = band(box ^ np.roll(box, 1, 0)) | band(box ^ np.roll(box, 1, 1)) \
-        | band(far ^ np.roll(far, 1, 0)) | band(far ^ np.roll(far, 1, 1))
-    inside = np.zeros((n, n), bool); inside[6:-6, 6:-6] = True
-    return gi, depth, normal, g_gi, g_depth, g_norm, edge & inside
+            # A valid zero estimate survives composition, while a texel with
+            # no compatible anchor receives deterministic fallback lighting.
+            valid[:, :] = False
+            assert upsample(sampled, positions, normals, same_material, valid,
+                            (w - 1, h - 1), (w, h), 1.5, fallback) == fallback
 
 
-def measure():
-    gi, depth, normal, g_gi, g_depth, g_norm, edge = build()
-    n = gi.shape[0]
-    h = n // 2
-    yy, xx = np.mgrid[0:n, 0:n]
-    coord = np.stack([(xx + 0.5) * 0.5, (yy + 0.5) * 0.5], axis=-1)
-
-    fx = np.clip(coord[..., 0] - 0.5, 0, h - 1)
-    fy = np.clip(coord[..., 1] - 0.5, 0, h - 1)
-    x0 = np.floor(fx).astype(int); y0 = np.floor(fy).astype(int)
-    x1 = np.minimum(x0 + 1, h - 1); y1 = np.minimum(y0 + 1, h - 1)
-    tx = fx - x0; ty = fy - y0
-
-    b_num = np.zeros((n, n))
-    j_num = np.zeros((n, n)); j_den = np.zeros((n, n))
-    for xs, ys, wb in ((x0, y0, (1-tx)*(1-ty)), (x1, y0, tx*(1-ty)),
-                       (x0, y1, (1-tx)*ty), (x1, y1, tx*ty)):
-        b_num += wb*g_gi[ys, xs]
-        wd = np.exp(-np.abs(g_depth[ys, xs] - depth)/(SIGMA_Z_REL*depth))
-        nd = np.sum(g_norm[ys, xs]*normal, axis=-1)
-        j_num += wb*wd*np.power(np.maximum(nd, 0.0), NORMAL_EXP)*g_gi[ys, xs]
-        j_den += wb*wd*np.power(np.maximum(nd, 0.0), NORMAL_EXP)
-    joint = j_num/np.maximum(j_den, 1e-6)
-
-    out = {}
-    for name, est in (("bilinear", b_num), ("joint", joint)):
-        d = est - gi
-        out[name] = (float(np.sqrt(np.mean(d**2))),
-                     float(np.sqrt(np.mean(d[edge]**2))))
-    return out
-
-
-def check_model(failures: list[str]) -> dict[str, tuple[float, float]]:
-    """The upsample has to actually beat bilinear where it matters."""
-    res = measure()
-    b_all, b_edge = res["bilinear"]
-    j_all, j_edge = res["joint"]
-    if j_edge >= b_edge / 3.5:
-        failures.append(
-            f"joint bilateral silhouette rmse {j_edge:.4f} is not at least 3.5x "
-            f"better than bilinear {b_edge:.4f}; the upsample is not earning "
-            "its taps"
-        )
-    if j_all >= b_all / 1.8:
-        failures.append(
-            f"joint bilateral rmse {j_all:.4f} is not at least 1.8x better than "
-            f"bilinear {b_all:.4f} overall"
-        )
-    return res
-
-
-def check_wiring(failures: list[str]) -> None:
-    """The shader has to do what the model assumed."""
-    if not DIFFUSE.is_file():
-        failures.append(f"missing {DIFFUSE}")
-        return
-    src = strip_comments(read(DIFFUSE))
-    flat = "".join(src.split())
-
-    # Not the bare bilinear any more.
-    if "vec4sample_rtgi_smooth(sampler2Drtgi_sampler,vec2coord){returntextureLod" in flat:
-        failures.append(
-            "sample_rtgi_smooth is still a single bilinear textureLod; it "
-            "cannot tell a foreground surface from the wall behind it"
-        )
-
-    for token, why in (
-        ("center_linear_depth", "the full-res pixel's linear depth"),
-        ("center_world_normal", "the full-res pixel's world normal"),
-        ("cos_slope", "geometric grazing-slope depth compensation"),
-        ("weight_depth", "a depth-similarity weight per tap"),
-        ("weight_normal", "a normal-similarity weight per tap"),
-        ("unpack_oct_normal_f16(t_aux.b)",
-         "the GI-resolution normal from the packed fp16 aux channel"),
-        ("linearize_depth", "linearised depth, so the tolerance is in distance"),
-        ("(frameCounter&1)==0", "the ping-pong half written this frame"),
-    ):
-        if token not in flat:
-            failures.append(f"the upsample does not use {why}")
-
-    # Every tap can be rejected at a silhouette, so there must be a fallback.
-    if "sum_weight>1e-4" not in flat:
-        failures.append(
-            "the upsample has no fallback when every tap is rejected; a "
-            "silhouette pixel whose surface is absent from the GI buffer "
-            "would divide by zero"
-        )
-
-    # Grazing-compensated relative depth tolerance.
-    if not re.search(r"sigma_z\s*=\s*max\s*\(\s*0\.03\s*\*\s*center_linear_depth", flat):
-        failures.append(
-            "sigma_z does not use the tightened 0.03 * center_linear_depth base"
-        )
-    if "/max(cos_slope,0.15)" not in flat:
-        failures.append(
-            "sigma_z is missing grazing-slope compensation / max(cos_slope, 0.15)"
-        )
-    if "32.0" not in flat:
-        failures.append("the normal exponent is not the 32.0 this test models")
-
-
-def main() -> int:
-    failures: list[str] = []
-    check_wiring(failures)
-    res = check_model(failures)
-
-    if failures:
-        print(f"FAIL: {len(failures)} assertion(s)")
-        for failure in failures:
-            print(f"  - {failure}")
-        return 1
-    b_all, b_edge = res["bilinear"]
-    j_all, j_edge = res["joint"]
-    print(
-        "RTGI upsample contract OK (joint bilateral: rmse "
-        f"{b_all:.4f} -> {j_all:.4f} overall, {b_edge:.4f} -> {j_edge:.4f} on "
-        "the silhouette band)"
-    )
-    return 0
+def check_wiring():
+    diffuse = (SHADERS / "include/lighting/diffuse_lighting.glsl").read_text(encoding="utf-8")
+    d4 = (SHADERS / "program/d4_deferred_shading.fsh").read_text(encoding="utf-8")
+    assert "sample_rtgi_diffuse(" in d4
+    assert "rtgi_geometry_weight(" in diffuse
+    assert "rtgi_in_bounds(tap, grid.gi_active)" in diffuse
+    assert "rtgi_raster_jitter(taa_offset, full_size)" in diffuse
+    assert "textureLod(rtgi_filtered_sampler" not in diffuse
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    check_scene()
+    check_wiring()
+    print("RTGI upsample OK: odd extents, parallel layers, valid black and unsupported receivers")

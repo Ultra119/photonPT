@@ -21,13 +21,13 @@ ROOT = Path(os.environ.get("SHADER_ROOT", HERE.parents[2] / "photon" / "shaders"
 SHADERS = ROOT / "shaders"
 
 KNOWN_DUPLICATE_KEYS = {
+    "screen.reflections.columns",
     "screen.blocklight_color.columns",
     "blend.gbuffers_armor_glint",
     "uniform.float.moon_phase_brightness",
 }
 
 RTGI_SCREEN_OPTIONS = [
-    "VOXEL_CACHE_MULTIBOUNCE",
     "RTGI_INTENSITY",
     "RTGI_BRIGHTNESS",
     "RT_AO_STRENGTH",
@@ -99,14 +99,6 @@ DEAD_OPTIONS = [
     "AO_IN_SUNLIGHT",
     "RTGI_CONTACT_AO_STRENGTH",
     "RT_REFLECTIONS",
-    "ENVIRONMENT_REFLECTIONS",
-    "SKY_REFLECTIONS",
-    "SSR_ROUGHNESS_SUPPORT",
-    "SSR_RAY_COUNT",
-    "SSR_INTERSECTION_STEPS_SMOOTH",
-    "SSR_INTERSECTION_STEPS_ROUGH",
-    "SSR_REFINEMENT_STEPS",
-    "SSR_ROUGHNESS_THRESHOLD",
     "VOXEL_VOLUME_SIZE",
     "VOXEL_VOLUME_CENTER",
 ]
@@ -117,14 +109,12 @@ EXPECTED_CUSTOM_IMAGES = [
     "rtgi_history_img",
     "rtgi_accum_img",
     "rtgi_filtered_img",
-    "rtgi_sky_accum_img",
-    "rtgi_sky_history_img",
-    # Voxel irradiance volume (replaced the DDGI probe cache): L1 SH + aux,
-    # plus the flip pair used by the generate / reproject / filter chain.
-    "voxel_cache_sh_img",
-    "voxel_cache_aux_img",
-    "voxel_cache_flip_sh_img",
-    "voxel_cache_flip_aux_img",
+    "rtgi_filter_inter_img",
+    "rtgi_stats_even_img",
+    "rtgi_stats_odd_img",
+    "rtgi_guide_even_img",
+    "rtgi_guide_odd_img",
+    "rtgi_frame_state_img",
 ]
 
 DIRECTIVE_WORDS = {
@@ -369,15 +359,14 @@ def check_image_directives(
     # The debug images only exist when their GI_DEBUG value is selected, so the
     # default configuration would never show this. Re-evaluate the properties
     # once per CI-relevant GI_DEBUG value instead of trusting the default.
-    rtgi_scale = {"0": "0.25", "1": "0.5", "2": "1.0"}
-    for gd in ("GI_DEBUG_OFF", "GI_DEBUG_HIT", "GI_DEBUG_REJECT"):
-        variant = preprocess_properties({"GI_DEBUG": gd})
+    resolution = settings.get("RTGI_RESOLUTION", "1")
+    variants = [preprocessed]
+    for debug in ("GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET"):
+        variants.append(preprocess_properties({"RTGI_RESOLUTION": resolution, "GI_DEBUG": debug}))
+    for variant in variants:
         errors.extend(_rtgi_size_errors(variant, settings))
-    active = sum(
-        1
-        for line in preprocessed.splitlines()
-        if line.strip().startswith("image.") and "=" in line
-    )
+    active = max(sum(line.strip().startswith("image.") and "=" in line
+                     for line in variant.splitlines()) for variant in variants)
     if active > IRIS_MAX_IMAGES:
         errors.append(
             f"{active} image directives active at once; Iris refuses more than "
@@ -630,9 +619,7 @@ def main() -> int:
         if f"image.{name}" not in properties:
             errors.append(f"missing custom image declaration: {name}")
 
-    # PT-only contract (P0): one shipped lighting path. No menu switch, one set
-    # of PT quality tiers, no RT/OFF/HYBRID profile left, and the temporary
-    # LIGHTING_MODE_PT compile guard still present until P7 folds it away.
+    # One set of quality tiers for the voxel diffuse pipeline.
     if "LIGHTING_MODE" in screen_line:
         errors.append("LIGHTING_MODE must not be a raytracing menu switch (profiles own it)")
     property_lines = preprocessed.splitlines()
@@ -642,8 +629,6 @@ def main() -> int:
     for profile_key in REMOVED_MODE_PROFILES:
         if any(line.strip().startswith(f"{profile_key} ") for line in property_lines):
             errors.append(f"RT/PT split profile must be removed: {profile_key}")
-    if "#define LIGHTING_MODE_PT" not in settings:
-        errors.append("settings.glsl must define the temporary LIGHTING_MODE_PT guard")
     for name, text in lang_texts.items():
         for token in ("LIGHTING_MODE_RT", "LIGHTING_MODE", "RAYTRACED_GI",
                       "RTGI_TRACER", "SSGI", "HYBRID"):
@@ -651,8 +636,6 @@ def main() -> int:
                 errors.append(f"{name} still contains removed mode token: {token}")
     if "LIGHTING_MODE_RT" in settings or "LIGHTING_MODE_RT" in properties:
         errors.append("LIGHTING_MODE_RT must be gone: PT is the only lighting path")
-    if "#define PT_RAW_ESTIMATOR" not in settings:
-        errors.append("settings.glsl must define PT_RAW_ESTIMATOR (temporary raw estimator contract)")
 
     orphan_errors, orphan_warnings = check_orphan_options(properties, settings)
     errors.extend(orphan_errors)

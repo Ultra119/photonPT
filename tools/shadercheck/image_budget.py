@@ -143,6 +143,9 @@ def main() -> int:
             defines.pop(key, None)
         defines.update(overrides)
         images, count = active_images(preprocessed, defines, width, height)
+        views = ("GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET")
+        debug_images = [active_images(preprocess_properties({**overrides, "GI_DEBUG": view}, undef),
+                                      defines, width, height) for view in views]
         total = sum(size for _, size in images)
         scene = sum(size for n, size in images if n.startswith("voxel_"))
         chain = sum(size for n, size in images if n.startswith("rtgi_"))
@@ -156,6 +159,8 @@ def main() -> int:
                 "chain": chain,
                 "total": total,
                 "images": images,
+                "debug_count": max(count for _, count in debug_images),
+                "debug_extra": max(sum(size for _, size in extra) - total for extra, _ in debug_images),
             }
         )
 
@@ -170,11 +175,11 @@ def main() -> int:
         f"{IRIS_MAX_IMAGES} custom images."
     )
     print()
-    print("| PT quality tier | RTGI scale | Clipmap | Images | Voxel scene + cache | RTGI chain | Total |")
+    print("| PT quality tier | RTGI scale | Grid setting | Images | Voxel scene | RTGI chain | Total |")
     print("|---|---|---|---:|---:|---:|---:|")
     for row in rows:
         print(
-            f"| {row['profile']} | {row['rtgi']} | {row['clipmap']}³ | "
+            f"| {row['profile']} | {row['rtgi']} | {row['clipmap']} | "
             f"{row['count']} | {mib(row['scene']):.2f} MiB | "
             f"{mib(row['chain']):.2f} MiB | {mib(row['total']):.2f} MiB |"
         )
@@ -183,18 +188,16 @@ def main() -> int:
     print("## Debug views")
     print()
     print(
-        "The GI debug views allocate one extra `rgba8` image at the RTGI "
-        "scale, so they are the worst case for the image count:"
+        "Hit, reject and reset views allocate an extra image at the RTGI scale. "
+        "The table reports the largest allocation per tier."
     )
     print()
     print("| Tier | Extra debug image | Count with debug |")
     print("|---|---|---:|")
     for row in rows:
-        extra = max((mib(size) for n, size in row["images"]
-                     if n.startswith("rtgi_")), default=0.0) / 2.0
         print(
-            f"| {row['profile']} | {extra:.2f} MiB (rgba8 at RTGI scale) | "
-            f"{row['count'] + 1} |"
+            f"| {row['profile']} | {mib(row['debug_extra']):.2f} MiB | "
+            f"{row['debug_count']} |"
         )
 
     print()
@@ -207,12 +210,12 @@ def main() -> int:
         print(f"| `{name}` | {mib(size):.2f} MiB |")
     print(f"| **Total** | **{mib(top['total']):.2f} MiB** |")
 
-    over = [r for r in rows if r["count"] > IRIS_MAX_IMAGES]
+    over = [r for r in rows if max(r["count"], r["debug_count"]) > IRIS_MAX_IMAGES]
     if over:
         print()
         for row in over:
             print(
-                f"error: tier '{row['profile']}' declares {row['count']} images; "
+                f"error: tier '{row['profile']}' reaches {max(row['count'], row['debug_count'])} images; "
                 f"Iris allows {IRIS_MAX_IMAGES}"
             )
         return 1

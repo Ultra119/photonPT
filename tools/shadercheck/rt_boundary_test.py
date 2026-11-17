@@ -49,22 +49,17 @@ def main() -> int:
     diffuse = read("include/lighting/diffuse_lighting.glsl")
     if diffuse.count("direct_lighting += material.emission * emission_scale;") != 1:
         failures.append("material emission must be added exactly once in diffuse composition")
-    # Anchor on the comment prefix only: the sentence after it is prose and
-    # changes with the PT-only wording.
-    if "// Indirect lighting:" not in diffuse:
-        failures.append("indirect lighting block marker missing")
-        indirect = ""
-    else:
-        indirect = diffuse.split("// Indirect lighting:", 1)[-1].split(
-            "direct_lighting += material.emission", 1
-        )[0]
-    if "sample_rtgi_smooth" not in indirect:
-        # Deferred (filtered RTGI) consumer must remain the indirect source.
-        failures.append("diffuse indirect must use filtered RTGI")
-    if re.search(r"\bao\b", indirect):
+    d4 = read("program/d4_deferred_shading.fsh")
+    if "sample_rtgi_diffuse(" not in d4 or "texelFetch(rtgi_filtered_sampler" not in diffuse:
+        failures.append("opaque diffuse must consume filtered RTGI")
+    gather = diffuse.split("vec3 sample_rtgi_diffuse(", 1)[-1].split("vec3 get_diffuse_lighting(", 1)[0]
+    if re.search(r"\bao\b", gather) or not re.search(r"\+ indirect_radiance\)", diffuse):
         failures.append("contact AO must not multiply traced indirect irradiance")
-    if "ambient_color" in indirect or "sh_evaluate" in indirect:
-        failures.append("analytic/SH ambient leaked into diffuse indirect")
+    trace = read("program/rtgi/rtgi_trace.csh") + read("include/lighting/rt/path_trace.glsl")
+    if "rtgi_fallback_radiance" in trace or "blocklight_color" in trace:
+        failures.append("coverage fallback leaked into traced transport")
+    if "mix(fallback," not in gather:
+        failures.append("indirect fallback must blend by receiver coverage")
     if "RT_AO_IN_DIRECT" not in diffuse or "diffuse *= sqr(ao);" not in diffuse:
         failures.append("configurable direct-light contact AO gate missing")
     if "light_color" not in diffuse or "SHADOW" not in diffuse:

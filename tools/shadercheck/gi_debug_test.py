@@ -46,20 +46,16 @@ EXPECTED = {
     "GI_DEBUG_RAW":          ({"tonemap"}, {"rtgi_raw"}),
     "GI_DEBUG_HISTORY":      ({"tonemap"}, {"rtgi_accum", "rtgi_history"}),
     "GI_DEBUG_FILTERED":     ({"tonemap"}, {"rtgi_filtered"}),
-    "GI_DEBUG_VARIANCE":     (set(), {"rtgi_accum", "rtgi_history", "rtgi_sky_accum", "rtgi_sky_history"}),
+    "GI_DEBUG_VARIANCE":     (set(), {"rtgi_accum", "rtgi_history", "rtgi_stats_even", "rtgi_stats_odd"}),
     "GI_DEBUG_HIT":          ({"hit_mask"}, {"rtgi_hit"}),
     "GI_DEBUG_REJECT":       ({"reject_mask"}, {"rtgi_reject"}),
     "GI_DEBUG_VOXEL_ID":     ({"voxel_id"}, set()),
     "GI_DEBUG_VOXEL_LIGHT":  ({"voxel_light"}, set()),
     "GI_DEBUG_VOXEL_ALBEDO": ({"voxel_albedo"}, set()),
     "GI_DEBUG_COVERAGE":    ({"coverage"}, set()),
-    # P1 state contract: the sample count lives in the aux image's packed
-    # channel, the reset reason in the single-buffered state image.
-    "GI_DEBUG_SPP":         (set(), {"rtgi_sky_accum", "rtgi_sky_history"}),
+    "GI_DEBUG_SPP":         (set(), {"rtgi_stats_even", "rtgi_stats_odd"}),
     "GI_DEBUG_RESET":       (set(), {"rtgi_state"}),
-    # P3: the bypass reads both the count and the moments, so it needs
-    # the aux pair and the radiance pair.
-    "GI_DEBUG_BYPASS":      (set(), {"rtgi_sky_accum", "rtgi_sky_history",
+    "GI_DEBUG_BYPASS":      (set(), {"rtgi_stats_even", "rtgi_stats_odd",
                                      "rtgi_accum", "rtgi_history"}),
 }
 
@@ -67,6 +63,7 @@ EXPECTED = {
 WRITERS = [
     ("/world0/deferred1_a.csh", "comp", "rtgi_hit_img", "GI_DEBUG_HIT"),
     ("/world0/deferred2_a.csh", "comp", "rtgi_reject_img", "GI_DEBUG_REJECT"),
+    ("/world0/deferred2_a.csh", "comp", "rtgi_state_img", "GI_DEBUG_RESET"),
 ]
 
 
@@ -212,6 +209,7 @@ def main() -> int:
         for image, owner in (
             ("rtgi_hit_img", "GI_DEBUG_HIT"),
             ("rtgi_reject_img", "GI_DEBUG_REJECT"),
+            ("rtgi_state_img", "GI_DEBUG_RESET"),
         ):
             for view in ("GI_DEBUG_OFF", owner):
                 checked += 1

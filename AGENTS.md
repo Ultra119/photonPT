@@ -11,6 +11,7 @@
   The roadmap's initial bug catalogue is historical. Upstream `README.md`,
   older audits, and `docs/rt_pt_lighting_comparison.md.md` are not current
   architecture/compatibility specifications; resolve conflicts against code.
+  `docs/research/lighting-redesign.md` is the plan from the `5f0a3e6` audit.
 
 ## Live pipeline
 
@@ -35,9 +36,10 @@
 
 - Working radiance is linear Rec.2020, but packed voxel fallback albedo is
   linear Rec.709 until `voxel_palette.glsl` converts it. Do not double-convert.
-- `rtgi_sky_*` are auxiliary histories, not sky fractions. Their packed
-  hit/count and normal fields require `texelFetch`; channel semantics live in
-  `shaders/include/lighting/rt/pt_state.glsl`, not old debug documentation.
+- RTGI uses point-loaded FP32 mean/statistics banks and integer guide banks.
+  `rtgi_surface.glsl` defines the raster anchors and `pt_state.glsl` defines
+  history state. `deferred1_a` publishes jitter and guides, `deferred2_a`
+  writes the statistics, and the filters write only display buffers.
 - Options span `shaders/settings.glsl`, shader consumers, menus/profiles in
   `shaders/shaders.properties`, and `shaders/lang/`. Preserve settings' empty
   `#ifdef` decoys: Iris does not discover booleans from `#if defined` alone.
@@ -70,11 +72,9 @@
 - Read `matrix.py`'s reported failure count: it does not return a failing
   exit code for shader failures. Do not run same-basename/defines checks
   concurrently across worlds; their `/tmp/check_*` filenames collide.
-- The suite is not a clean baseline: `properties_lint.py` still requires
-  removed voxel-cache resources/temporary PT guards, and `pt_state_test.py`
-  opens missing `program/rtgi/voxel_cache_generate.csh`. Diagnose against live
-  shaders rather than restoring obsolete paths just to satisfy assertions.
-  Without `cpp`, properties checks also count inactive branches and misreport.
+- `pt_state_test.py` checks registered anchors, temporal state and the image
+  layouts at all three RTGI scales. Use `cpp` for property validation so that
+  inactive branches are excluded from the image count.
 - Static compilation does not validate bindings, image hazards, driver behavior,
   or lighting. Verify in-game with Iris; use `docs/testing/reference_scenes.md`
   for scene ideas, but ignore its removed mode/multi-clipmap settings.
