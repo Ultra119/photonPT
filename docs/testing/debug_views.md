@@ -77,6 +77,26 @@ Scene TAA stores a resolved per-pixel depth and surface class in the R32F
 in the half-size `colortex6` pair. `colortex14.r` still supplies the reversed
 depth occluder hint for clouds and `.g` carries AO age.
 
+## Stage-contract retest
+
+To verify the independent stage fixes without mixing in GI changes:
+
+- **Visible emission (I4):** Compare dark-albedo emissive blocks (crying
+  obsidian, sculk catalysts, Nether/End portals, LabPBR/OldPBR emissives) with
+  `EMISSION_STRENGTH` at default; emission no longer squares albedo or dims on
+  emissive metals.
+- **Forward translucents (I5, I9):** Inspect stained glass, water, and DH/Voxy
+  translucents indoors, underwater, and in the Nether/End; translucents receive
+  deterministic diffuse fallback and premultiplied fog without double-fogging.
+- **Volumetric fog and refraction (I8, I13):** Test volumetric light shafts
+  (including colored shafts and underwater VL) and water refraction under TAAU
+  (`0.75` and `0.50`) and with LoD mods; verify no foreground bleed across
+  water edges and no driver warnings on `shadowtex1`.
+- **Rough SSR and direct shadows (I10, I11, I14):** Check rough reflections on
+  ceilings (`-Y` normals), grazing metals, and `SSR_REFINEMENT_STEPS = 0`;
+  check colored-glass penumbra edges and distant SSRT shadows; check histogram
+  auto-exposure (`AUTO_EXPOSURE = Histogram`) at bright sky and dark interiors.
+
 ## Original field runs
 
 | | |

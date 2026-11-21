@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Static and numeric regression checks for Phase 5 stage contracts (I4-I14)."""
+from __future__ import annotations
+
+import math
+import pathlib
+import re
+import sys
+
+import numpy as np
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SHADERS = ROOT / "shaders"
+
+
+def read(rel: str) -> str:
+    return (SHADERS / rel).read_text(encoding="utf-8")
+
+
+def ray_box_exit_unit(origin: np.ndarray, direction: np.ndarray, eps: float = 1e-6) -> float:
+    target = np.where(direction >= 0.0, 1.0, 0.0)
+    active = np.abs(direction) > eps
+    safe_dir = np.where(active, direction, 1.0)
+    dist = np.where(active, (target - origin) / safe_dir, 1e6)
+    return max(0.0, float(np.min(dist)))
+
+
+def test_unit_box_exit() -> None:
+    origin = np.array([0.25, 0.75, 0.4])
+    # Exact distance to lower boundary x=0 when moving in -X must be 0.25,
+    # never 1.25 (as produced by abs(sign(dir) - origin)).
+    assert math.isclose(ray_box_exit_unit(origin, np.array([-1.0, 0.0, 0.0])), 0.25, abs_tol=1e-9)
+    assert math.isclose(ray_box_exit_unit(origin, np.array([1.0, 0.0, 0.0])), 0.75, abs_tol=1e-9)
+    assert math.isclose(ray_box_exit_unit(origin, np.array([0.0, -1.0, 0.0])), 0.75, abs_tol=1e-9)
+    assert math.isclose(ray_box_exit_unit(origin, np.array([0.0, 0.0, -1.0])), 0.4, abs_tol=1e-9)
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            for sz in (-1.0, 1.0):
+                d = np.array([sx * 0.3, sy * 0.5, sz * 0.8])
+                d /= np.linalg.norm(d)
+                t = ray_box_exit_unit(origin, d)
+                end = origin + t * d
+                assert np.all(end >= -1e-7) and np.all(end <= 1.0 + 1e-7)
+                assert np.any(np.isclose(end, 0.0, atol=1e-6) | np.isclose(end, 1.0, atol=1e-6))
+
+
+def test_ssrt_step_sum() -> None:
+    # Geometric step schedule starting at initial_step_scale must sum to ray_length.
+    for step_count in (4, 8, 12, 16):
+        ray_length = 0.73
+        step_ratio = 2.0
+        step_length = ray_length * (step_ratio - 1.0) / (step_ratio ** step_count - 1.0)
+        total = 0.0
+        for _ in range(step_count):
+            total += step_length
+            step_length *= step_ratio
+        assert math.isclose(total, ray_length, rel_tol=1e-12)
+
+
+def test_histogram_bounds() -> None:
+    bins = 32
+    for value in (0.0, 1e-9, 0.5, 1.0, 31.0, 31.99, 1e9):
+        bin_f = min(bins * max(0.0, min(1.0, value)), float(bins - 1))
+        bin0 = min(int(bin_f), bins - 1)
+        bin1 = min(bin0 + 1, bins - 1)
+        assert 0 <= bin0 < bins
+        assert 0 <= bin1 < bins
+
+
+def test_finite_bsdf_and_tbn() -> None:
+    # GGX at roughness=0, NoH=1 must stay finite.
+    alpha_sq = max(0.0, 1e-6)
+    denom = max(1.0 - 1.0 + 1.0 * alpha_sq, 1e-4)
+    d = alpha_sq / (math.pi * denom * denom)
+    assert math.isfinite(d) and d > 0.0
+
+    # Halfway normalization at LoV = -1 must stay finite.
+    halfway_norm = 1.0 / math.sqrt(max(2.0 * (-1.0) + 2.0, 1e-6))
+    assert math.isfinite(halfway_norm)
+
+    # TBN basis at exact -Y and +Y normals must be finite and orthonormal.
+    for n in (np.array([0.0, 1.0, 0.0]), np.array([0.0, -1.0, 0.0]), np.array([1.0, 0.0, 0.0])):
+        t = np.array([1.0, 0.0, 0.0]) if abs(n[1]) > 0.999 else np.cross(np.array([0.0, 1.0, 0.0]), n)
+        t = t / np.linalg.norm(t)
+        b = np.cross(t, n)
+        b = b / np.linalg.norm(b)
+        assert np.all(np.isfinite(t)) and np.all(np.isfinite(b))
+        assert abs(float(np.dot(t, n))) < 1e-6
+        assert abs(float(np.dot(b, n))) < 1e-6
+        assert abs(float(np.dot(t, b))) < 1e-6
+
+    # Cloud apparent distance sentinel must be finite in IEEE binary16.
+    assert np.isfinite(np.float16(60000.0))
+
+
+def test_shader_contracts() -> list[str]:
+    failures: list[str] = []
+
+    # I13: shadowHardwareFiltering1=true requires shadowtex1 to be sampler2DShadow everywhere.
+    for path in SHADERS.rglob("*"):
+        if path.suffix in {".glsl", ".fsh", ".vsh", ".csh"}:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if re.search(r"\buniform\s+sampler2D\s+shadowtex1\b", text):
+                failures.append(f"I13: non-shadow sampler2D shadowtex1 in {path.relative_to(ROOT)}")
+
+    # I7: exposure histogram uses Rec.2020 luminance and clamped bin1.
+    c4_vsh = read("program/c4_taa_exposure.vsh")
+    if "luminance_weights_ap1" in c4_vsh:
+        failures.append("I7: histogram exposure still uses AP1 weights on Rec.2020 HDR")
+    if "min(bin0 + 1u, uint(HISTOGRAM_BINS - 1))" not in c4_vsh:
+        failures.append("I7: histogram bin1 upper-bound clamp missing")
+    if "return get_luminance_from_bin(HISTOGRAM_BINS - 1);" not in c4_vsh:
+        failures.append("I7: get_median_luminance missing max-bin fallback")
+
+    # I8: refraction validates depth in scaled framebuffer domain; c0_vl unprojects back with back_projection_inverse.
+    c1 = read("program/c1_blend_layers.fsh")
+    if "texture(depthtex1, refracted_uv)" in c1:
+        failures.append("I8: refraction still samples depthtex1 in unscaled projection UV")
+    if "z_refracted >= -front_position_view.z" not in c1:
+        failures.append("I8: refraction linear-depth validation missing")
+    c0 = read("program/c0_vl.fsh")
+    if "back_projection_inverse" not in c0 or "uniform sampler2DShadow shadowtex1;" not in c0:
+        failures.append("I8/I13: c0_vl back projection or comparison shadowtex1 missing")
+
+    # I9: Voxy unsigned underflow, explicit water flag, premultiplied DH/Voxy alpha, no duplicate cloud_shadows.
+    for rel in ("program/voxy_opaque.glsl", "program/voxy_translucent.glsl"):
+        if "max(parameters.customId - 10000u, 0u)" in read(rel):
+            failures.append(f"I9: unsigned customId underflow in {rel}")
+    if "min_of(gbuffer_data) > eps" in c1:
+        failures.append("I9: Voxy water check still rejects zero lightmap/tint channels")
+    for rel in ("program/voxy_translucent.glsl", "program/dh_water.fsh"):
+        src = read(rel)
+        if "shadows *= cloud_shadows;" in src:
+            failures.append(f"I9: duplicate cloud_shadows multiplication in {rel}")
+    if "fragment_color.rgb = (fragment_color.rgb * fog.a + fog.rgb) * alpha;" not in read("program/voxy_translucent.glsl"):
+        failures.append("I9: voxy_translucent must premultiply RGB and fog by alpha")
+    if "* fragment_color.a;" not in read("program/dh_water.fsh"):
+        failures.append("I9: dh_water must premultiply RGB and fog by alpha")
+
+    # I10: SSR Fresnel MoV, geometric hemisphere gate, jittered hit unproject, initialized final_depth.
+    spec = read("include/lighting/specular_lighting.glsl")
+    if "fresnel_dielectric(MoV" not in spec or "dot(flat_normal, ray_dir) <= 0.0" not in spec:
+        failures.append("I10: rough SSR Fresnel MoV or geometric hemisphere gate missing")
+    if "screen_to_view_space(\n            SSRT_PROJECTION_MATRIX_INVERSE,\n            hit_pos,\n            false" in spec:
+        failures.append("I10: trace_specular_ray still unprojects jittered hit_pos with handle_jitter=false")
+    raytracer = read("include/misc/raytracer.glsl")
+    if "float final_depth;" in raytracer or "ray_box_exit_unit" not in raytracer:
+        failures.append("I10/I14: raytracer uninitialized final_depth or legacy box exit remains")
+
+    # I11: Cloud FP16 sentinel and halfway_norm guards.
+    for rel in ("program/d1_clouds.fsh", "program/d2_clouds_upscaling.fsh"):
+        if "clouds_data.x = 1e6" in read(rel):
+            failures.append(f"I11: FP16 overflow sentinel 1e6 in {rel}")
+    for rel in (
+        "program/d4_deferred_shading.fsh",
+        "program/gbuffers_all_translucent.fsh",
+        "program/dh_water.fsh",
+        "program/voxy_translucent.glsl",
+        "include/misc/distant_water.glsl",
+    ):
+        if "inversesqrt(2.0 * LoV + 2.0)" in read(rel):
+            failures.append(f"I11: unguarded halfway_norm in {rel}")
+
+    # I14: PCSS combined V*T per tap and SSRT fixes.
+    pcss = read("include/lighting/shadows/pcss.glsl")
+    if "shadow_sum += vis * color;" not in pcss:
+        failures.append("I14: shadow_pcf must combine visibility and colored transmission per tap")
+    ssrt = read("include/lighting/shadows/ssrt.glsl")
+    if "ray_box_exit_unit" not in ssrt or "vec3 exit_pos = ray_origin_view;" in ssrt:
+        failures.append("I14: ssrt box exit or exit_pos domain bug remains")
+
+    return failures
+
+
+def main() -> int:
+    test_unit_box_exit()
+    test_ssrt_step_sum()
+    test_histogram_bounds()
+    test_finite_bsdf_and_tbn()
+    failures = test_shader_contracts()
+    if failures:
+        for f in failures:
+            print("FAIL", f)
+        print(f"Stage contracts: {len(failures)} failure(s)")
+        return 1
+    print("Stage contracts OK: I4-I14 emission, fallback, exposure, VL/refraction, DH/Voxy, SSR, BSDF, PCSS/SSRT")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

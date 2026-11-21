@@ -24,6 +24,22 @@ current voxel data, and both proposals use the same bounded traversal. The
 implementation notes record supported shapes, sample weighting, the headless
 reference results and the Iris comparison procedure. [Raw transport implementation](lighting-raw-transport.md#implementation) · [Iris emitter retest](../testing/debug_views.md#finite-emitter-retest)
 
+The independent stage-contract milestone repairs the remaining cross-stage
+contracts (I4, I5, I7–I11, I13, I14): outgoing surface emission `Le` is added
+once outside diffuse albedo remodulation; forward translucent callers share the
+deterministic diffuse coverage fallback; histogram auto-exposure uses Rec.2020
+luminance with clamped bin bounds; volumetric fog samples `shadowtex1` through
+a comparison `sampler2DShadow` matching `shadowHardwareFiltering1 = true` with
+independent front/back LoD depth and clamped shadow reads; refraction validates
+positive linear depth in the scaled framebuffer domain across vanilla and LoD
+providers; DH/Voxy translucents premultiply diffuse and fog by coverage alpha
+with unsigned-safe `customId` decoding and an explicit Voxy water flag; rough
+SSR uses shading `NoV`, microfacet `MoV` Fresnel, a geometric hemisphere gate,
+jitter-consistent hit unprojection, `-Y`-safe TBN, and initialized refinement
+depth; BSDF/halfway math and FP16 cloud distances are finite-guarded; and
+PCSS/SSRT combine `V * T` per tap with exact `[0, 1]^3` unit-box ray exit and
+corrected step/thickness/exit domains. [Stage contract test](../../tools/shadercheck/stage_contracts_test.py)
+
 ## Audit modules
 
 | Audit | Scope |

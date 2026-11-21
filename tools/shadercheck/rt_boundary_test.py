@@ -47,8 +47,12 @@ def main() -> int:
             failures.append(f"removed legacy path still exists: {rel}")
 
     diffuse = read("include/lighting/diffuse_lighting.glsl")
-    if diffuse.count("direct_lighting += material.emission * emission_scale;") != 1:
-        failures.append("material emission must be added exactly once in diffuse composition")
+    if diffuse.count("vec3 outgoing_emission = max0(material.emission) * (emission_scale * rcp_pi);") != 1:
+        failures.append("outgoing surface emission Le must be defined exactly once in diffuse composition")
+    if "+ outgoing_emission;" not in diffuse:
+        failures.append("outgoing surface emission Le must be added outside diffuse albedo modulation")
+    if "direct_lighting += material.emission" in diffuse:
+        failures.append("material emission must not be added before diffuse albedo multiplication")
     d4 = read("program/d4_deferred_shading.fsh")
     if "sample_rtgi_diffuse(" not in d4 or "texelFetch(rtgi_filtered_sampler" not in diffuse:
         failures.append("opaque diffuse must consume filtered RTGI")
@@ -60,6 +64,9 @@ def main() -> int:
         failures.append("coverage fallback leaked into traced transport")
     if "mix(fallback," not in gather:
         failures.append("indirect fallback must blend by receiver coverage")
+    forward_overload = diffuse.split("vec3 get_diffuse_lighting(", 2)[-1]
+    if "rtgi_fallback_radiance(light_levels)" not in forward_overload:
+        failures.append("forward translucent diffuse callers must use shared deterministic fallback")
     if "RT_AO_IN_DIRECT" not in diffuse or "diffuse *= sqr(ao);" not in diffuse:
         failures.append("configurable direct-light contact AO gate missing")
     if "light_color" not in diffuse or "SHADOW" not in diffuse:

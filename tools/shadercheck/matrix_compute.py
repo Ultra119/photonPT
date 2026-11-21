@@ -18,9 +18,13 @@ FILES = [
     ("/world0/deferred3_b.csh", "comp"),
     ("/world0/deferred3_c.csh", "comp"),
     ("/world0/deferred3_d.csh", "comp"),
+    ("/world0/deferred1.fsh", "frag"),
+    ("/world0/deferred2.fsh", "frag"),
     ("/world0/deferred3.fsh", "frag"),
     ("/world0/deferred4.fsh", "frag"),
+    ("/world0/composite.fsh", "frag"),
     ("/world0/composite1.fsh", "frag"),
+    ("/world0/composite4.vsh", "vert"),
     ("/world0/composite4.fsh", "frag"),
     ("/world0/final.fsh", "frag"),
     ("/world0/gbuffers_water.fsh", "frag"),
@@ -28,8 +32,10 @@ FILES = [
     ("/world0/shadow.fsh", "frag"),
     ("/world0/shadow.vsh", "vert"),
     ("/world-1/deferred4.fsh", "frag"),
+    ("/world-1/composite1.fsh", "frag"),
     ("/world-1/composite4.fsh", "frag"),
     ("/world1/deferred4.fsh", "frag"),
+    ("/world1/composite.fsh", "frag"),
     ("/world1/composite4.fsh", "frag"),
     ("/world0/gbuffers_textured.fsh", "frag"),
 ]
@@ -59,6 +65,8 @@ VARIANTS = {
     "clipmap_384": ["RT_CLIPMAP_SIZE=384"],
     "rt_ao_off": ["RT_AO_STRENGTH=0.00"],
     "rt_ao_8rays": ["RT_AO_RAYS=8", "RT_AO_RADIUS=2.00"],
+    "exposure_histogram": ["AUTO_EXPOSURE=AUTO_EXPOSURE_HISTOGRAM"],
+    "ssr_zero_refine": ["SSR_REFINEMENT_STEPS=0"],
 }
 
 def main():

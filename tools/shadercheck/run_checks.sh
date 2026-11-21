@@ -50,3 +50,5 @@ echo "== scene TAA and contact AO motion histories =="
 python3 tools/shadercheck/scene_history_test.py
 echo "== RTGI emitter index and MIS reference =="
 python3 tools/shadercheck/rtgi_emitter_test.py
+echo "== stage contracts (I4-I14) =="
+python3 tools/shadercheck/stage_contracts_test.py
