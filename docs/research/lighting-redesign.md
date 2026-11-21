@@ -40,6 +40,23 @@ depth; BSDF/halfway math and FP16 cloud distances are finite-guarded; and
 PCSS/SSRT combine `V * T` per tap with exact `[0, 1]^3` unit-box ray exit and
 corrected step/thickness/exit domains. [Stage contract test](../../tools/shadercheck/stage_contracts_test.py)
 
+`9879cef` and the Phase 6 tuning/release pass follow up on in-game Iris testing:
+fixing double-Reinhard TAA clipping and stationary edge ping-pong, smooth cloud
+disocclusion fallback, non-negative atmosphere post-processing, Russian Roulette
+firefly control (`b >= 1`, 0.35 floor), colored stained-glass sun bounce
+transmittance, energy-capped `SUN_INDIRECT_BOOST` (`<= 0.92` peak white bounce),
+grazing-angle continuity, and tinted hardcoded emission. Phase 6 merges the
+duplicate `RTGI_INTENSITY`/`RTGI_BRIGHTNESS` controls, prunes dead
+`GI_DEBUG_PROBE` and `VOXEL_CACHE_MULTIBOUNCE` keys, restores Iris boolean
+discovery for `AIR_FOG_COLORED_LIGHT_SHAFTS`, fixes `INFO=4` / `profile.extreme`
+across all shipped `.lang` files, enables `RTGI_SPATIAL_FALLBACK=1` on `low`
+and explicit `RTGI_EMITTER_SAMPLING` / `RTGI_MAX_RADIANCE=24.0` across all five
+quality tiers, aligns `tools/shadercheck/` tests (`properties_lint`,
+`rtgi_filter_test`, `rtgi_upsample_test`, `dda_test`, `matrix_compute`) with
+live contracts, and updates `docs/testing/{reference_scenes,debug_views}.md`
+plus `docs/pt_image_budget.md`. Hardware GPU timing captures on the RX 6800 XT
+anchor remain open for the final release benchmark run.
+
 ## Audit modules
 
 | Audit | Scope |

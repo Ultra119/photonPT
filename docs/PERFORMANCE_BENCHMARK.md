@@ -86,3 +86,12 @@ Key GPU passes:
 | **Ultra** | Native-RT Gameplay | `1.0x` | `2` | `2` | `256` (8 ch) | `2048` / `160m` | **14.74 ms** | **~68 FPS** | **62–68 FPS** on RX 6800 XT *(was `48.77 ms` / `20.5 FPS`)* |
 | **Extreme** | Best Quality PT | `1.0x` | `8` | `3` | `384` (12 ch) | `4096` / `192m` | **46.47 ms** | **~21.5 FPS** | **~45–58 FPS** (`35–60 FPS`) on RTX 5090 *(was `167+ ms` / `6 FPS`)* |
 
+---
+
+## 4. Post-Redesign Phase 6 Pipeline & VRAM Notes
+
+After the lighting redesign (`ffebbb8`–`9879cef` + Phase 6 tuning):
+- **Custom-image allocation:** 13 active production custom images per tier (14 with any active diagnostic image, always within Iris's 16-image limit). Nominal 1920×1080 VRAM totals are `62.82 MiB` (Low), `67.61 MiB` (Medium), `92.46 MiB` (High), `270.44 MiB` (Ultra), and `311.86 MiB` (Extreme); see [pt_image_budget.md](./pt_image_budget.md).
+- **Pipeline additions vs. Section 3 timings:** GPU emitter index build (`deferred_a`–`_g`, scaled to `RT_CLIPMAP_SIZE`), FP32 temporal mean/statistics banks, and `RTGI_SPATIAL_FALLBACK=1` on `low` (previously measured at `~0 ms` overhead while fixing freshly disoccluded 1-frame noise).
+- **Hardware re-capture status:** Section 3 timings above remain the pre-redesign RX 6800 XT baseline; a fresh warmed GPU timestamp capture (per `docs/research/lighting-redesign.md` performance gate) is pending an in-game RX 6800 XT run.
+

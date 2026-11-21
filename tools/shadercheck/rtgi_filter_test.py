@@ -21,7 +21,7 @@ def geometry_weight(delta, normal, tap_normal, footprint, max_chord):
     if similarity < 0.9 or delta @ delta > max_chord ** 2:
         return 0.0
     plane = max(abs(float(delta @ normal)), abs(float(delta @ tap_normal)))
-    tolerance = min(max(0.02 + 0.05 * footprint, 0.02), 0.0625)
+    tolerance = min(max(0.02 + 0.05 * footprint + 0.012 * float(np.linalg.norm(delta)), 0.02), 0.10)
     return (1.0 - smoothstep(tolerance, 2.0 * tolerance, plane)) * smoothstep(0.9, 0.98, similarity)
 
 
@@ -36,6 +36,19 @@ def check_planes():
             assert geometry_weight(d + 0.5 * normal, normal, normal, footprint, 1.5) == 0.0
             assert geometry_weight(4.5 * d, normal, normal, footprint, 1.5) == 0.0
             assert geometry_weight(d, normal, tangent, footprint, 1.5) == 0.0
+
+    # Extreme grazing angle (87 deg): 8-bit oct-normal quantization (~0.008 rad)
+    # across a foreshortened 3.5-block chord remains accepted, while a 0.5-block
+    # parallel layer is still strictly rejected.
+    grazing_theta = math.radians(87.0)
+    g_normal = np.array([math.sin(grazing_theta), 0.0, math.cos(grazing_theta)])
+    g_tangent = np.array([-math.cos(grazing_theta), 0.0, math.sin(grazing_theta)])
+    quant_angle = 0.008
+    q_normal = math.cos(quant_angle) * g_normal + math.sin(quant_angle) * g_tangent
+    q_normal /= np.linalg.norm(q_normal)
+    chord = 3.5 * g_tangent
+    assert geometry_weight(chord, g_normal, q_normal, 0.05, 6.0) > 0.9
+    assert geometry_weight(chord + 0.5 * g_normal, g_normal, q_normal, 0.05, 6.0) == 0.0
 
 
 def normalized_gather(values, positions, normals, center):

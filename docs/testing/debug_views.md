@@ -150,13 +150,18 @@ view, so a screenshot identifies itself:
 | History | cyan-blue |
 | Filtered | green |
 | Hit Source | magenta |
+| Direct Emitter Sample | warm gold |
 | History Rejected | white |
 | Voxel ID | cyan |
 | Voxel Light | yellow |
 | Voxel Albedo | grey |
-| Convergence | red-orange |
+| Variance | red-orange |
+| Voxel Coverage | light green |
+| Accumulated Samples | aqua |
+| Reset Reason | bright yellow |
+| Filter Convergence | royal blue |
 
-`gi_debug_test.py` now also asserts these nine colours are all distinct, since
+`gi_debug_test.py` asserts all 14 active swatch colours are distinct, since
 adding a view by copying an existing branch would otherwise silently give two
 views the same identity.
 
@@ -251,34 +256,40 @@ compare against `History`: the difference between them is everything the
 
 ### Hit Source · `GI_DEBUG_HIT`
 
-Per-ray estimator provenance, written by `rtgi_trace.csh` as the fraction of
-rays resolved by each path:
+Per-ray outcome proportions written by `rtgi_trace.csh` (3×3 box-smoothed for readability):
 
-- **Red** — unused, there is no screen-space GI partition
-- **Green** — voxel DDA
-- **Blue** — escaped to sky
+- **Green** — opaque voxel hit
+- **Blue** — ray exited the represented voxel volume
+- **Amber** — ray hit the per-bounce distance cap
+- **Red** — invalid observation (non-finite, step limit, or ray started trapped inside solid geometry)
 
-Proportions, not raw counts, so `RTGI_RAY_COUNT` does not change the colours.
+### Direct Emitter Sample · `GI_DEBUG_EMITTER`
 
-**Healthy:** green dominates wherever the clipmaps are populated, blue takes
-over in the open and on rays that escape the volume. Red anywhere means a
-provenance channel is being written without a matching estimator — there is no
-screen-space transport left to report. Black means the dispatch wrote nothing
-(off-viewport or sky pixel).
+Weighted explicit block-light proposal from the GPU emitter index before `RTGI_MAX_RADIANCE`:
+
+- **Tone-mapped RGB** — visible direct emitter contribution
+- **Dark red** — sampled candidate rejected by geometry, reach, or occlusion
+- **Black** — no emitter candidate in volume
 
 ### History Rejected · `GI_DEBUG_REJECT`
 
-The temporal pass's actual decision, recorded where the decision is made rather
-than re-derived:
+Point-sampled temporal footprint acceptance written by `rtgi_temporal.csh`:
 
-- **Red** — history discarded (disocclusion or depth mismatch)
-- **Yellow** — history accepted
-- **Black** — no history to compare against (reprojected off-screen)
+- **Green** — surviving compatible history footprint weight
+- **Red** — discarded history footprint weight on visible surfaces
+- **Yellow** — partial support (mix of surviving and discarded taps)
+- **Black** — sky or uncovered surface
 
-**Healthy:** solid yellow on a still camera. Panning the camera should show a
-red band on newly exposed surfaces, tracking the disocclusion. Persistent red on
-static geometry means the depth tolerance is too tight and the image will
-never converge.
+**Healthy:** solid green on a still camera. Panning shows red/yellow bands on newly exposed surfaces tracking disocclusion. Persistent red on static geometry indicates a registration or geometry-gate failure.
+
+### Voxel Coverage · `GI_DEBUG_COVERAGE`
+
+Single-volume voxel coverage at the visible opaque surface:
+
+- **Bright red** — inside volume bounds with a populated voxel record
+- **Dark red** — inside volume bounds with no voxel record (air / excluded block)
+- **Yellow tint** — within 2 blocks of the horizontal or vertical volume boundary
+- **Magenta** — outside the grid-snapped voxel volume (`RT_CLIPMAP_SIZE × min(RT_CLIPMAP_SIZE, 128) × RT_CLIPMAP_SIZE`)
 
 ### Voxel ID · `GI_DEBUG_VOXEL_ID`
 
@@ -294,91 +305,58 @@ always distinguishable.
 wall. Holes reveal exclusions in `should_voxelize` directly (for example water,
 which is deliberately not voxelized).
 
-Note that this is what makes "GI occluders are missing here" diagnosable: if a
-wall shows black in this view, rays pass through it in every other view too.
-
 ### Voxel Light · `GI_DEBUG_VOXEL_LIGHT`
 
+- **Tone-mapped emission** — emissive block
 - **Red** — block light (0–15 quantised to 0–1)
 - **Green** — sky light (0–15 quantised to 0–1)
-
-**Healthy:** a smooth gradient away from lamps (red) and a sky-light gradient
-away from openings (green). A hard step in the middle of open air means the
-light field was never propagated there.
 
 ### Voxel Albedo · `GI_DEBUG_VOXEL_ALBEDO`
 
 The colour the voxel stores, decoded from RGB555 and gamma-encoded.
 
-**Healthy:** red wool reads red, grass reads green, stone reads grey. Everything
-grey, or colours that are systematically wrong, means the palette fallback is
-being hit and `block.properties` / `light_colors.glsl` is not matching the
-blocks in the scene. Quantisation to 5 bits per channel is expected and shows
-as slight banding in smooth gradients — that is the storage format, not a bug.
+### Variance · `GI_DEBUG_VARIANCE`
 
-### Convergence · `GI_DEBUG_VARIANCE`
+Heatmap of the relative standard error of the temporal mean, computed from the FP32 statistics bank (`rtgi_mean_variance(stats) = V * Q / (1 - Q)`):
 
-Diverging colour map of the disagreement between this frame's raw estimate and
-the accumulated history:
+- **Blue → Green** — low relative standard error (converged)
+- **Yellow → Red** — high relative standard error (fresh or noisy regions)
 
-- **Grey** — they agree
-- **Red** — the new estimate is brighter
-- **Blue** — darker
+### Accumulated Samples · `GI_DEBUG_SPP`
 
-**This is not a variance.** This pack has no variance estimate (plan item B9);
-there is no per-pixel second moment stored anywhere, so a variance view would
-have to invent one. What is shown is *temporal spread*, which answers the
-practical question behind the convergence criterion ("is the estimator settling,
-or does it depend on where the camera is?") for a static camera.
+History support in ray equivalents (`age * RTGI_RAY_COUNT / RTGI_SPP_CAP`), ramping from dark blue (fresh) to warm gold (at `RTGI_SPP_CAP`).
 
-**Healthy:** settles toward grey within a few seconds of a still camera. Colour
-that persists no matter how long you wait means the estimator is view-dependent
-and will never converge — which is precisely the feedback-loop symptom (B1) that
-Stage 3 exists to remove. For population statistics use `DEBUG_VIEW_HISTOGRAM`,
-which samples the actual image.
+### Reset Reason · `GI_DEBUG_RESET`
 
-### Spatial filter · `GI_DEBUG_BYPASS`
+Point-sampled per-texel temporal state diagnostic from `rtgi_state_img` (allocated only when selected):
 
-Shows how much of the a-trous pyramid each pixel is actually paying for. The two
-wide passes (stride 8 and stride 4, the ones with a ±16-texel footprint) are
-faded out by `convergence = count_ramp * se_gate`, and the two gates ask
-different questions:
+- **Dark slate** — normal accumulation (`rtgi_reset_none`)
+- **Dark grey** — sky
+- **Purple** — reprojected off-screen
+- **Red** — geometry/material mismatch (disocclusion)
+- **Blue** — first-person hand
+- **Teal** — uncovered / LoD surface
+- **Magenta** — invalid raw observation
+- **Light grey** — first frame / incompatible frame epoch
+- **Orange** — sustained lighting change confirmed (`rtgi_reset_adaptive`)
 
-- **Blue** — wide passes off. The pixel keeps its own value, so the image here
-  is as sharp as the estimator allows.
-- **Red** — wide passes on because the *standard error* gate is shut. The pixel
-  has plenty of history but its estimate is still moving, which in practice
-  means a heavy-tailed emitter term: a small bright source the ray hits rarely
-  and hard. The wide blur is that term's only estimator.
-- **Grey** — wide passes on because the *count* ramp is low. Not enough history
-  yet; this is what a fresh or fast-moving surface looks like.
+### Filter Convergence · `GI_DEBUG_BYPASS`
 
-Read it next to `GI_DEBUG_VARIANCE`. A lava pool should be a red island in a blue
-field. A field that stays grey is the temporal pass resetting every frame, which
-`GI_DEBUG_RESET` will name. A field that stays red at a full sample count is the
-firefly term, which no amount of filtering can converge — only sampling the
-emitter properly (P6) removes it.
+Visualizes the combined sample-count ramp and relative standard-error gate from the FP32 temporal statistics:
+
+- **Blue** — converged (high sample count and low standard error)
+- **Red** — high standard error despite accumulated samples (remaining variance)
+- **Grey** — fresh or recently disoccluded surface (low sample count)
 
 ## What is not implemented
 
 - **Per-pass GPU timings.** GL timer queries are not exposed to shader packs, so
-  a pack cannot measure its own pass cost. Use Iris's built-in profiler (the
-  Spark/Iris debug screen) instead. Adding a fake in-shader timer that reads
-  `frameTimeCounter` would measure frame rate, not pass cost, and would be
-  mistaken for the latter.
-- **Variance.** See above.
-- **Screenshots.** See below.
+  use Iris's built-in profiler / RenderDoc / AMD Radeon GPU Profiler instead.
 
 ## Capturing reference images
 
-Once per release, with the canonical scenes from `RTGI_IMPLEMENTATION_PLAN.md`
-§8.3:
+Once per release, with the scenes in [reference_scenes.md](reference_scenes.md):
 
-1. Load the scene, stand still, and let the pack settle for ~120 frames.
-2. Set `DEBUG_VIEW = GI Buffers`, then step through every `GI_DEBUG` value.
-3. Save each as `docs/testing/img/gi_debug_<view>.png`.
-4. Repeat the Convergence and History Rejected views while panning, since those
-   two are only meaningful in motion.
-
-The white-room scene is the reference for `Hit Source` and `Voxel Albedo`; a
-sealed cave is the reference for `Voxel Light` (it should read zero green).
+1. Load the scene, stand still, and let the pack settle for ~128 frames.
+2. Set `DEBUG_VIEW = GI Buffers`, then step through the relevant `GI_DEBUG` views.
+3. Repeat `History Rejected`, `Reset Reason`, and `Filtered` while panning and strafing.

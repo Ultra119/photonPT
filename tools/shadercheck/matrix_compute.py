@@ -67,6 +67,16 @@ VARIANTS = {
     "rt_ao_8rays": ["RT_AO_RAYS=8", "RT_AO_RADIUS=2.00"],
     "exposure_histogram": ["AUTO_EXPOSURE=AUTO_EXPOSURE_HISTOGRAM"],
     "ssr_zero_refine": ["SSR_REFINEMENT_STEPS=0"],
+    "profile_low": [
+        "RTGI_RESOLUTION=1", "RTGI_RAY_COUNT=1", "PT_BOUNCES=1", "RT_CLIPMAP_SIZE=96",
+        "RT_AO_STRENGTH=0.00", "RT_AO_RAYS=2", "!SHADOW_COLOR", "!SHADOW_VPS",
+        "!SHADOW_SSRT", "!VL", "!ENVIRONMENT_REFLECTIONS", "!PHYSICAL_BSDF_ENERGY_COMP",
+    ],
+    "profile_extreme": [
+        "RTGI_RESOLUTION=2", "RTGI_RAY_COUNT=8", "PT_BOUNCES=3", "RT_CLIPMAP_SIZE=384",
+        "RTGI_VOXELIZE_ENTITIES=1", "RT_AO_STRENGTH=1.00", "RT_AO_RAYS=8",
+        "AIR_FOG_COLORED_LIGHT_SHAFTS", "WATER_CAUSTICS", "SSR_RAY_COUNT=4",
+    ],
 }
 
 def main():

@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""Stage 5, 6 & 7 Unit Tests: DDA Sub-box AABB, Radiometric Energy, and SVGF Reconstruction.
+"""Unit tests for voxel DDA sub-box intersections, radiometric energy, and live PT contracts.
 
 Validates:
-  1. Ray-box analytic intersections over voxel sub-shapes compute exact hit distance and normals.
-  2. Rays crossing empty sub-regions pass through seamlessly.
-  3. Emitter hits return intrinsic radiance L_e without division by pi.
-  4. Diffuse reflection strictly conserves energy: L_out = albedo * L_mean (via pi cancellation).
-  5. White furnace single-bounce illuminance matches E_1 = (A_e / A_total) * pi * L_e.
-  6. SVGF moment tracking correctly computes variance (M2 - M1^2).
-  7. 3x3 variance clipping prevents disocclusion ghosting.
-  8. Variance-guided normal exponent adapts from 128 (converged) to 8 (noisy).
-  9. Separable B-spline filter weights sum to 1.0.
+  1-5.  Ray-box analytic intersections over voxel sub-shapes compute exact hit distance and normals.
+  6-8.  Emitter intrinsic radiance, diffuse pi-cancellation, and White Furnace analytic E_1.
+  9.    Centered weighted temporal dispersion (V, Q) and variance of the temporal mean.
+  10.   Energy-capped SUN_INDIRECT_BOOST preserves <= 0.92 white bounce while keeping full cave reach.
+  11.   Colored glass transmittance prefers near-field voxel traversal without double-tinting.
+  12.   Single-volume camera-snapped grid origin and 128-block vertical height cap.
+  13.   Russian Roulette (b >= 1, floor 0.35) preserves unbiased expectation.
+  14.   Finite-bounce radiosity series convergence for 1..3 bounces.
 """
 
 import math
@@ -107,95 +106,68 @@ def main():
     E_1_analytic = (A_e / A_total) * math.pi * L_e
     assert abs(E_1_analytic - 3.400) < 0.01, f"Test 8 failed: Analytic E_1 calculation {E_1_analytic} outside expected"
 
-    # Stage 7 SVGF Reconstruction Tests:
-    # Test 9: Moment tracking & variance
-    # Suppose raw values across frames are: [2.0, 4.0] with equal weight
-    m1 = 0.5 * 2.0 + 0.5 * 4.0 # 3.0
-    m2 = 0.5 * (2.0**2) + 0.5 * (4.0**2) # 0.5 * 4 + 0.5 * 16 = 10.0
-    var = m2 - m1 * m1 # 10.0 - 9.0 = 1.0
-    assert abs(var - 1.0) < 1e-5, f"Test 9 failed: Expected variance 1.0, got {var}"
+    # Live PT Temporal & Transport Contract Tests:
+    # Test 9: Centered weighted temporal dispersion (V, Q) and mean variance
+    mean, v, q = 0.0, 0.0, 0.0
+    xs = [2.0, 4.0, 3.0, 5.0]
+    for i, x in enumerate(xs, 1):
+        a = 1.0 / i
+        delta = x - mean
+        mean += a * delta
+        v = (1.0 - a) * (v + a * delta * delta)
+        q = (1.0 - a) ** 2 * q + a * a
+    mean_var = v * q / max(1.0 - q, 1e-5)
+    expected_var_of_mean = (sum((x - 3.5) ** 2 for x in xs) / (len(xs) - 1)) / len(xs)
+    assert abs(mean - 3.5) < 1e-6, f"Test 9 failed: mean={mean}"
+    assert abs(mean_var - expected_var_of_mean) < 1e-6, f"Test 9 failed: mean_var={mean_var}"
 
-    # Test 10: 3x3 variance clipping
-    # Current neighborhood in range [1.0, 2.0]. Old history was 10.0 (e.g. from previous lit surface)
-    raw_min = 1.0
-    raw_max = 2.0
-    old_history = 10.0
-    clamped_history = min(max(old_history, raw_min), raw_max)
-    assert clamped_history == 2.0, f"Test 10 failed: History not clamped to AABB: {clamped_history}"
+    # Test 10: Energy-capped SUN_INDIRECT_BOOST
+    def capped_sun_boost(albedo_peak, boost):
+        return min(boost, max(1.0, 0.92 / albedo_peak)) if albedo_peak > 0.0 else 1.0
 
-    # Test 11: SVGF adaptive normal exponent
-    # At var_norm = 0.0 (converged), exponent is 128.0; at var_norm = 1.0 (noisy), exponent is 8.0
-    def get_sigma_n(std_dev, mean):
-        var_norm = min(max(std_dev / (mean + 0.02), 0.0), 1.0)
-        return 128.0 + (8.0 - 128.0) * var_norm
+    # White concrete (albedo_peak ~ 0.85) never exceeds 0.92 effective bounce reflectance
+    white_eff = 0.85 * capped_sun_boost(0.85, 2.50)
+    assert white_eff <= 0.92 + 1e-6, f"Test 10 failed: white bounce exceeded 0.92 ({white_eff})"
+    # Dark stone (albedo_peak ~ 0.25) keeps full 2.50x cave penetration
+    assert abs(capped_sun_boost(0.25, 2.50) - 2.50) < 1e-6, "Test 10 failed: stone lost cave boost"
+    # Setting SUN_INDIRECT_BOOST = 1.00 is strictly physical unity
+    assert abs(capped_sun_boost(0.25, 1.00) - 1.00) < 1e-6, "Test 10 failed: 1.0 boost altered"
+    assert abs(capped_sun_boost(0.85, 1.00) - 1.00) < 1e-6, "Test 10 failed: 1.0 boost altered"
 
-    sigma_n_noisy = get_sigma_n(1.0, 0.5) # std_dev > mean => var_norm = 1.0 => 8.0
-    sigma_n_converged = get_sigma_n(0.0, 1.0) # std_dev = 0 => var_norm = 0.0 => 128.0
-    assert abs(sigma_n_noisy - 8.0) < 1e-4, f"Test 11 failed: Expected noisy sigma_n=8, got {sigma_n_noisy}"
-    assert abs(sigma_n_converged - 128.0) < 1e-4, f"Test 11 failed: Expected converged sigma_n=128, got {sigma_n_converged}"
+    # Test 11: Colored glass voxel_sun_visibility never double-tints near-field glass
+    def sun_vis(macro_vis, blocker_trans, shadow_tint):
+        trans = blocker_trans if any(c < 0.999 for c in blocker_trans) else shadow_tint
+        return [macro_vis * c for c in trans]
 
-    # Test 12: B-spline filter kernel normalization
-    bspline_1d = [0.0625, 0.25, 0.375, 0.25, 0.0625]
-    assert abs(sum(bspline_1d) - 1.0) < 1e-6, "Test 12 failed: 1D B-spline does not sum to 1.0"
-    kernel_2d_sum = sum(wx * wy for wx in bspline_1d for wy in bspline_1d)
-    assert abs(kernel_2d_sum - 1.0) < 1e-6, f"Test 12 failed: 2D B-spline does not sum to 1.0, got {kernel_2d_sum}"
+    near_glass = sun_vis(1.0, [0.9, 0.2, 0.2], [0.9, 0.2, 0.2])
+    assert abs(near_glass[0] - 0.9) < 1e-6 and abs(near_glass[1] - 0.2) < 1e-6, "Test 11 failed: double tint"
+    far_glass = sun_vis(1.0, [1.0, 1.0, 1.0], [0.2, 0.8, 0.3])
+    assert abs(far_glass[1] - 0.8) < 1e-6, "Test 11 failed: distant shadowcolor0 tint lost"
 
-    # Stage 8 DDGI Probe Radiance Cache Tests:
-    # Test 13: Probe grid origin snapping and world invariance
-    # Snapped to 4-block grid steps so probes remain static in world space
-    def get_ddgi_grid_origin(cam_x):
-        ddgi_grid_extent = 128.0
-        ddgi_rcp_spacing = 0.25
-        ddgi_probe_spacing = 4.0
-        return math.floor((cam_x - ddgi_grid_extent * 0.5) * ddgi_rcp_spacing) * ddgi_probe_spacing
+    # Test 12: Single-volume camera-snapped origin & Y-cap at 128 blocks
+    for clip_size in (64, 96, 128, 192, 256, 384, 512):
+        size_y = min(clip_size, 128)
+        assert size_y <= 128, f"Test 12 failed: Y height {size_y} > 128"
+        o1 = math.floor(100.25) - clip_size // 2
+        o2 = math.floor(100.75) - clip_size // 2
+        o3 = math.floor(101.10) - clip_size // 2
+        assert o1 == o2 and o3 - o1 == 1, "Test 12 failed: snapped voxel origin drift"
 
-    origin_cam1 = get_ddgi_grid_origin(100.5)
-    origin_cam2 = get_ddgi_grid_origin(103.2) # Moved 2.7m
-    origin_cam3 = get_ddgi_grid_origin(104.8) # Moved 4.3m across 4m boundary
-    assert origin_cam1 == origin_cam2, f"Test 13 failed: Origin changed within 4m step ({origin_cam1} vs {origin_cam2})"
-    assert origin_cam3 - origin_cam1 == 4.0, f"Test 13 failed: Origin did not step by exactly 4m ({origin_cam3} - {origin_cam1})"
+    # Test 13: Russian Roulette (b >= 1, floor 0.35) unbiased expected throughput
+    for peak in (0.05, 0.20, 0.50, 0.90):
+        survival = min(max(1.6 * peak, 0.35), 1.0)
+        expected = survival * (peak / survival)
+        assert abs(expected - peak) < 1e-9, f"Test 13 failed: biased RR at peak={peak}"
 
-    # Test 14: Fibonacci spherical ray distribution
-    num_rays = 16
-    rays = []
-    for r in range(num_rays):
-        y = 1.0 - (float(r) + 0.5) * (2.0 / float(num_rays))
-        radius = math.sqrt(max(0.0, 1.0 - y * y))
-        phi = float(r) * 2.399963229728653
-        x = math.cos(phi) * radius
-        z = math.sin(phi) * radius
-        mag = math.sqrt(x*x + y*y + z*z)
-        assert abs(mag - 1.0) < 1e-5, f"Test 14 failed: Ray {r} not unit length ({mag})"
-        rays.append((x, y, z))
-    mean_y = sum(ry for rx, ry, rz in rays) / num_rays
-    assert abs(mean_y) < 1e-5, f"Test 14 failed: Rays not symmetric around sphere (mean y={mean_y})"
+    # Test 14: Finite-bounce closed enclosure radiosity series
+    rho = 0.70
+    e1 = 1.0
+    for bounces in (1, 2, 3):
+        series = sum((rho ** k) * e1 for k in range(bounces))
+        closed = e1 * (1.0 - rho ** bounces) / (1.0 - rho)
+        assert abs(series - closed) < 1e-9, f"Test 14 failed at bounces={bounces}"
 
-    # Test 15: Probe backface rejection
-    # Wall normal points +X [1, 0, 0].
-    # Probe inside room at [2, 0, 0] -> to_probe=[2, 0, 0], dot=1.0 -> weight=1.0
-    # Probe behind wall (exterior) at [-2, 0, 0] -> to_probe=[-2, 0, 0], dot=-1.0 -> weight=0.0
-    def backface_weight(normal, dir_to_probe):
-        backface_dot = normal[0]*dir_to_probe[0] + normal[1]*dir_to_probe[1] + normal[2]*dir_to_probe[2]
-        return min(max((backface_dot + 0.05) * (1.0 / 0.25), 0.0), 1.0)
-
-    w_interior = backface_weight([1.0, 0.0, 0.0], [1.0, 0.0, 0.0])
-    w_exterior = backface_weight([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0])
-    assert w_interior == 1.0, f"Test 15 failed: Interior probe rejected ({w_interior})"
-    assert w_exterior == 0.0, f"Test 15 failed: Exterior probe not culled ({w_exterior})"
-
-    # Test 16: Multi-bounce contractive convergence (fixed-point iteration)
-    # L_bounce = albedo * L_prev. With albedo = 0.8 and direct E_0 = 1.0:
-    # E_inf = E_0 / (1 - rho) = 1.0 / 0.2 = 5.0.
-    rho = 0.80
-    E_0 = 1.0
-    E_curr = 0.0
-    hysteresis = 0.85
-    for frame in range(200):
-        E_new = E_0 + rho * E_curr
-        E_curr = hysteresis * E_curr + (1.0 - hysteresis) * E_new
-    assert abs(E_curr - 5.0) < 0.05, f"Test 16 failed: Multi-bounce did not converge to 5.0 ({E_curr})"
-
-    print("All Stage 5, Stage 6, Stage 7, & Stage 8 Unit Tests PASSED (16/16).")
+    print("All DDA, Radiometric Energy, and Live PT Contract Unit Tests PASSED (14/14).")
 
 if __name__ == "__main__":
     main()

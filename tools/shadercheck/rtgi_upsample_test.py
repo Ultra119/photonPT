@@ -98,6 +98,18 @@ def check_scene():
             assert upsample(sampled, positions, normals, same_material, valid,
                             (w - 1, h - 1), (w, h), 1.5, fallback) == fallback
 
+    # Extreme grazing wall (cos ~ 0.02 -> foreshortened chord up to ~3.5 blocks)
+    # must stay accepted at max_chord = 6.0 instead of dropping to fallback.
+    g_w, g_h = 32, 16
+    gy, gx = np.mgrid[0:g_h, 0:g_w]
+    g_pos = np.stack((np.zeros_like(gx, dtype=float), 0.1 * gy, -4.0 - 1.5 * gx), axis=-1)
+    g_norm = np.broadcast_to(np.array([1.0, 0.0, 0.0]), (*gx.shape, 3))
+    g_mat = np.zeros_like(gx)
+    g_rad = np.full((g_h // 2, g_w // 2), 2.5)
+    g_val = np.ones_like(g_rad, dtype=bool)
+    res = upsample(g_rad, g_pos, g_norm, g_mat, g_val, (g_w // 2, g_h // 2), (g_w, g_h), 6.0, fallback)
+    assert abs(res - 2.5) < 1e-6
+
 
 def check_wiring():
     diffuse = (SHADERS / "include/lighting/diffuse_lighting.glsl").read_text(encoding="utf-8")

@@ -28,8 +28,9 @@ KNOWN_DUPLICATE_KEYS = {
 }
 
 RTGI_SCREEN_OPTIONS = [
+    "PT_BOUNCES",
     "RTGI_INTENSITY",
-    "RTGI_BRIGHTNESS",
+    "SUN_INDIRECT_BOOST",
     "RT_AO_STRENGTH",
     "RTGI_VOXELIZE_ENTITIES",
     "RTGI_EMITTER_SAMPLING",
@@ -102,6 +103,9 @@ DEAD_OPTIONS = [
     "RT_REFLECTIONS",
     "VOXEL_VOLUME_SIZE",
     "VOXEL_VOLUME_CENTER",
+    "RTGI_BRIGHTNESS",
+    "VOXEL_CACHE_MULTIBOUNCE",
+    "GI_DEBUG_PROBE",
 ]
 
 EXPECTED_CUSTOM_IMAGES = [
@@ -494,6 +498,40 @@ def check_orphan_options(properties: str, settings: str) -> tuple[list[str], lis
     return errors, warnings
 
 
+def check_iris_boolean_discovery(properties: str, settings: str) -> list[str]:
+    """Ensure every boolean settings.glsl option exposed in menus or profiles
+    has at least one `#ifdef`/`#ifndef` in GLSL so Iris discovers it."""
+    errors: list[str] = []
+    booleans: set[str] = set()
+    for line in settings.splitlines():
+        m = re.match(r"^\s*(?://\s*)?#define\s+([A-Za-z_]\w*)\s*(?://.*)?$", line)
+        if m and not m.group(1).endswith("_INCLUDED"):
+            booleans.add(m.group(1))
+
+    referenced = set(_menu_option_tokens(properties))
+    for line in properties.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("profile.") or "=" not in stripped:
+            continue
+        for raw in stripped.split("=", 1)[1].split():
+            tok = raw.lstrip("!").split("=", 1)[0]
+            if re.fullmatch(r"[A-Za-z_]\w*", tok):
+                referenced.add(tok)
+
+    exposed_booleans = sorted(booleans & referenced)
+    if not exposed_booleans:
+        return errors
+
+    all_glsl = "\n".join(text for _, text in _shader_sources())
+    for opt in exposed_booleans:
+        if not re.search(rf"(?m)^\s*#\s*ifn?def\s+{re.escape(opt)}\b", all_glsl):
+            errors.append(
+                f"boolean option {opt} is exposed in shaders.properties without "
+                "any #ifdef/#ifndef in GLSL (Iris will fail to discover it)"
+            )
+    return errors
+
+
 def read_settings_defines() -> dict[str, str]:
     defs: dict[str, str] = {}
     for line in (SHADERS / "settings.glsl").read_text(encoding='utf-8', errors='replace').splitlines():
@@ -624,9 +662,19 @@ def main() -> int:
     if "LIGHTING_MODE" in screen_line:
         errors.append("LIGHTING_MODE must not be a raytracing menu switch (profiles own it)")
     property_lines = preprocessed.splitlines()
+    raw_lines = properties.splitlines()
     for profile_key in PT_QUALITY_TIERS:
         if not any(line.strip().startswith(f"{profile_key} ") for line in property_lines):
             errors.append(f"missing PT quality tier profile: {profile_key}")
+            continue
+        raw_profile = next(
+            (line.strip() for line in raw_lines if line.strip().startswith(f"{profile_key} ")),
+            "",
+        )
+        if "RTGI_EMITTER_SAMPLING" not in raw_profile:
+            errors.append(f"profile {profile_key} does not explicitly set RTGI_EMITTER_SAMPLING")
+        if "RTGI_MAX_RADIANCE=" not in raw_profile:
+            errors.append(f"profile {profile_key} does not explicitly set RTGI_MAX_RADIANCE=")
     for profile_key in REMOVED_MODE_PROFILES:
         if any(line.strip().startswith(f"{profile_key} ") for line in property_lines):
             errors.append(f"RT/PT split profile must be removed: {profile_key}")
@@ -641,6 +689,7 @@ def main() -> int:
     orphan_errors, orphan_warnings = check_orphan_options(properties, settings)
     errors.extend(orphan_errors)
     warnings.extend(orphan_warnings)
+    errors.extend(check_iris_boolean_discovery(properties, settings))
 
     image_errors, image_warnings = check_image_directives(
         properties, preprocessed, read_settings_defines()
