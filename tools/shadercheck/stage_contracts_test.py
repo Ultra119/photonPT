@@ -169,6 +169,41 @@ def test_shader_contracts() -> list[str]:
     if "ray_box_exit_unit" not in ssrt or "vec3 exit_pos = ray_origin_view;" in ssrt:
         failures.append("I14: ssrt box exit or exit_pos domain bug remains")
 
+    # TAA: no double Reinhard in neighborhood_clipping, proper RENDERTARGETS order.
+    c4_fsh = read("program/c4_taa_exposure.fsh")
+    if "e = rgb_to_ycocg(reinhard(e));" in c4_fsh:
+        failures.append("TAA: neighborhood_clipping must not apply reinhard() twice to current_color")
+    if c4_fsh.find("/* RENDERTARGETS: 0,5 */") > c4_fsh.find("/* RENDERTARGETS: 0,5,19 */"):
+        failures.append("TAA: base RENDERTARGETS 0,5 must precede #ifdef TAA RENDERTARGETS 0,5,19")
+
+    # Clouds: smooth disocclusion fallback, no history.z blue corruption, D3 always writes cloud occluder depth.
+    d2 = read("program/d2_clouds_upscaling.fsh")
+    if "history.z = ambient_scattering;" in d2 or "current_smooth" not in d2:
+        failures.append("Clouds: d2_clouds_upscaling must use smooth fallback and write history_data.z on disocclusion")
+    d3 = read("program/d3_ao.fsh")
+    if d3.find("ambient_history_data.x =") > d3.find("if (RT_AO_STRENGTH <= 0.0"):
+        failures.append("Clouds/AO: d3_ao must write cloud occluder depth before RT_AO_STRENGTH early exit")
+
+    # Sunlight RTGI: non-negative atmosphere post-processing, sanitized sky_map, colored glass bounce, grazing chord.
+    atmo = read("include/sky/atmosphere.glsl")
+    if "return max0(atmosphere);" not in atmo:
+        failures.append("RTGI/Sky: atmosphere_post_processing must clamp negative saturation-boost channels")
+    pt = read("include/lighting/rt/path_trace.glsl")
+    if "vec3 voxel_sun_visibility(" not in pt or "blocker.transmittance" not in pt:
+        failures.append("RTGI/Glass: voxel_sun_visibility must propagate colored transmittance")
+    if "min(SUN_INDIRECT_BOOST, max(1.0, 0.92 / albedo_peak))" not in pt:
+        failures.append("RTGI/Sun: SUN_INDIRECT_BOOST must be energy-capped against albedo_peak")
+    for rel in (
+        "program/rtgi/rtgi_temporal.csh",
+        "program/rtgi/rtgi_filter.csh",
+        "include/lighting/diffuse_lighting.glsl",
+    ):
+        if "0.15);" in read(rel):
+            failures.append(f"RTGI/Grazing: grazing clamp 0.15 still present in {rel}")
+    mat = read("include/surface/material.glsl")
+    if "albedo_sqrt" in mat or "vec3(0.75) * isolate_hue" in mat or "vec3(0.20) * (0.1 + 0.9 * hsl.z)" in mat:
+        failures.append("I4: hardcoded emission in material.glsl must be tinted with material.albedo")
+
     return failures
 
 
