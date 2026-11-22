@@ -87,6 +87,21 @@ spatial reuse with exact symmetric reconnection Jacobians (`0.1 <= |J| <= 10`)
 and live visibility/glass transmittance before combining with ReSTIR DI and
 writing `rtgi_raw_img`. [ReSTIR DI](../../shaders/include/lighting/rt/rtgi_restir.glsl) · [ReSTIR GI](../../shaders/include/lighting/rt/rtgi_restir_gi.glsl) · [Spatial pass](../../shaders/program/rtgi/rtgi_restir_spatial.csh) · [ReSTIR test](../../tools/shadercheck/rtgi_restir_test.py)
 
+The World-Space Residual Radiance Cache milestone (`RTGI_WORLD_CACHE`, enabled
+on `medium`–`extreme`) adds a face-oriented 65,536-slot spatial hash radiance
+cache in fixed Iris SSBO `bufferObject.1` (32 B/slot = 2.00 MiB, 0 custom
+images). Keyed by unwrapped world block coordinate (`cameraPositionInt`) and
+axis face (`0..5`), opposite faces of 1-block walls stay completely isolated.
+`deferred1_a` (`path_trace.glsl`) reads `bufferObject.1` read-only at the
+terminal path bounce (`b == PT_BOUNCES - 1`) to supply infinite multi-bounce
+`D_block + D_indirect` (excluding direct sunlight evaluated per-hit with
+sub-block shadows and capping bounce reflectance at `0.88` for strict energy
+closure). `deferred1_b` deposits finalized receiver `D_gi(x0)` with overflow-safe
+fixed-point atomics and `rtgi_guide_emitter_changed` reset propagation, and
+`deferred1_c` (`rtgi_world_cache_resolve.csh`) resolves per-frame means,
+fast-adapts on lighting changes, and evicts slots idle for 64 frames.
+[World cache](../../shaders/include/lighting/rt/rtgi_world_cache.glsl) · [Resolve pass](../../shaders/program/rtgi/rtgi_world_cache_resolve.csh) · [World cache test](../../tools/shadercheck/rtgi_world_cache_test.py)
+
 ## Audit modules
 
 | Audit | Scope |

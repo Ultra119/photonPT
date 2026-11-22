@@ -402,8 +402,8 @@ def check_shaders_and_properties():
     enabled = preprocess_properties({"RTGI_RESOLUTION": "1"})
     disabled_di = preprocess_properties({}, {"RTGI_RESTIR_DI"})
     disabled_gi = preprocess_properties({}, {"RTGI_RESTIR_GI"})
-    disabled_both = preprocess_properties({}, {"RTGI_RESTIR_DI", "RTGI_RESTIR_GI"})
-    disabled_emitter_and_gi = preprocess_properties({}, {"RTGI_EMITTER_SAMPLING", "RTGI_RESTIR_GI"})
+    disabled_all = preprocess_properties({}, {"RTGI_RESTIR_DI", "RTGI_RESTIR_GI", "RTGI_WORLD_CACHE"})
+    disabled_emitter_and_gi = preprocess_properties({}, {"RTGI_EMITTER_SAMPLING", "RTGI_RESTIR_GI", "RTGI_WORLD_CACHE"})
 
     assert "image.rtgi_reservoir_even_img" in enabled
     assert "image.rtgi_reservoir_odd_img" in enabled
@@ -412,11 +412,11 @@ def check_shaders_and_properties():
     assert "bufferObject.0" in disabled_di
     assert "bufferObject.0" not in disabled_gi
     assert "image.rtgi_reservoir_even_img" in disabled_gi
-    assert "bufferObject.0" not in disabled_both
+    assert "bufferObject.0" not in disabled_all
     for world in WORLDS:
         assert f"program.{world}/deferred1_b.enabled = false" not in disabled_di
         assert f"program.{world}/deferred1_b.enabled = false" not in disabled_gi
-        assert f"program.{world}/deferred1_b.enabled = false" in disabled_both
+        assert f"program.{world}/deferred1_b.enabled = false" in disabled_all
         assert f"program.{world}/deferred1_b.enabled = false" in disabled_emitter_and_gi
 
     for view in ("GI_DEBUG_OFF", "GI_DEBUG_RAW", "GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER"):
