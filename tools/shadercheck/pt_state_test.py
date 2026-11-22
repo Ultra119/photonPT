@@ -143,12 +143,12 @@ class State:
                 direction = math.copysign(1.0, nbr_delta)
                 evidence = min(max(self.evidence * direction + 1.0, 1.0), 3.0) * direction
                 if abs(evidence) >= 3.0:
-                    alpha = max(alpha, 0.275)
-                    age = min(age, max(1.0 / alpha, 4.0))
+                    alpha = max(alpha, 0.30)
+                    age = min(age, max(1.0 / alpha, 6.0))
                     adaptive = True
         self.mean += alpha * delta
         self.variance = (
-            (1.0 - alpha) * self.variance
+            ((1.0 - alpha) ** 2) * self.variance
             if adaptive
             else (1.0 - alpha) * (self.variance + alpha * delta ** 2)
         )
@@ -202,7 +202,7 @@ def check_signal_replay():
     changed = State(1.0, 0.0, 0.01, 128.0)
     assert changed.advance(0.2, neighbors=8) == 0.01
     assert changed.advance(0.2, neighbors=8) == 0.01
-    assert changed.advance(0.2, neighbors=8) == 0.275
+    assert changed.advance(0.2, neighbors=8) == 0.30
 
     # Torch broken with realistic noisy history (frame_sigma = 0.60): must reach
     # >= 90% response within 12 frames without variance self-locking.

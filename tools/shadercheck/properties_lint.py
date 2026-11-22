@@ -535,9 +535,21 @@ def check_iris_boolean_discovery(properties: str, settings: str) -> list[str]:
     return errors
 
 
-def read_settings_defines() -> dict[str, str]:
+def read_settings_defines(options_only: bool = False) -> dict[str, str]:
     defs: dict[str, str] = {}
     for line in (SHADERS / "settings.glsl").read_text(encoding='utf-8', errors='replace').splitlines():
+        if options_only:
+            # Iris PropertiesPreprocessor only injects shader options: value
+            # options with a `// [...]` domain and boolean `#define NAME` flags.
+            # Plain `#define CONST 15` aliases are NOT visible to properties.
+            m = re.match(r"^\s*#define\s+([A-Za-z_]\w*)\s+([^\s(/][^/]*?)\s*//.*\[.*\]", line)
+            if m:
+                defs[m.group(1)] = m.group(2).strip()
+                continue
+            m = re.match(r"^\s*#define\s+([A-Za-z_]\w*)\s*(?://.*)?$", line)
+            if m and not m.group(1).endswith("_INCLUDED"):
+                defs[m.group(1)] = "1"
+            continue
         m = re.match(r"^\s*#define\s+([A-Za-z_]\w*)\s+([^\s(/][^/]*?)\s*(?://.*)?$", line)
         if m:
             defs[m.group(1)] = m.group(2).strip()
@@ -556,7 +568,7 @@ def preprocess_properties(
     undef: set[str] | frozenset[str] | None = None,
 ) -> str:
     raw = (SHADERS / "shaders.properties").read_text(encoding='utf-8', errors='replace')
-    defs = read_settings_defines()
+    defs = read_settings_defines(options_only=True)
     if undef:
         for name in undef:
             defs.pop(name, None)

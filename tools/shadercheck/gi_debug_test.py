@@ -231,13 +231,23 @@ def main() -> int:
                     )
                     settings.write_text(text, encoding="utf-8")
 
-                    defines = "\n".join(
-                        f"#define {m.group(1)} {m.group(2)}"
-                        for m in re.finditer(
-                            r"(?m)^\s*#define\s+([A-Za-z_]\w*)\s+(\S+)",
-                            text,
-                        )
-                    )
+                    # Match Iris PropertiesPreprocessor: inject ONLY shader options
+                    # (lines with `// [...]` or boolean `#define NAME`), never plain
+                    # `#define CONST 15` aliases from settings.glsl.
+                    opt_lines = []
+                    for m in re.finditer(
+                        r"(?m)^\s*#define\s+([A-Za-z_]\w*)\s+([^\s(/][^/]*?)\s*//.*\[.*\]",
+                        text,
+                    ):
+                        opt_lines.append(f"#define {m.group(1)} {m.group(2).strip()}")
+                    for m in re.finditer(
+                        r"(?m)^\s*#define\s+([A-Za-z_]\w*)\s*(?://.*)?$",
+                        text,
+                    ):
+                        if not m.group(1).endswith("_INCLUDED"):
+                            opt_lines.append(f"#define {m.group(1)} 1")
+                    opt_lines.append(f"#define GI_DEBUG {view}")
+                    defines = "\n".join(opt_lines)
                     props = (copy / "shaders.properties").read_text(
                         encoding="utf-8", errors="replace"
                     )
