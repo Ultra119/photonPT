@@ -57,6 +57,18 @@ live contracts, and updates `docs/testing/{reference_scenes,debug_views}.md`
 plus `docs/pt_image_budget.md`. Hardware GPU timing captures on the RX 6800 XT
 anchor remain open for the final release benchmark run.
 
+The ReSTIR DI milestone (`RTGI_RESTIR_DI`, enabled on `medium`–`extreme`) adds
+spatiotemporal reservoir resampling for direct block lights on top of the
+emitter index using two ping-pong `RGBA32UI` reservoir images (15 active
+production images, 16 with diagnostics). `deferred1_a` (`rtgi_trace.csh`) draws
+4 initial RIS candidates from the emitter tree, tests initial visibility, and
+performs 2-domain Pairwise MIS temporal reuse with exact voxel-grid recentering
+(`camera_grid_shift()`) and live `voxel_sampler` emitter validation.
+`deferred1_b` (`rtgi_restir_spatial.csh`) runs 3-neighbor Unbiased Canonical
+Pairwise MIS spatial reuse with per-neighbor visibility validation, combines
+direct block-light radiance with power MIS against `RTGI_RAY_COUNT` BSDF rays,
+and writes the finalized raw buffer before temporal accumulation. [ReSTIR helpers](../../shaders/include/lighting/rt/rtgi_restir.glsl) · [Spatial pass](../../shaders/program/rtgi/rtgi_restir_spatial.csh) · [ReSTIR DI test](../../tools/shadercheck/rtgi_restir_test.py)
+
 ## Audit modules
 
 | Audit | Scope |

@@ -34,6 +34,7 @@ RTGI_SCREEN_OPTIONS = [
     "RT_AO_STRENGTH",
     "RTGI_VOXELIZE_ENTITIES",
     "RTGI_EMITTER_SAMPLING",
+    "RTGI_RESTIR_DI",
     "RTGI_RAY_COUNT",
     "RTGI_RESOLUTION",
     "RTGI_FILTER_PHI",
@@ -119,6 +120,8 @@ EXPECTED_CUSTOM_IMAGES = [
     "rtgi_stats_odd_img",
     "rtgi_guide_even_img",
     "rtgi_guide_odd_img",
+    "rtgi_reservoir_even_img",
+    "rtgi_reservoir_odd_img",
     "rtgi_frame_state_img",
 ]
 

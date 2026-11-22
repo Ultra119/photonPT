@@ -60,12 +60,13 @@ EXPECTED = {
                                      "rtgi_accum", "rtgi_history"}),
 }
 
-# (world wrapper, stage, image name, the value of GI_DEBUG that writes it)
+# (world wrapper, stage, image name, the value of GI_DEBUG that writes it, extra defs)
 WRITERS = [
-    ("/world0/deferred1_a.csh", "comp", "rtgi_hit_img", "GI_DEBUG_HIT"),
-    ("/world0/deferred1_a.csh", "comp", "rtgi_emitter_debug_img", "GI_DEBUG_EMITTER"),
-    ("/world0/deferred2_a.csh", "comp", "rtgi_reject_img", "GI_DEBUG_REJECT"),
-    ("/world0/deferred2_a.csh", "comp", "rtgi_state_img", "GI_DEBUG_RESET"),
+    ("/world0/deferred1_a.csh", "comp", "rtgi_hit_img", "GI_DEBUG_HIT", []),
+    ("/world0/deferred1_b.csh", "comp", "rtgi_emitter_debug_img", "GI_DEBUG_EMITTER", []),
+    ("/world0/deferred1_a.csh", "comp", "rtgi_emitter_debug_img", "GI_DEBUG_EMITTER", ["!RTGI_RESTIR_DI"]),
+    ("/world0/deferred2_a.csh", "comp", "rtgi_reject_img", "GI_DEBUG_REJECT", []),
+    ("/world0/deferred2_a.csh", "comp", "rtgi_state_img", "GI_DEBUG_RESET", []),
 ]
 
 
@@ -186,10 +187,10 @@ def main() -> int:
         failures.append(f"views share a swatch colour: {dupes}")
 
     # --- 3: the writer side ------------------------------------------------
-    for wrapper, stage, image, owner in WRITERS:
+    for wrapper, stage, image, owner, extra_defs in WRITERS:
         for view in EXPECTED:
             checked += 1
-            rc, log, src = build(wrapper, stage, [f"GI_DEBUG={view}"], env)
+            rc, log, src = build(wrapper, stage, [f"GI_DEBUG={view}", *extra_defs], env)
             if rc != 0 or "ERROR:" in log:
                 failures.append(f"{wrapper} {view}: compile failed\n{log.strip()[:400]}")
                 continue

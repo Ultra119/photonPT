@@ -122,7 +122,7 @@ class State:
     age: float
     evidence: float = 0.0
 
-    def advance(self, sample, support=1.0, neighbors=0, rays=1):
+    def advance(self, sample, support=1.0, neighbors=0, rays=1, nbr_mean=None):
         if not math.isfinite(sample) or sample < 0.0:
             self.evidence = 0.0
             return 0.0
@@ -131,16 +131,27 @@ class State:
         alpha = max(1.0 / age, 0.01)
         delta = sample - self.mean
         evidence = 0.0
-        if support >= 0.65 and self.age >= 6.0:
+        adaptive = False
+        nbr_count = neighbors + 1
+        if support >= 0.65 and self.age >= 6.0 and nbr_count >= 4:
+            mean_obs = sample if nbr_mean is None else nbr_mean
+            nbr_delta = mean_obs - self.mean
             sigma = math.sqrt(self.variance / max(1.0 - self.q, 1e-5))
-            threshold = max(0.008, 0.2 * max(sample, self.mean), 2.5 * sigma)
-            if abs(delta) > threshold:
-                direction = math.copysign(1.0, delta)
+            nbr_sigma = sigma / math.sqrt(nbr_count)
+            threshold = max(0.008, 0.2 * max(mean_obs, self.mean), 3.0 * nbr_sigma)
+            if abs(nbr_delta) > threshold:
+                direction = math.copysign(1.0, nbr_delta)
                 evidence = min(max(self.evidence * direction + 1.0, 1.0), 3.0) * direction
-                if abs(evidence) >= 3.0 and neighbors >= 3:
-                    alpha = max(alpha, 0.25)
+                if abs(evidence) >= 3.0:
+                    alpha = max(alpha, 0.275)
+                    age = min(age, max(1.0 / alpha, 4.0))
+                    adaptive = True
         self.mean += alpha * delta
-        self.variance = (1.0 - alpha) * (self.variance + alpha * delta ** 2)
+        self.variance = (
+            (1.0 - alpha) * self.variance
+            if adaptive
+            else (1.0 - alpha) * (self.variance + alpha * delta ** 2)
+        )
         self.q = (1.0 - alpha) ** 2 * self.q + alpha ** 2
         self.age = age
         self.evidence = evidence
@@ -176,10 +187,37 @@ def check_signal_replay():
     for _ in range(10):
         assert sparse.advance(0.0, neighbors=8) == 0.01
 
+    # Stationary 8% Bernoulli Monte Carlo with 9 independent pixels per 3x3:
+    # false adaptive resets must remain well below 1%.
+    rng = np.random.default_rng(2026)
+    stationary = State(0.96, 12.0 ** 2 * 0.08 * 0.92, 0.01, 128.0)
+    false_resets = 0
+    for _ in range(2000):
+        patch = (rng.random(9) < 0.08).astype(float) * 12.0
+        a = stationary.advance(float(patch[0]), neighbors=8, nbr_mean=float(patch.mean()))
+        if a > 0.05:
+            false_resets += 1
+    assert false_resets / 2000.0 < 0.01, false_resets
+
     changed = State(1.0, 0.0, 0.01, 128.0)
     assert changed.advance(0.2, neighbors=8) == 0.01
     assert changed.advance(0.2, neighbors=8) == 0.01
-    assert changed.advance(0.2, neighbors=8) == 0.25
+    assert changed.advance(0.2, neighbors=8) == 0.275
+
+    # Torch broken with realistic noisy history (frame_sigma = 0.60): must reach
+    # >= 90% response within 12 frames without variance self-locking.
+    broken = State(1.0, 0.36 * 0.99, 0.01, 128.0)
+    for _ in range(12):
+        broken.advance(0.0, neighbors=8, nbr_mean=0.0)
+    assert broken.mean <= 0.10, broken.mean
+
+    # Torch placed with noisy raw observations: must reach >= 90% within 12 frames.
+    placed = State(0.0, 0.0025 * 0.99, 0.01, 128.0)
+    for _ in range(12):
+        patch = np.clip(1.0 + rng.normal(0.0, 0.35, 9), 0.0, None)
+        placed.advance(float(patch[0]), neighbors=8, nbr_mean=float(patch.mean()))
+    assert placed.mean >= 0.90, placed.mean
+
     unsupported = State(1.0, 0.0, 0.01, 128.0)
     assert unsupported.advance(2.0, support=0.05) > 0.1
     assert unsupported.age < 8.0
@@ -203,11 +241,19 @@ def check_images():
             images = {key.strip()[6:]: value.split() for key, value in images.items()}
             for name, format_name in declared.items():
                 assert images[name][2] == format_name, (name, resolution, debug)
+            assert images["rtgi_reservoir_even_img"][2] == "rgba32ui"
+            assert images["rtgi_reservoir_odd_img"][2] == "rgba32ui"
             assert images["rtgi_frame_state_img"][4:] == ["false", "false", "3", "2"]
             assert ("rtgi_state_img" in images) == (debug == "GI_DEBUG_RESET")
-            assert len(images) == (13 if debug == "GI_DEBUG_OFF" else 14)
+            assert len(images) == (15 if debug == "GI_DEBUG_OFF" else 16)
             errors, _ = check_image_directives(source, props, {**defaults, **options})
             assert not errors, errors
+
+            props_no_restir = preprocess_properties(options, {"RTGI_RESTIR_DI"})
+            imgs_no_restir = {line.split("=", 1)[0].strip()[6:] for line in props_no_restir.splitlines()
+                              if line.startswith("image.")}
+            assert "rtgi_reservoir_even_img" not in imgs_no_restir
+            assert len(imgs_no_restir) == (13 if debug == "GI_DEBUG_OFF" else 14)
 
 
 def main():
