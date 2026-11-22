@@ -167,7 +167,141 @@ def main():
         closed = e1 * (1.0 - rho ** bounces) / (1.0 - rho)
         assert abs(series - closed) < 1e-9, f"Test 14 failed at bounces={bounces}"
 
-    print("All DDA, Radiometric Energy, and Live PT Contract Unit Tests PASSED (14/14).")
+    # Test 15: 2-level (8x8x8 + 4x4x4) conservative empty-space skipping matches
+    # reference 1x1x1 DDA identically across random, axis-aligned, corner-tie,
+    # negative-direction, and sparse outdoor/indoor scenes while cutting steps.
+    import numpy as np
+
+    rng = np.random.default_rng(20261122)
+    grid_shape = (32, 32, 32)
+    voxels = np.zeros(grid_shape, dtype=np.uint8)
+    # Floor at y=0, pillar, floating roof patch, stained glass wall, sparse canopy.
+    voxels[:, 0, :] = 1
+    voxels[14:17, 1:12, 14:17] = 1
+    voxels[4:20, 18, 6:16] = 1
+    voxels[22, 1:8, 10:22] = 2  # glass
+    for _ in range(25):
+        p = rng.integers(1, 31, size=3)
+        voxels[p[0], p[1], p[2]] = 1
+
+    # Build 4x4x4 sub-brick occupancy masks per 8x8x8 brick (matching voxel_update.glsl).
+    marks = np.zeros((4, 4, 4), dtype=np.uint32)
+    for x, y, z in np.argwhere(voxels != 0):
+        sub_bit = 1 << (8 + (((x >> 2) & 1) | (((y >> 2) & 1) << 1) | (((z >> 2) & 1) << 2)))
+        marks[x >> 3, y >> 3, z >> 3] |= sub_bit
+
+    def trace_ref_or_skip(origin, direction, max_dist, use_skip):
+        origin = np.array(origin, dtype=np.float64)
+        direction = np.array(direction, dtype=np.float64)
+        direction /= np.linalg.norm(direction)
+        parallel = direction == 0.0
+        inv = np.where(parallel, 0.0, np.clip(1.0 / np.where(parallel, 1.0, direction), -1e30, 1e30))
+        step_dir = np.sign(direction)
+        istep = step_dir.astype(int)
+        pos_step = (direction > 0.0).astype(int)
+        neg_step = (direction < 0.0).astype(int)
+        delta_t = np.where(parallel, 0.0, np.abs(inv))
+
+        # Volume interval [0, 32)^3
+        a = (0.0 - origin) * inv
+        b = (32.0 - origin) * inv
+        entry = np.where(parallel, -1e30, np.minimum(a, b))
+        exit_t = np.where(parallel, 1e30, np.maximum(a, b))
+        enter = float(np.max(entry))
+        vol_exit = float(np.min(exit_t))
+        start = max(enter, 0.0)
+        end = min(vol_exit, max_dist)
+        if end <= start:
+            return ("exit", 0.0, (-1, -1, -1), 0, 0)
+
+        first = origin + start * direction
+        cell = np.clip(np.floor(first).astype(int) - neg_step * (first == np.floor(first)).astype(int), 0, 31)
+        plane = cell.astype(np.float64) + pos_step
+        boundary = np.where(parallel, 1e30, (plane - origin) * inv)
+        end_status = "exit" if vol_exit <= max_dist else "end"
+        t = start
+        glass_hits = 0
+        cached_brick = (-1, -1, -1)
+        cached_submask = 0
+        steps = 0
+        for _ in range(256):
+            steps += 1
+            if use_skip:
+                brick = (int(cell[0] >> 3), int(cell[1] >> 3), int(cell[2] >> 3))
+                if brick != cached_brick:
+                    cached_brick = brick
+                    cached_submask = int((marks[brick] >> 8) & 0xFF)
+                sub_bit = 1 << (((cell[0] >> 2) & 1) | (((cell[1] >> 2) & 1) << 1) | (((cell[2] >> 2) & 1) << 2))
+                if cached_submask == 0 or (cached_submask & sub_bit) == 0:
+                    shift = 3 if cached_submask == 0 else 2
+                    c_coord = cell >> shift
+                    c_plane = ((c_coord + pos_step) << shift).astype(np.float64)
+                    c_exit = np.where(parallel, 1e30, (c_plane - origin) * inv)
+                    c_cross = float(np.min(c_exit))
+                    if c_cross >= end:
+                        return (end_status, end, (-1, -1, -1), glass_hits, steps)
+                    c_axes = c_exit == c_cross
+                    t = max(t, c_cross)
+                    p_next = origin + t * direction
+                    p_floor = np.floor(p_next)
+                    next_cell = p_floor.astype(int) - neg_step * (p_next == p_floor).astype(int)
+                    exact_axis = c_plane.astype(int) - neg_step
+                    c_lo = c_coord << shift
+                    cell = np.where(c_axes, exact_axis, np.clip(next_cell, c_lo, c_lo + ((1 << shift) - 1)))
+                    if np.any(cell < 0) or np.any(cell >= 32):
+                        return ("exit", t, (-1, -1, -1), glass_hits, steps)
+                    plane = cell.astype(np.float64) + pos_step
+                    boundary = np.where(parallel, 1e30, (plane - origin) * inv)
+                    continue
+            crossing = float(np.min(boundary))
+            cell_end = min(crossing, end)
+            if cell_end > t:
+                v = voxels[cell[0], cell[1], cell[2]]
+                if v == 2:
+                    glass_hits += 1
+                elif v == 1:
+                    return ("hit", t, (int(cell[0]), int(cell[1]), int(cell[2])), glass_hits, steps)
+            if crossing >= end:
+                return (end_status, end, (-1, -1, -1), glass_hits, steps)
+            axes = boundary == crossing
+            cell = cell + axes.astype(int) * istep
+            if np.any(cell < 0) or np.any(cell >= 32):
+                return ("exit", max(t, crossing), (-1, -1, -1), glass_hits, steps)
+            boundary = boundary + axes.astype(np.float64) * delta_t
+            t = max(t, crossing)
+        return ("limit", t, (-1, -1, -1), glass_hits, steps)
+
+    ref_steps = 0
+    skip_steps = 0
+    # Include axis-aligned, exact diagonal corner-ties, and 800 random rays.
+    test_dirs = [
+        [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, -1.0],
+        [1.0, 1.0, 0.0], [0.0, -1.0, 1.0],
+    ]
+    for d in test_dirs:
+        o = [8.0, 8.0, 8.0]
+        r0 = trace_ref_or_skip(o, d, 64.0, False)
+        r1 = trace_ref_or_skip(o, d, 64.0, True)
+        assert r0[0] == r1[0] and r0[2] == r1[2] and r0[3] == r1[3], (o, d, r0, r1)
+        assert abs(r0[1] - r1[1]) < 1e-5, (o, d, r0, r1)
+
+    for _ in range(800):
+        o = rng.uniform(0.2, 31.8, size=3)
+        if voxels[int(o[0]), int(o[1]), int(o[2])] != 0:
+            o[1] = 25.5
+        d = rng.normal(size=3)
+        if np.linalg.norm(d) < 1e-4:
+            d = np.array([0.3, 0.8, 0.5])
+        r0 = trace_ref_or_skip(o, d, 64.0, False)
+        r1 = trace_ref_or_skip(o, d, 64.0, True)
+        assert r0[0] == r1[0] and r0[2] == r1[2] and r0[3] == r1[3], (o, d, r0, r1)
+        assert abs(r0[1] - r1[1]) < 1e-5, (o, d, r0, r1)
+        ref_steps += r0[4]
+        skip_steps += r1[4]
+    assert skip_steps < 0.55 * ref_steps, f"Test 15 failed: insufficient step reduction ({skip_steps} vs {ref_steps})"
+
+    print(f"All DDA, Radiometric Energy, and Live PT Contract Unit Tests PASSED (15/15; brick-skip steps {skip_steps}/{ref_steps}).")
 
 if __name__ == "__main__":
     main()

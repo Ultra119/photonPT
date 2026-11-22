@@ -25,8 +25,8 @@ def u32_to_float(bits: int) -> float:
     return struct.unpack("<f", struct.pack("<I", bits & 0xFFFFFFFF))[0]
 
 
-def pack_reservoir(cell, face, uv, w, pdf, count, valid, grid_size=(256, 128, 256)):
-    count_p = min(max(int(count), 0), 4095)
+def pack_reservoir(cell, face, uv, w, pdf, count, valid, grid_size=(256, 128, 256), tinted=False):
+    count_p = min(max(int(count), 0), 2047)
     in_bounds = all(0 <= cell[i] < grid_size[i] for i in range(3))
     ok = (
         valid
@@ -49,14 +49,14 @@ def pack_reservoir(cell, face, uv, w, pdf, count, valid, grid_size=(256, 128, 25
     )
     uq = int(round(min(max(uv[0], 0.0), 1.0) * 1023.0)) & 1023
     vq = int(round(min(max(uv[1], 0.0), 1.0) * 1023.0)) & 1023
-    r1 = uq | (vq << 10) | (count_p << 20)
+    r1 = uq | (vq << 10) | (count_p << 20) | ((1 << 31) if tinted else 0)
     return (r0, r1, float_to_u32(w), float_to_u32(pdf))
 
 
 def unpack_reservoir(packed):
-    count = (packed[1] >> 20) & 4095
+    count = (packed[1] >> 20) & 2047
     if (packed[0] >> 31) == 0 or count == 0:
-        return ((0, 0, 0), 7, (0.0, 0.0), 0.0, 0.0, count, False)
+        return ((0, 0, 0), 7, (0.0, 0.0), 0.0, 0.0, count, False, False)
     cell = (
         packed[0] & 1023,
         (packed[0] >> 10) & 255,
@@ -67,8 +67,8 @@ def unpack_reservoir(packed):
     w = u32_to_float(packed[2])
     pdf = u32_to_float(packed[3])
     if face < 6 and math.isfinite(w) and math.isfinite(pdf) and w > 0.0 and pdf > 0.0:
-        return (cell, face, uv, w, pdf, count, True)
-    return ((0, 0, 0), 7, (0.0, 0.0), 0.0, 0.0, count, False)
+        return (cell, face, uv, w, pdf, count, True, (packed[1] >> 31) != 0)
+    return ((0, 0, 0), 7, (0.0, 0.0), 0.0, 0.0, count, False, False)
 
 
 def check_packing_and_recentering():
@@ -81,9 +81,10 @@ def check_packing_and_recentering():
         w = float(10.0 ** rng.uniform(-4.0, 3.0))
         pdf = float(10.0 ** rng.uniform(-4.0, 2.0))
         count = int(rng.integers(1, 2000))
-        packed = pack_reservoir(cell, face, uv, w, pdf, count, True, grid)
-        c2, f2, uv2, w2, pdf2, m2, v2 = unpack_reservoir(packed)
-        assert v2 and c2 == cell and f2 == face and m2 == count
+        tinted = bool(rng.integers(0, 2))
+        packed = pack_reservoir(cell, face, uv, w, pdf, count, True, grid, tinted=tinted)
+        c2, f2, uv2, w2, pdf2, m2, v2, t2 = unpack_reservoir(packed)
+        assert v2 and c2 == cell and f2 == face and m2 == count and t2 == tinted
         assert abs(uv2[0] - uv[0]) <= 0.5 / 1023.0 + 1e-7
         assert abs(uv2[1] - uv[1]) <= 0.5 / 1023.0 + 1e-7
         assert math.isclose(w2, w, rel_tol=1e-6)
@@ -91,8 +92,8 @@ def check_packing_and_recentering():
 
     # Empty/occluded reservoir preserves M > 0 while clearing valid bit and weights.
     empty = pack_reservoir((10, 10, 10), 2, (0.5, 0.5), 0.0, 0.0, 20, False, grid)
-    _, _, _, w_e, pdf_e, m_e, v_e = unpack_reservoir(empty)
-    assert not v_e and m_e == 20 and w_e == 0.0 and pdf_e == 0.0
+    _, _, _, w_e, pdf_e, m_e, v_e, t_e = unpack_reservoir(empty)
+    assert not v_e and not t_e and m_e == 20 and w_e == 0.0 and pdf_e == 0.0
 
     # Non-finite weight or out-of-bounds cell is sanitized cleanly.
     bad = pack_reservoir((10, 10, 10), 2, (0.5, 0.5), float("nan"), 1.0, 4, True, grid)
