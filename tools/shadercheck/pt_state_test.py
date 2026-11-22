@@ -138,7 +138,7 @@ class State:
             nbr_delta = mean_obs - self.mean
             sigma = math.sqrt(self.variance / max(1.0 - self.q, 1e-5))
             nbr_sigma = sigma / math.sqrt(nbr_count)
-            threshold = max(0.0004, 0.2 * max(mean_obs, self.mean), 3.0 * nbr_sigma)
+            threshold = max(0.001, 0.2 * max(mean_obs, self.mean), 3.0 * nbr_sigma)
             if abs(nbr_delta) > threshold:
                 direction = math.copysign(1.0, nbr_delta)
                 evidence = min(max(self.evidence * direction + 1.0, 1.0), 3.0) * direction
