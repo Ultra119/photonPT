@@ -143,7 +143,7 @@ def main() -> int:
             defines.pop(key, None)
         defines.update(overrides)
         images, count = active_images(preprocessed, defines, width, height)
-        views = ("GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER")
+        views = ("GI_DEBUG_RAW", "GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER")
         debug_images = [active_images(preprocess_properties({**overrides, "GI_DEBUG": view}, undef),
                                       defines, width, height) for view in views]
         total = sum(size for _, size in images)

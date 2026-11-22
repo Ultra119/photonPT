@@ -57,6 +57,8 @@ VARIANTS = {
     "res2_8rays": ["RTGI_RESOLUTION=2", "RTGI_RAY_COUNT=8", "RT_CLIPMAP_SIZE=128"],
     "emitter_reference": ["!RTGI_EMITTER_SAMPLING", "RTGI_MAX_RADIANCE=0.0"],
     "restir_off": ["!RTGI_RESTIR_DI"],
+    "restir_gi_off": ["!RTGI_RESTIR_GI"],
+    "restir_both_off": ["!RTGI_RESTIR_DI", "!RTGI_RESTIR_GI"],
     "no_vl": ["!VL"],
     "no_shadow": ["!SHADOW", "!SHADOW_SSRT"],
     "colorwheel": ["+COLORWHEEL"],

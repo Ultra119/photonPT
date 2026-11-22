@@ -138,7 +138,7 @@ class State:
             nbr_delta = mean_obs - self.mean
             sigma = math.sqrt(self.variance / max(1.0 - self.q, 1e-5))
             nbr_sigma = sigma / math.sqrt(nbr_count)
-            threshold = max(0.008, 0.2 * max(mean_obs, self.mean), 3.0 * nbr_sigma)
+            threshold = max(0.0004, 0.2 * max(mean_obs, self.mean), 3.0 * nbr_sigma)
             if abs(nbr_delta) > threshold:
                 direction = math.copysign(1.0, nbr_delta)
                 evidence = min(max(self.evidence * direction + 1.0, 1.0), 3.0) * direction
@@ -218,6 +218,13 @@ def check_signal_replay():
         placed.advance(float(patch[0]), neighbors=8, nbr_mean=float(patch.mean()))
     assert placed.mean >= 0.90, placed.mean
 
+    # Dim bounced light (0.004 linear, clearly visible after gamma/exposure) must
+    # also adapt cleanly when occluded instead of locking behind a high floor.
+    dim_bounce = State(0.004, (0.002 ** 2) * 0.99, 0.01, 128.0)
+    for _ in range(12):
+        dim_bounce.advance(0.0, neighbors=8, nbr_mean=0.0)
+    assert dim_bounce.mean <= 0.0006, dim_bounce.mean
+
     unsupported = State(1.0, 0.0, 0.01, 128.0)
     assert unsupported.advance(2.0, support=0.05) > 0.1
     assert unsupported.age < 8.0
@@ -233,7 +240,7 @@ def check_images():
     }
     defaults = read_settings_defines()
     for resolution in ("0", "1", "2"):
-        for debug in ("GI_DEBUG_OFF", "GI_DEBUG_REJECT", "GI_DEBUG_HIT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER"):
+        for debug in ("GI_DEBUG_OFF", "GI_DEBUG_RAW", "GI_DEBUG_REJECT", "GI_DEBUG_HIT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER"):
             options = {"RTGI_RESOLUTION": resolution, "GI_DEBUG": debug}
             props = preprocess_properties(options)
             images = dict(line.split("=", 1) for line in props.splitlines()
@@ -245,7 +252,8 @@ def check_images():
             assert images["rtgi_reservoir_odd_img"][2] == "rgba32ui"
             assert images["rtgi_frame_state_img"][4:] == ["false", "false", "3", "2"]
             assert ("rtgi_state_img" in images) == (debug == "GI_DEBUG_RESET")
-            assert len(images) == (15 if debug == "GI_DEBUG_OFF" else 16)
+            assert ("rtgi_filter_inter_img" in images) == (debug == "GI_DEBUG_RAW")
+            assert len(images) == (14 if debug == "GI_DEBUG_OFF" else 15)
             errors, _ = check_image_directives(source, props, {**defaults, **options})
             assert not errors, errors
 
@@ -253,7 +261,7 @@ def check_images():
             imgs_no_restir = {line.split("=", 1)[0].strip()[6:] for line in props_no_restir.splitlines()
                               if line.startswith("image.")}
             assert "rtgi_reservoir_even_img" not in imgs_no_restir
-            assert len(imgs_no_restir) == (13 if debug == "GI_DEBUG_OFF" else 14)
+            assert len(imgs_no_restir) == (12 if debug == "GI_DEBUG_OFF" else 13)
 
 
 def main():

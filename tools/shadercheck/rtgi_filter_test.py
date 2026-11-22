@@ -91,7 +91,7 @@ def check_corner_and_border():
 def check_wiring():
     source = (SHADERS / "program/rtgi/rtgi_filter.csh").read_text(encoding="utf-8")
     images = set(re.findall(r"uniform image2D (\w+);", source))
-    assert images == {"rtgi_filter_inter_img", "rtgi_filtered_img"}
+    assert images == {"rtgi_filter_inter_img", "rtgi_raw_img", "rtgi_filtered_img"}
     assert "imageLoad(" not in source
     assert source.count("frameCounter") == 2  # uniform and parity selection
     assert "frameCounter & 1" in source

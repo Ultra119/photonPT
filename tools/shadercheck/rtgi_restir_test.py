@@ -222,21 +222,204 @@ def check_unbiasedness_and_variance():
     assert est_spatial.var() < 0.10 * est_nee.var()
 
 
+def check_restir_gi_math_and_packing():
+    """Verify 32-byte RestirGiSlot packing, symmetric reconnection Jacobians, and unbiased GI MIS."""
+    rng = np.random.default_rng(2027)
+
+    # 1) Exact 32-byte SSBO slot pack/unpack round trip (surface, env, empty, emitter witness).
+    def pack_gi(pos, face, rad, w, pdf, count, kind, em_cell=(-1, -1, -1)):
+        count_p = min(max(int(count), 0), 4095)
+        ok = (
+            kind in (1, 2)
+            and count_p > 0
+            and math.isfinite(w)
+            and math.isfinite(pdf)
+            and w > 0.0
+            and pdf > 0.0
+            and all(math.isfinite(c) and c >= 0.0 for c in rad)
+        )
+        if not ok:
+            return ((0, 0, 0, 0), (count_p << 16, 0, 0, 0))
+        rad_h = np.float16(np.clip(rad, 0.0, 65504.0))
+        rh_u16 = rad_h.view(np.uint16)
+        w0 = (
+            float_to_u32(pos[0]),
+            float_to_u32(pos[1]),
+            float_to_u32(pos[2]),
+            int(rh_u16[0]) | (int(rh_u16[1]) << 16),
+        )
+        w1_x = int(rh_u16[2]) | (count_p << 16) | ((kind & 3) << 28)
+        w1_w = (face & 7) << 28
+        if em_cell[0] >= 0:
+            w1_w |= (em_cell[0] & 1023) | ((em_cell[1] & 255) << 10) | ((em_cell[2] & 1023) << 18) | (1 << 31)
+        w1 = (w1_x, float_to_u32(w), float_to_u32(pdf), w1_w)
+        return (w0, w1)
+
+    def unpack_gi(slot):
+        w0, w1 = slot
+        count = (w1[0] >> 16) & 4095
+        kind = (w1[0] >> 28) & 3
+        if kind not in (1, 2) or count == 0:
+            return ((0.0, 0.0, 0.0), 0, (0.0, 0.0, 0.0), 0.0, 0.0, count, 0, (-1, -1, -1))
+        pos = (u32_to_float(w0[0]), u32_to_float(w0[1]), u32_to_float(w0[2]))
+        r_u16 = np.array([w0[3] & 0xFFFF, (w0[3] >> 16) & 0xFFFF, w1[0] & 0xFFFF], dtype=np.uint16)
+        rad = tuple(float(x) for x in r_u16.view(np.float16))
+        w = u32_to_float(w1[1])
+        pdf = u32_to_float(w1[2])
+        face = (w1[3] >> 28) & 7
+        em = (
+            (w1[3] & 1023, (w1[3] >> 10) & 255, (w1[3] >> 18) & 1023)
+            if (w1[3] >> 31) != 0
+            else (-1, -1, -1)
+        )
+        return (pos, face, rad, w, pdf, count, kind, em)
+
+    for _ in range(300):
+        pos = (float(rng.uniform(0.5, 511.5)), float(rng.uniform(0.5, 127.5)), float(rng.uniform(0.5, 511.5)))
+        face = int(rng.integers(0, 6))
+        rad = tuple(float(10.0 ** rng.uniform(-3.0, 1.5)) for _ in range(3))
+        w = float(10.0 ** rng.uniform(-3.0, 2.0))
+        pdf = float(10.0 ** rng.uniform(-4.0, 2.0))
+        count = int(rng.integers(1, 512))
+        em = (int(rng.integers(0, 512)), int(rng.integers(0, 128)), int(rng.integers(0, 512)))
+        slot = pack_gi(pos, face, rad, w, pdf, count, 1, em)
+        p2, f2, r2, w2, pdf2, m2, k2, em2 = unpack_gi(slot)
+        assert k2 == 1 and f2 == face and m2 == count and em2 == em
+        assert all(math.isclose(a, b, rel_tol=1e-6) for a, b in zip(p2, pos))
+        assert all(math.isclose(a, b, rel_tol=2e-3) for a, b in zip(r2, rad))
+        assert math.isclose(w2, w, rel_tol=1e-6) and math.isclose(pdf2, pdf, rel_tol=1e-6)
+
+    # Empty reservoir preserves M > 0 while clearing sample fields.
+    empty_slot = pack_gi((0.0, 0.0, 0.0), 0, (0.0, 0.0, 0.0), 0.0, 0.0, 12, 0)
+    assert unpack_gi(empty_slot)[5] == 12 and unpack_gi(empty_slot)[6] == 0
+
+    # 2) Exact symmetric shift Jacobian + unbiased 2-receiver vertex reconnection Monte Carlo.
+    # Wall patch at z = 4.0 (normal (0, 0, -1)), width [-3, 3] x [0, 3], spatially varying L_o(x1).
+    # Two floor receivers x_c = (0.0, 0.0, 0.0) and x_n = (1.2, 0.0, 0.0), normal (0, 1, 0).
+    x_c = np.array([0.0, 0.0, 0.0])
+    x_n = np.array([1.2, 0.0, 0.0])
+    n_recv = np.array([0.0, 1.0, 0.0])
+    n_wall = np.array([0.0, 0.0, -1.0])
+
+    def wall_radiance(pts):
+        # Bright hotspot on the left side of the wall + dim ambient elsewhere.
+        d2 = (pts[:, 0] + 1.5) ** 2 + (pts[:, 1] - 1.2) ** 2
+        return 0.15 + 8.0 * np.exp(-2.5 * d2)
+
+    def shift_jacobian(src, dst, pts):
+        d_src = pts - src
+        d_dst = pts - dst
+        l2_s = np.sum(d_src * d_src, axis=1)
+        l2_d = np.sum(d_dst * d_dst, axis=1)
+        cos_s = np.sum(-d_src * n_wall, axis=1) / np.sqrt(l2_s)
+        cos_d = np.sum(-d_dst * n_wall, axis=1) / np.sqrt(l2_d)
+        ok = (l2_s >= 0.25**2) & (l2_d >= 0.25**2) & (cos_s >= 0.05) & (cos_d >= 0.05)
+        jac = np.where(ok, (cos_d / np.maximum(cos_s, 1e-6)) * (l2_s / np.maximum(l2_d, 1e-6)), 0.0)
+        return np.where((jac >= 0.1) & (jac <= 10.0), jac, 0.0)
+
+    # Verify exact symmetry J(c->n) * J(n->c) == 1 wherever accepted.
+    test_pts = np.column_stack([rng.uniform(-3.0, 3.0, 2000), rng.uniform(0.1, 3.0, 2000), np.full(2000, 4.0)])
+    j_cn = shift_jacobian(x_c, x_n, test_pts)
+    j_nc = shift_jacobian(x_n, x_c, test_pts)
+    assert np.array_equal(j_cn > 0.0, j_nc > 0.0)
+    mask = j_cn > 0.0
+    np.testing.assert_allclose(j_cn[mask] * j_nc[mask], 1.0, rtol=1e-12)
+
+    # Ground truth integral at x_c via high-sample uniform wall area integration.
+    ref_n = 400_000
+    ref_pts = np.column_stack([rng.uniform(-3.0, 3.0, ref_n), rng.uniform(0.0, 3.0, ref_n), np.full(ref_n, 4.0)])
+    d_ref = ref_pts - x_c
+    l2_ref = np.sum(d_ref * d_ref, axis=1)
+    cos_x_ref = np.maximum(0.0, d_ref[:, 1] / np.sqrt(l2_ref))
+    cos_y_ref = np.maximum(0.0, np.sum(-d_ref * n_wall, axis=1) / np.sqrt(l2_ref))
+    area = 6.0 * 3.0
+    exact_c = float(np.mean(wall_radiance(ref_pts) * (cos_x_ref / math.pi) * (cos_y_ref / l2_ref) * area))
+
+    # Draw cosine-hemisphere samples at x_c (m_c=1) and x_n (m_n=1), intersect wall z=4,
+    # and combine with Pairwise MIS + exact Jacobian!
+    trials = 250_000
+
+    def draw_cosine_wall(origin):
+        u1 = rng.random(trials)
+        u2 = rng.random(trials)
+        r = np.sqrt(u1)
+        phi = 2.0 * math.pi * u2
+        # Local frame around +Y: (x, y, z) = (r cos, sqrt(1-u1), r sin)
+        dx = r * np.cos(phi)
+        dy = np.sqrt(1.0 - u1)
+        dz = r * np.sin(phi)
+        hit = dz > 1e-6
+        t = np.where(hit, (4.0 - origin[2]) / np.maximum(dz, 1e-6), -1.0)
+        px = origin[0] + t * dx
+        py = origin[1] + t * dy
+        on_wall = hit & (px >= -3.0) & (px <= 3.0) & (py >= 0.0) & (py <= 3.0)
+        pts = np.column_stack([px, py, np.full(trials, 4.0)])
+        rad = np.where(on_wall, wall_radiance(pts), 0.0)
+        p_hat = np.where(on_wall, rad * (dy / math.pi), 0.0)
+        w_res = np.where(on_wall, math.pi / np.maximum(dy, 1e-6), 0.0)
+        return pts, rad, p_hat, w_res, on_wall
+
+    pts_c, rad_c, p_c, w_c, ok_c = draw_cosine_wall(x_c)
+    pts_n, rad_n, p_n, w_n, ok_n = draw_cosine_wall(x_n)
+
+    # Baseline 1-spp cosine path tracing at x_c.
+    est_base = rad_c
+    assert abs(est_base.mean() - exact_c) / exact_c < 0.02
+
+    # Unbiased 2-domain Pairwise MIS shift between x_c (M=1) and x_n (M=1).
+    def eval_p_hat(origin, pts, rad, valid):
+        d = pts - origin
+        l2 = np.sum(d * d, axis=1)
+        cos_x = np.maximum(0.0, d[:, 1] / np.sqrt(np.maximum(l2, 1e-12)))
+        return np.where(valid, rad * (cos_x / math.pi), 0.0)
+
+    j_cn_t = np.where(ok_c, shift_jacobian(x_c, x_n, pts_c), 0.0)
+    p_n_of_c = eval_p_hat(x_n, pts_c, rad_c, ok_c) * j_cn_t
+    m_c = np.where(ok_c, p_c / np.maximum(p_c + p_n_of_c, 1e-20), 0.0)
+    rw_c = m_c * p_c * w_c
+
+    j_nc_t = np.where(ok_n, shift_jacobian(x_n, x_c, pts_n), 0.0)
+    p_c_raw_n = eval_p_hat(x_c, pts_n, rad_n, ok_n)
+    p_c_of_n = p_c_raw_n * j_nc_t
+    m_n = np.where(ok_n & (j_nc_t > 0.0), p_n / np.maximum(p_n + p_c_of_n, 1e-20), 0.0)
+    rw_n = m_n * p_c_of_n * w_n
+
+    w_sum = rw_c + rw_n
+    pick_n = (w_sum > 0.0) & (rng.random(trials) * w_sum < rw_n)
+    win_rad = np.where(pick_n, rad_n, rad_c)
+    win_p = np.where(pick_n, p_c_raw_n, p_c)
+    win_pts = np.where(pick_n[:, None], pts_n, pts_c)
+    d_win = win_pts - x_c
+    cos_win = np.maximum(0.0, d_win[:, 1] / np.sqrt(np.maximum(np.sum(d_win * d_win, axis=1), 1e-12)))
+    W_out = np.where(w_sum > 0.0, w_sum / np.maximum(win_p, 1e-20), 0.0)
+    est_gi = win_rad * (cos_win / math.pi) * W_out
+    assert abs(est_gi.mean() - exact_c) / exact_c < 0.015, (est_gi.mean(), exact_c)
+    assert est_gi.var() < 0.70 * est_base.var(), (est_gi.var(), est_base.var())
+
+
 def check_shaders_and_properties():
     # Properties: enabled vs disabled allocation & program toggles.
     enabled = preprocess_properties({"RTGI_RESOLUTION": "1"})
-    disabled_restir = preprocess_properties({}, {"RTGI_RESTIR_DI"})
-    disabled_emitter = preprocess_properties({}, {"RTGI_EMITTER_SAMPLING"})
+    disabled_di = preprocess_properties({}, {"RTGI_RESTIR_DI"})
+    disabled_gi = preprocess_properties({}, {"RTGI_RESTIR_GI"})
+    disabled_both = preprocess_properties({}, {"RTGI_RESTIR_DI", "RTGI_RESTIR_GI"})
+    disabled_emitter_and_gi = preprocess_properties({}, {"RTGI_EMITTER_SAMPLING", "RTGI_RESTIR_GI"})
 
     assert "image.rtgi_reservoir_even_img" in enabled
     assert "image.rtgi_reservoir_odd_img" in enabled
-    assert "image.rtgi_reservoir_even_img" not in disabled_restir
-    assert "image.rtgi_reservoir_even_img" not in disabled_emitter
+    assert "bufferObject.0 = 64 true 0.5 0.5" in enabled
+    assert "image.rtgi_reservoir_even_img" not in disabled_di
+    assert "bufferObject.0" in disabled_di
+    assert "bufferObject.0" not in disabled_gi
+    assert "image.rtgi_reservoir_even_img" in disabled_gi
+    assert "bufferObject.0" not in disabled_both
     for world in WORLDS:
-        assert f"program.{world}/deferred1_b.enabled = false" in disabled_restir
-        assert f"program.{world}/deferred1_b.enabled = false" in disabled_emitter
+        assert f"program.{world}/deferred1_b.enabled = false" not in disabled_di
+        assert f"program.{world}/deferred1_b.enabled = false" not in disabled_gi
+        assert f"program.{world}/deferred1_b.enabled = false" in disabled_both
+        assert f"program.{world}/deferred1_b.enabled = false" in disabled_emitter_and_gi
 
-    for view in ("GI_DEBUG_OFF", "GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER"):
+    for view in ("GI_DEBUG_OFF", "GI_DEBUG_RAW", "GI_DEBUG_HIT", "GI_DEBUG_REJECT", "GI_DEBUG_RESET", "GI_DEBUG_EMITTER"):
         props = preprocess_properties({"GI_DEBUG": view})
         count = sum(1 for line in props.splitlines() if line.strip().startswith("image.") and "=" in line)
         assert count <= IRIS_MAX_IMAGES, (view, count)
@@ -246,7 +429,9 @@ def check_shaders_and_properties():
         ("default", []),
         ("res0", ["RTGI_RESOLUTION=0"]),
         ("res2", ["RTGI_RESOLUTION=2"]),
-        ("restir_off", ["!RTGI_RESTIR_DI"]),
+        ("restir_di_off", ["!RTGI_RESTIR_DI"]),
+        ("restir_gi_off", ["!RTGI_RESTIR_GI"]),
+        ("restir_both_off", ["!RTGI_RESTIR_DI", "!RTGI_RESTIR_GI"]),
         ("emitter_off", ["!RTGI_EMITTER_SAMPLING"]),
         ("debug_emitter", ["GI_DEBUG=GI_DEBUG_EMITTER"]),
     )
@@ -269,5 +454,6 @@ def check_shaders_and_properties():
 if __name__ == "__main__":
     check_packing_and_recentering()
     check_unbiasedness_and_variance()
+    check_restir_gi_math_and_packing()
     compiled = check_shaders_and_properties()
-    print(f"ReSTIR DI OK: packing, recentering, unbiased pairwise MIS, variance reduction and {compiled} compiles")
+    print(f"ReSTIR DI + GI OK: packing, recentering, symmetric Jacobian, unbiased pairwise MIS, variance reduction and {compiled} compiles")

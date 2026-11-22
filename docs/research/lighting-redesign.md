@@ -59,15 +59,33 @@ anchor remain open for the final release benchmark run.
 
 The ReSTIR DI milestone (`RTGI_RESTIR_DI`, enabled on `medium`–`extreme`) adds
 spatiotemporal reservoir resampling for direct block lights on top of the
-emitter index using two ping-pong `RGBA32UI` reservoir images (15 active
-production images, 16 with diagnostics). `deferred1_a` (`rtgi_trace.csh`) draws
-4 initial RIS candidates from the emitter tree, tests initial visibility, and
-performs 2-domain Pairwise MIS temporal reuse with exact voxel-grid recentering
-(`camera_grid_shift()`) and live `voxel_sampler` emitter validation.
-`deferred1_b` (`rtgi_restir_spatial.csh`) runs 3-neighbor Unbiased Canonical
-Pairwise MIS spatial reuse with per-neighbor visibility validation, combines
-direct block-light radiance with power MIS against `RTGI_RAY_COUNT` BSDF rays,
-and writes the finalized raw buffer before temporal accumulation. [ReSTIR helpers](../../shaders/include/lighting/rt/rtgi_restir.glsl) · [Spatial pass](../../shaders/program/rtgi/rtgi_restir_spatial.csh) · [ReSTIR DI test](../../tools/shadercheck/rtgi_restir_test.py)
+emitter index using two ping-pong `RGBA32UI` reservoir images. `deferred1_a`
+(`rtgi_trace.csh`) draws 4 initial RIS candidates from the emitter tree, tests
+initial visibility, and performs 2-domain Pairwise MIS temporal reuse with
+exact voxel-grid recentering (`camera_grid_shift()`) and live `voxel_sampler`
+emitter validation. `deferred1_b` (`rtgi_restir_spatial.csh`) runs 3-neighbor
+Unbiased Canonical Pairwise MIS spatial reuse with per-neighbor visibility
+validation, combines direct block-light radiance with power MIS against
+`RTGI_RAY_COUNT` BSDF rays, and writes the finalized raw buffer before temporal
+accumulation. Follow-up fixes add buried-face culling (`emitter_exposed_sides`),
+local `GI_DEBUG_*` definitions in `shaders.properties`, bounce-1 block-light
+NEE + MIS, deterministic frame-1 emitter-removal invalidation for both direct
+and bounced lighting, and `rtgi_raw_img` / `rtgi_filter_inter_img` scratch
+aliasing (14 active production custom images, 15 with diagnostics).
+
+The ReSTIR GI milestone (`RTGI_RESTIR_GI`, enabled on `medium`–`extreme`) adds
+spatiotemporal reservoir resampling for first-bounce indirect lighting (both
+surface hits and sky openings) stored in one screen-relative Iris SSBO
+(`bufferObject.0`, 32-byte `RestirGiSlot` × 2 banks = 64 B/GI texel, 0 extra
+custom images, requiring `SSBO`). `evaluate_path_trace` splits primary
+direct-emitter MIS remainder from untinted first-bounce outgoing radiance
+`L_o(x1)`. `deferred1_a` streams `RTGI_RAY_COUNT` paths into an initial GI
+reservoir and runs 2-domain Pairwise MIS temporal reuse (`M <= 12`) with voxel
+occupancy validation and bounce-emitter removal invalidation. `deferred1_b`
+shares the 3-neighbor geometry search to run Unbiased Canonical Pairwise MIS
+spatial reuse with exact symmetric reconnection Jacobians (`0.1 <= |J| <= 10`)
+and live visibility/glass transmittance before combining with ReSTIR DI and
+writing `rtgi_raw_img`. [ReSTIR DI](../../shaders/include/lighting/rt/rtgi_restir.glsl) · [ReSTIR GI](../../shaders/include/lighting/rt/rtgi_restir_gi.glsl) · [Spatial pass](../../shaders/program/rtgi/rtgi_restir_spatial.csh) · [ReSTIR test](../../tools/shadercheck/rtgi_restir_test.py)
 
 ## Audit modules
 

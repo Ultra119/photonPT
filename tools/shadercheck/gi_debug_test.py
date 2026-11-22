@@ -210,6 +210,7 @@ def main() -> int:
               "allocation check", file=sys.stderr)
     else:
         for image, owner in (
+            ("rtgi_filter_inter_img", "GI_DEBUG_RAW"),
             ("rtgi_hit_img", "GI_DEBUG_HIT"),
             ("rtgi_emitter_debug_img", "GI_DEBUG_EMITTER"),
             ("rtgi_reject_img", "GI_DEBUG_REJECT"),
