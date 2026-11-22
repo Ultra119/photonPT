@@ -318,8 +318,8 @@ def check_restir_gi_math_and_packing():
         cos_s = np.sum(-dir_s * n_wall, axis=1)
         cos_d = np.sum(-dir_d * n_wall, axis=1)
         ok = (
-            (l2_s >= 0.75**2)
-            & (l2_d >= 0.75**2)
+            (l2_s >= 0.40**2)
+            & (l2_d >= 0.40**2)
             & (cos_rs >= 0.15)
             & (cos_rd >= 0.15)
             & (cos_s >= 0.20)
