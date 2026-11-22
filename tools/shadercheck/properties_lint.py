@@ -59,7 +59,7 @@ PT_QUALITY_TIERS = [
     "profile.medium",
     "profile.high",
     "profile.ultra",
-    "profile.extreme",
+    "profile.screenshot",
 ]
 
 REMOVED_MODE_PROFILES = [

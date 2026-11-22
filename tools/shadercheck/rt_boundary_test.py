@@ -86,7 +86,7 @@ def main() -> int:
             failures.append(f"RT AO pass not enabled in {world}")
     if "deferred4_a" in props:
         failures.append("disabled sky-SH pass remains scheduled")
-    for profile in ("low", "medium", "high", "ultra", "extreme"):
+    for profile in ("low", "medium", "high", "ultra", "screenshot"):
         line = next((l for l in props.splitlines() if l.startswith(f"profile.{profile} ")), "")
         if "RT_AO_RAYS=" not in line or "RT_AO_STRENGTH=" not in line:
             failures.append(f"profile {profile} lacks explicit RT AO budget")

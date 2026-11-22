@@ -134,7 +134,7 @@ def main() -> int:
     for stripped in ("voxel_mid_img", "voxel_coarse_img"):
         if stripped in image_names:
             failures.append(f"stripped clipmap image still declared: {stripped}")
-    for profile in ("low", "medium", "high", "ultra", "extreme"):
+    for profile in ("low", "medium", "high", "ultra", "screenshot"):
         line = next((l for l in props.splitlines() if l.startswith(f"profile.{profile} ")), "")
         if "RT_CLIPMAP_SIZE=" not in line:
             failures.append(f"profile {profile} lacks explicit voxel size budget")
