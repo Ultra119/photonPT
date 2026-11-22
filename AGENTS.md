@@ -6,28 +6,31 @@
   `.github/instructions/photon-shaders.instructions.md` plus `docs/style_guide.md`.
   Known drift in those instructions: final polish is 3×3, and generic ID 111
   still reaches geometric shape heuristics after remapping.
-- Read `docs/PT_AUDIT_AND_ROADMAP.md` for completed work and remaining Phase 4
-  integration, then `docs/PERFORMANCE_BENCHMARK.md` for current optimizations.
-  The roadmap's initial bug catalogue is historical. Upstream `README.md`,
-  older audits, and `docs/rt_pt_lighting_comparison.md.md` are not current
-  architecture/compatibility specifications; resolve conflicts against code.
-  `docs/research/lighting-redesign.md` is the plan from the `5f0a3e6` audit.
+- Read `docs/PERFORMANCE_BENCHMARK.md` for current GPU benchmarks,
+  zero-quality-loss optimizations, and `low`–`screenshot` tier budgets, plus
+  `docs/research/lighting-redesign.md` for live architecture status and
+  acceptance criteria. Historical `5f0a3e6`/`63ac95c` audits live under
+  `docs/research/archive/`; resolve any doc conflicts against code.
 
 ## Live pipeline
 
-- Iris `CUSTOM_IMAGES` and `COMPUTE_SHADERS` are required. Voxel diffuse PT
-  coexists with raster direct lighting, voxel contact AO, and SSR. The five
-  `low`–`extreme` profiles are quality tiers, not separate RT/PT modes.
+- Iris `CUSTOM_IMAGES`, `COMPUTE_SHADERS`, and `SSBO` are required. Voxel
+  diffuse PT coexists with raster direct lighting, voxel contact AO, and SSR.
+  The five `low`–`screenshot` profiles are quality tiers, not separate RT/PT
+  modes (`screenshot` is tuned for still-frame convergence, not gameplay).
 - `shaders/world0`, `world-1`, and `world1` are Overworld/Nether/End wrappers;
   edit shared `shaders/program/` and `shaders/include/` implementations.
   Leading `/` in shader includes resolves under `shaders/`, not the OS root.
 - With `RTGI_EMITTER_SAMPLING`, `deferred_a` and the following lettered
-  passes build the current voxel emitter index before tracing. Keep
-  `allowConcurrentCompute=false` so the dependent passes see earlier writes.
-- RTGI runs `deferred1_a` trace → `deferred2_a` temporal → `deferred3_a`–`_d`
-  four filter passes → `deferred4` lighting. Shared compute implementations
-  are in `shaders/program/rtgi/`; `deferred3.fsh` separately runs contact AO.
-  Do not multiply traced indirect lighting by AO again.
+  passes build the current voxel emitter index and 4-level occupancy flags in
+  `rtgi_emitter_marks_img` before tracing. Keep `allowConcurrentCompute=false`
+  so the dependent passes see earlier writes.
+- RTGI runs `deferred1_a` trace/temporal ReSTIR → `deferred1_b` spatial
+  ReSTIR/cache deposit → `deferred1_c` world-cache resolve → `deferred2_a`
+  temporal → `deferred3_a`–`_d` four filter passes → `deferred4` lighting.
+  Shared compute implementations are in `shaders/program/rtgi/`;
+  `deferred3.fsh` separately runs contact AO. Do not multiply traced indirect
+  lighting by AO again.
 - Despite its name, `RT_CLIPMAP_SIZE` controls one grid-snapped, 1-block/voxel
   volume, not nested/toroidal clipmaps. Y is capped at 128; coverage and ray
   distances differ. See `shaders/include/lighting/voxel/voxel_constants.glsl`.

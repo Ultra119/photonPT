@@ -4,27 +4,27 @@ Nominal bytes per texel, no mipmaps, relative images evaluated at the reference 
 
 | PT quality tier | RTGI scale | Grid setting | Images | Voxel scene | RTGI chain | Total |
 |---|---|---|---:|---:|---:|---:|
-| low | 1 | 96 | 12 | 3.50 MiB | 55.37 MiB | 58.87 MiB |
-| medium | 1 | 128 | 14 | 8.29 MiB | 71.19 MiB | 79.48 MiB |
+| low | 0 | 96 | 12 | 3.50 MiB | 13.84 MiB | 17.34 MiB |
+| medium | 1 | 128 | 12 | 8.29 MiB | 55.37 MiB | 63.66 MiB |
 | high | 1 | 256 | 14 | 33.14 MiB | 71.19 MiB | 104.33 MiB |
-| ultra | 2 | 256 | 14 | 33.14 MiB | 284.77 MiB | 317.90 MiB |
-| extreme | 2 | 384 | 14 | 74.55 MiB | 284.77 MiB | 359.32 MiB |
+| ultra | 1 | 256 | 14 | 33.14 MiB | 71.19 MiB | 104.33 MiB |
+| screenshot | 2 | 384 | 14 | 74.55 MiB | 284.77 MiB | 359.32 MiB |
 
 ## Debug views
 
-Raw, hit, reject, reset and direct emitter views allocate an extra image at the RTGI scale. The table reports the largest allocation per tier.
+Hit, reject, reset and direct emitter views allocate an extra image at the RTGI scale. The table reports the largest allocation per tier.
 
 | Tier | Extra debug image | Count with debug |
 |---|---|---:|
-| low | 3.96 MiB | 13 |
-| medium | 3.96 MiB | 15 |
+| low | 0.99 MiB | 13 |
+| medium | 3.96 MiB | 13 |
 | high | 3.96 MiB | 15 |
-| ultra | 15.82 MiB | 15 |
-| extreme | 15.82 MiB | 15 |
+| ultra | 3.96 MiB | 15 |
+| screenshot | 15.82 MiB | 15 |
 
 ## Per-image detail (highest tier)
 
-| Image | Tier `extreme` |
+| Image | Tier `screenshot` |
 |---|---:|
 | `voxel_img` | 72.00 MiB |
 | `rtgi_history_img` | 31.64 MiB |
