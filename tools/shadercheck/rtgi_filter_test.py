@@ -88,6 +88,28 @@ def check_corner_and_border():
         assert value == radiance[3, tx]
 
 
+def check_atrous_footprint_and_dark_wall():
+    # Verify 4-pass 3x3 Gaussian à-trous (strides 1, 2, 4, 8) forms a smooth
+    # unimodal kernel with radius 15 (31x31 support) and zero ringing/holes.
+    kernel = np.array([0.25, 0.5, 0.25], dtype=np.float64)
+    impulse = np.zeros(65, dtype=np.float64)
+    impulse[32] = 1.0
+    for step in (1, 2, 4, 8):
+        nxt = np.zeros_like(impulse)
+        for i in range(len(impulse)):
+            for d, w in ((-1, kernel[0]), (0, kernel[1]), (1, kernel[2])):
+                j = i + d * step
+                if 0 <= j < len(impulse):
+                    nxt[i] += w * impulse[j]
+        impulse = nxt
+    assert math.isclose(float(impulse.sum()), 1.0, rel_tol=1e-12)
+    # Strictly positive across [-15, +15] and monotonically non-increasing from center.
+    for offset in range(15):
+        assert impulse[32 + offset] > 0.0
+        assert impulse[32 + offset] >= impulse[32 + offset + 1] - 1e-12
+    assert impulse[32 + 16] == 0.0
+
+
 def check_wiring():
     source = (SHADERS / "program/rtgi/rtgi_filter.csh").read_text(encoding="utf-8")
     images = set(re.findall(r"uniform image2D (\w+);", source))
@@ -96,11 +118,13 @@ def check_wiring():
     assert source.count("frameCounter") == 2  # uniform and parity selection
     assert "frameCounter & 1" in source
     assert "rtgi_geometry_weight(" in source and "rtgi_mean_variance(stats)" in source
-    assert "visited[i] == tap" in source
+    assert "rtgi_atrous_step(" in source
+    assert "copy_through" not in source  # zero-variance dark pixels must not bypass spatial smoothing
 
 
 if __name__ == "__main__":
     check_wiring()
     check_planes()
     check_corner_and_border()
-    print("RTGI filter OK: immutable history, distinct taps, oblique walls, corners and border normalization")
+    check_atrous_footprint_and_dark_wall()
+    print("RTGI filter OK: immutable history, 4-pass multi-scale a-trous, oblique walls, corners and border normalization")

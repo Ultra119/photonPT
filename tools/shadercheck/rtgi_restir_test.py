@@ -311,19 +311,43 @@ def check_restir_gi_math_and_packing():
         d_dst = pts - dst
         l2_s = np.sum(d_src * d_src, axis=1)
         l2_d = np.sum(d_dst * d_dst, axis=1)
-        cos_s = np.sum(-d_src * n_wall, axis=1) / np.sqrt(l2_s)
-        cos_d = np.sum(-d_dst * n_wall, axis=1) / np.sqrt(l2_d)
-        ok = (l2_s >= 0.25**2) & (l2_d >= 0.25**2) & (cos_s >= 0.05) & (cos_d >= 0.05)
+        dir_s = d_src / np.sqrt(np.maximum(l2_s, 1e-12))[:, None]
+        dir_d = d_dst / np.sqrt(np.maximum(l2_d, 1e-12))[:, None]
+        cos_rs = np.sum(dir_s * n_recv, axis=1)
+        cos_rd = np.sum(dir_d * n_recv, axis=1)
+        cos_s = np.sum(-dir_s * n_wall, axis=1)
+        cos_d = np.sum(-dir_d * n_wall, axis=1)
+        ok = (
+            (l2_s >= 0.75**2)
+            & (l2_d >= 0.75**2)
+            & (cos_rs >= 0.15)
+            & (cos_rd >= 0.15)
+            & (cos_s >= 0.20)
+            & (cos_d >= 0.20)
+        )
         jac = np.where(ok, (cos_d / np.maximum(cos_s, 1e-6)) * (l2_s / np.maximum(l2_d, 1e-6)), 0.0)
-        return np.where((jac >= 0.1) & (jac <= 10.0), jac, 0.0)
+        pdf_ratio = np.where(ok, (cos_rd / np.maximum(cos_rs, 1e-6)) * jac, 0.0)
+        return np.where(
+            (jac >= 0.5) & (jac <= 2.0) & (pdf_ratio >= 0.5) & (pdf_ratio <= 2.0),
+            jac,
+            0.0,
+        )
 
-    # Verify exact symmetry J(c->n) * J(n->c) == 1 wherever accepted.
-    test_pts = np.column_stack([rng.uniform(-3.0, 3.0, 2000), rng.uniform(0.1, 3.0, 2000), np.full(2000, 4.0)])
+    # Verify exact symmetry J(c->n) * J(n->c) == 1 wherever accepted, including
+    # concave-corner grazing points that must be symmetrically rejected.
+    test_pts = np.column_stack([rng.uniform(-3.0, 3.0, 2000), rng.uniform(0.02, 3.0, 2000), np.full(2000, 4.0)])
     j_cn = shift_jacobian(x_c, x_n, test_pts)
     j_nc = shift_jacobian(x_n, x_c, test_pts)
     assert np.array_equal(j_cn > 0.0, j_nc > 0.0)
     mask = j_cn > 0.0
     np.testing.assert_allclose(j_cn[mask] * j_nc[mask], 1.0, rtol=1e-12)
+    # Concave corner singularity: receiver at z=3.75 (0.25 from wall), neighbor at z=3.0 (1.0 from wall)
+    # hitting wall at y=0.05 (grazing from neighbor, steep from corner) must be rejected symmetrically.
+    corner_c = np.array([0.0, 0.0, 3.75])
+    corner_n = np.array([0.0, 0.0, 3.0])
+    corner_hit = np.array([[0.0, 0.05, 4.0], [0.0, 0.35, 4.0]])
+    assert np.all(shift_jacobian(corner_n, corner_c, corner_hit) == 0.0)
+    assert np.all(shift_jacobian(corner_c, corner_n, corner_hit) == 0.0)
 
     # Ground truth integral at x_c via high-sample uniform wall area integration.
     ref_n = 400_000
@@ -423,6 +447,15 @@ def check_shaders_and_properties():
         props = preprocess_properties({"GI_DEBUG": view})
         count = sum(1 for line in props.splitlines() if line.strip().startswith("image.") and "=" in line)
         assert count <= IRIS_MAX_IMAGES, (view, count)
+
+    # Spatial->temporal ReSTIR GI feedback bank isolation contract:
+    # deferred1_a reads history_bank (0) and writes temporal_bank (1);
+    # deferred1_b reads temporal_bank (1) and writes history_bank (0).
+    trace_src = (ROOT / "program/rtgi/rtgi_trace.csh").read_text(encoding="utf-8")
+    spatial_src = (ROOT / "program/rtgi/rtgi_restir_spatial.csh").read_text(encoding="utf-8")
+    assert "restir_gi_history_bank" in trace_src and "restir_gi_temporal_bank" in trace_src
+    assert "load_gi_reservoir(texel, target_res, restir_gi_temporal_bank)" in spatial_src
+    assert "store_gi_reservoir(texel, target_res, restir_gi_history_bank" in spatial_src
 
     # Compile deferred1_a and deferred1_b across all three worlds & variants.
     variants = (

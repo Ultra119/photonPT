@@ -234,7 +234,7 @@ def check_properties_and_compiles():
     compiled = 0
     with tempfile.TemporaryDirectory(prefix="rtgi-wcache-") as tmp:
         for world in WORLDS:
-            for stem in ("deferred1_a", "deferred1_b", "deferred1_c"):
+            for stem in ("deferred1_a", "deferred1_b", "deferred1_c", "deferred2_a"):
                 wrapper = f"/{world}/{stem}.csh"
                 assert (ROOT / wrapper[1:]).is_file(), wrapper
                 for tag, defs in variants:

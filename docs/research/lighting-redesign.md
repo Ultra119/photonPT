@@ -102,6 +102,17 @@ fixed-point atomics and `rtgi_guide_emitter_changed` reset propagation, and
 fast-adapts on lighting changes, and evicts slots idle for 64 frames.
 [World cache](../../shaders/include/lighting/rt/rtgi_world_cache.glsl) · [Resolve pass](../../shaders/program/rtgi/rtgi_world_cache_resolve.csh) · [World cache test](../../tools/shadercheck/rtgi_world_cache_test.py)
 
+The Spatiotemporal Blue Noise milestone (`RTGI_STBN`, enabled on `low`–`extreme`)
+adds a `64×64×64 RGBA8` 3D spatiotemporal blue-noise texture (`stbn_64.dat`,
+1.00 MiB via `customTexture.stbn_tex`, 0 custom images) synthesized by
+Gerchberg-Saxton alternating projections onto an isotropic high-frequency
+spatiotemporal plateau and exact per-slice uniform byte histograms.
+`stbn.glsl` indexes in contiguous GI texel space with per-64-frame toroidal
+tile shifts and Cranley-Patterson golden-ratio rotation (plus R2 intra-pixel
+stratification for `RTGI_RAY_COUNT > 1`), driving primary cosine-hemisphere
+rays in `deferred1_a` and spatial ReSTIR disk rotation in `deferred1_b`.
+[STBN helper](../../shaders/include/utility/stbn.glsl) · [Generator](../../tools/shadercheck/generate_stbn.py) · [STBN test](../../tools/shadercheck/stbn_test.py)
+
 ## Audit modules
 
 | Audit | Scope |

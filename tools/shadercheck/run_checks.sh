@@ -54,5 +54,7 @@ echo "== ReSTIR DI packing, recentering, unbiased MIS and shaders =="
 python3 tools/shadercheck/rtgi_restir_test.py
 echo "== World-space residual radiance cache =="
 python3 tools/shadercheck/rtgi_world_cache_test.py
+echo "== Spatiotemporal blue-noise mask (STBN) =="
+python3 tools/shadercheck/stbn_test.py
 echo "== stage contracts (I4-I14) =="
 python3 tools/shadercheck/stage_contracts_test.py

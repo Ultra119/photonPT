@@ -63,6 +63,7 @@ VARIANTS = {
     "restir_gi_off": ["!RTGI_RESTIR_GI"],
     "restir_both_off": ["!RTGI_RESTIR_DI", "!RTGI_RESTIR_GI"],
     "world_cache_off": ["!RTGI_WORLD_CACHE"],
+    "stbn_off": ["!RTGI_STBN"],
     "no_vl": ["!VL"],
     "no_shadow": ["!SHADOW", "!SHADOW_SSRT"],
     "colorwheel": ["+COLORWHEEL"],
