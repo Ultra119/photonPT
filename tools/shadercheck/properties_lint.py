@@ -20,12 +20,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SHADER_ROOT", HERE.parents[2] / "photon" / "shaders")).resolve().parent
 SHADERS = ROOT / "shaders"
 
-KNOWN_DUPLICATE_KEYS = {
-    "screen.reflections.columns",
-    "screen.blocklight_color.columns",
-    "blend.gbuffers_armor_glint",
-    "uniform.float.moon_phase_brightness",
-}
+KNOWN_DUPLICATE_KEYS: set[str] = set()
 
 RTGI_SCREEN_OPTIONS = [
     "PT_BOUNCES",
@@ -160,32 +155,13 @@ PROPERTIES_ONLY_OPTIONS = {
     "LIGHTING_MODE",
     "ENTITY_SHADOWS",
     "BLOCK_ENTITY_SHADOWS",
+    "MOON_PHASE_AFFECTS_BRIGHTNESS",
     "INFO",
 }
 
-# Menu options that were already dead upstream (defined, exposed in the menu,
-# read by nothing). They are inherited debt, not fork regressions, so they are
-# reported but do not fail the lint. Remove entries as Stage 10 cleans them up.
-KNOWN_DEAD_OPTIONS = {
-    "AURORA_GROUND_LIGHTING",
-    "CLOUDS_CIRRUS_DETAIL_STRENGTH",
-    "CLOUDS_CUMULUS_CONGESTUS_DENSITY",
-    "CLOUDS_CUMULUS_CONGESTUS_WIND_SPEED",
-    "CLOUDS_CUMULUS_CONGESTUS_WIND_ANGLE",
-    "MOON_PHASE_AFFECTS_BRIGHTNESS",
-}
+KNOWN_DEAD_OPTIONS: set[str] = set()
 
-# Menu tokens that reference no option at all: stale leftovers from upstream
-# renames (e.g. WATER_REFRACTION became REFRACTION but the water submenu was
-# never updated). They render as nothing in the menu. Inherited debt; fix them
-# when touching those submenus rather than here.
-KNOWN_MISSING_OPTIONS = {
-    "CLOUDS_DAILY_WEATHER",
-    "CLOUDS_CUMULUS_CONGESTUS_PRIMARY_STEPS_H",
-    "CLOUDS_CUMULUS_CONGESTUS_PRIMARY_STEPS_Z",
-    "WATER_REFRACTION",
-    "WATER_REFRACTION_INTENSITY",
-}
+KNOWN_MISSING_OPTIONS: set[str] = set()
 
 # Iris built-ins and const-declared options that live outside settings.glsl.
 IMPLICIT_OPTIONS = {
