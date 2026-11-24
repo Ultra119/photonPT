@@ -1,6 +1,6 @@
 # Photon PT GPU Performance Benchmark & Preset Tuning (RX 6800 XT)
 
-**Date:** 2026-11-22  
+**Date:** 2026-11-24  
 **Hardware:** AMD Radeon RX 6800 XT, Ryzen 7 3700X, AMD OpenGL `26.11.2.261112`  
 **Game & Harness:** Minecraft `26.3`, Iris `1.11.7+mc26.3`, Sodium `0.9.3-beta.1+mc26.3`, Viewfinder `2.1.4+26.3`, [tools/viewfinder_benchmark.py](../tools/viewfinder_benchmark.py)  
 **Test Setup:** `1920×1009` framebuffer, FOV `63°`, `14` effective render chunks, Overworld save `Новый мир`, clear noon, server ticks frozen, `120` warmup frames + `4×24` timed GPU frames per condition, fresh-client VRAM (`0.01–0.02 GiB` WDDM shared memory; repeat anchor drift `<= 0.04 ms`).  
@@ -71,17 +71,40 @@ Removing neighbor reservoir arrays in `deferred1_b` also eliminated the previous
 
 ---
 
-## 4. Tiered Quality Presets (`shaders/shaders.properties`)
+## 4. Additional Zero-Loss & Preset-Tiered Optimizations (`2026-11-24`)
+
+Measured live on RX 6800 XT (`1920×1009`, `WDDM shared <= 0.02 GiB`) against the post-zero-loss `High` baseline (`12.11 ms` covered, `trace 5.78 / reuse 2.15 ms`). `Ultra` and `Screenshot` keep full unbiased quality and receive only the zero-quality-loss items below.
+
+### Kept optimizations
+- **Zero-quality-loss (all presets, including `Ultra` & `Screenshot`):**
+  - **Voxel DDA `4×4×4` sub-brick cache & air fast-path** ([voxel_dda.glsl](../shaders/include/lighting/rt/voxel_dda.glsl)): Caches `cell >> 2` so inner steps inside an occupied sub-brick skip occupancy bitmath, and checks `payload != 0u` + `!voxel_empty_for_transport` before glass/leaf branches (`−0.07 ms` across `deferred1_a`/`deferred1_b`; `15/15` `dda_test.py` exact step match).
+  - **Temporal ReSTIR normal-match `p1_of_0` shortcut** ([rtgi_trace.csh](../shaders/program/rtgi/rtgi_trace.csh)): Reuses `p0_of_0` when `dot(best_prev_world_normal, world_normal) > 0.9999` in both DI and GI temporal reuse.
+  - **PCSS translucent deduplication & conditional `shadowcolor0` fetch** ([pcss.glsl](../shaders/include/lighting/shadows/pcss.glsl)): Eliminates duplicate translucent shadow matrix/distortion math, passes `shadow_clip_pos` into `blocker_search`, and skips `texelFetch(shadowcolor0)` when `shadowtex0` shows no translucent caster.
+  - **Deferred shading lazy atmosphere & specular early-out** ([d4_deferred_shading.fsh](../shaders/program/d4_deferred_shading.fsh), [specular_lighting.glsl](../shaders/include/lighting/specular_lighting.glsl)): Evaluates `atmosphere_scattering` + `horizon_color` only for sky or `border_fog < 0.9999`, guards `draw_rainbows` on `rainbow_amount > eps`, and skips `get_specular_highlight` when `NoL <= eps || max_of(shadows) <= eps`.
+- **Minor-quality-tradeoff (lower presets `Low` / `Medium` / `High` only, `INFO <= 2`):**
+  - **Tiered diffuse ray horizons** ([voxel_constants.glsl](../shaders/include/lighting/voxel/voxel_constants.glsl)): `48 / 16` blocks on `High` (`INFO == 2`) and `36 / 12` blocks on `Low`/`Medium` (`INFO <= 1`), keeping `72 / 24` on `Ultra`/`Screenshot` (`deferred1_a −0.74 ms`, `deferred1_b −0.37 ms`).
+  - **ReSTIR DI initial candidates `4 → 2`** ([rtgi_restir.glsl](../shaders/include/lighting/rt/rtgi_restir.glsl)): Halves emitter octree walks while temporal (`M=16`) + spatial reuse converge to the same steady state (`deferred1_a −0.55 ms`).
+  - **RTXDI-style unshadowed canonical DI MIS + 2 spatial neighbors** ([rtgi_restir_spatial.csh](../shaders/program/rtgi/rtgi_restir_spatial.csh)): Retains strict forward visibility at `origin` (zero wall light leaks) while skipping reverse canonical visibility traces, neighbor origin 3D voxel fetches, and the 3rd DI neighbor (`deferred1_b 1.67 → 0.91 ms`, **−0.76 ms**).
+  - **Wavefront-uniform 1-bounce + WorldCache on secondary rays (`r >= 1`)** ([path_trace.glsl](../shaders/include/lighting/rt/path_trace.glsl), [rtgi_trace.csh](../shaders/program/rtgi/rtgi_trace.csh)): For multi-ray configs on `INFO <= 2`, `r == 0` runs full `PT_BOUNCES` and `r >= 1` terminates at `b == 0` into `world_cache_query` (`deferred1_a −0.79 ms` at `RTGI_RAY_COUNT=2`).
+  - **Tiered PCSS/SSRT/cloud steps & preset tuning** ([pcss.glsl](../shaders/include/lighting/shadows/pcss.glsl), [shaders.properties](../shaders/shaders.properties)): Tiered `SHADOW_PCF_STEPS_MIN/MAX`, `SSS_STEPS`, `SHADOW_SSRT_STEPS`, `blocker_search`, and cumulus cloud steps (`deferred4 −0.11 ms` on High); disabled redundant `!FXAA` under active `TAA` on `Low`/`Medium`/`High` (`−0.06 ms`); set `High` to `RTGI_RAY_COUNT=1` and `RT_AO_RAYS=2` (`−0.74 ms`, `34.80 dB` PSNR vs. 2-ray); set `Medium` to `PT_BOUNCES=1` with `RTGI_WORLD_CACHE` (`deferred1_a −0.34 ms`).
+
+### Tested & reverted
+- **Per-ray opportunistic WorldCache early-out inside `b == 0`:** Reverted — SIMT wavefront divergence limited the gain to `0.078 ms` (`5.45 → 5.37 ms`).
+- **Shadowmap-only near-field sun visibility (skipping the 4.5-block near voxel blocker trace):** Reverted — `shadowtex1` depth bias leaked sunlight across 1-block interior wall-ceiling joints (bright seam on `High`, faint `b == 1` seam on `Ultra`). Restoring the 4.5-block near voxel trace eliminated the leak completely (verified in PTGISM enclosed room: `5.72 ms` / `~175 GPU-FPS` on `High`, `+0.06 ms` vs. leaky path).
+
+---
+
+## 5. Tiered Quality Presets (`shaders/shaders.properties`)
 
 The five shipped profiles scale path-tracing cost cleanly from budget GPUs to still-frame captures. `Extreme` was renamed to **`Screenshot`** and configured with relaxed temporal history (`RTGI_SPP_CAP=255`, `RTGI_MIN_ACCUM=0.0`, `RTGI_ADAPT_STRENGTH=0.0`, `RTGI_FILTER_PHI=6.0`, `RTGI_MAX_RADIANCE=48.0`, `CLOUDS_TEMPORAL_UPSCALING=2`) for progressive still-frame convergence rather than gameplay.
 
-| Tier | RTGI Scale / Rays / Bounces / Grid | Emitter NEE / DI / GI / Cache | Key Raster & History Settings | Custom Images (1080p) | RX 6800 XT Coast (`1920×1009`) |
+| Tier | RTGI Scale / Rays / Bounces / Grid (Horizon) | Emitter NEE / DI / GI / Cache | Key Raster & History Settings | Custom Images (1080p) | RX 6800 XT Coast (`1920×1009`) |
 |---|---|---|---|---:|---|
-| **`Low`** | `0.25×` Quarter / 1 / 1 / `96` | NEE only (`!DI !GI !Cache`) | Standard history, AO off, `1024²` 64m shadow, no VL/SSR | 12 (`17.34 MiB`) | **3.08 ms measured (~324 FPS)** (`trace 0.29 / reuse 0.00`) |
-| **`Medium`** | `0.5×` Half / 1 / 2 / `128` | NEE + **World Cache** (`!DI !GI`) | Standard history, AO 2r, `1536²` 96m shadow, VL on, SSR off | 12 (`63.66 MiB`) | **6.02 ms measured (~166 FPS)** (`trace 1.84 / reuse 0.10`) |
-| **`High`** | `0.5×` Half / **2** / 2 / `256` | NEE + **ReSTIR DI** + **World Cache** (`!GI`) | Standard history, AO 4r, `2048²` 128m shadow, SSR 2r, parallax | 14 (`104.33 MiB`) | **~12.6 ms fresh-client (~80 FPS)** (`trace 5.47 / reuse 2.52`; Lava cave ~94 FPS) |
-| **`Ultra`** | `0.5×` Half / 1 / 2 / `256` | Full **NEE + ReSTIR DI + ReSTIR GI + Cache** | Standard history, AO 4r (`0.75`), `2048²` 160m, colored shafts, caustics, SSR 4r | 14 (`104.33 MiB`) | **~15.8 ms fresh-client (~63 FPS)** (`trace 4.68 / reuse 6.03`; Lava cave ~92 FPS) |
-| **`Screenshot`** | **`1.0×` Native** / **8** / **3** / **`384`** | Full **NEE + ReSTIR DI + ReSTIR GI + Cache** + voxelized entities | `SPP_CAP=255`, `MIN_ACCUM=0.0`, `ADAPT=0.0`, `PHI=6.0`, `MAX_RAD=48.0`, `CLOUDS=2`, `4096²` 192m shadow, AO 8r | 14 (`359.32 MiB`) | Still-frame quality capture mode (not for gameplay) |
+| **`Low`** | `0.25×` Quarter / 1 / 1 / `96` (`36/12`) | NEE only (`!DI !GI !Cache`) | Standard history, AO off, `1024²` 64m shadow (`4–6` PCF), `!FXAA`, no VL/SSR | 12 (`17.34 MiB`) | **~2.7 ms (~370 GPU-FPS)** *(pre-leak-fix `2.63 ms`, `trace 0.24 / reuse 0.00`; prev `3.08 ms`)* |
+| **`Medium`** | `0.5×` Half / 1 / **1** / `128` (`36/12`) | NEE + **World Cache** (`!DI !GI`) | Standard history, AO 2r, `1536²` 96m shadow (`4–8` PCF, VPS), `!FXAA`, VL on, SSR off | 12 (`63.66 MiB`) | **~4.4 ms (~227 GPU-FPS)** *(pre-leak-fix `4.29 ms`, `trace 0.84 / reuse 0.06`; prev `6.02 ms`)* |
+| **`High`** | `0.5×` Half / **1** / 2 / `256` (`48/16`) | NEE + **ReSTIR DI** (2 init / 2 nbr) + **World Cache** (`!GI`) | Standard history, AO **2r**, `2048²` 128m shadow (`6–12` PCF, SSRT 8), `!FXAA`, SSR 2r, parallax | 14 (`104.33 MiB`) | **~8.2 ms (~122 GPU-FPS)** *(pre-leak-fix `7.94 ms`, `trace 2.64 / reuse 0.91`; PTGISM room `5.72 ms` / `175 FPS`; prev `12.11 ms`)* |
+| **`Ultra`** | `0.5×` Half / 1 / 2 / `256` (`72/24`) | Full unbiased **NEE + ReSTIR DI (4 init / 3 nbr) + ReSTIR GI (4 nbr) + Cache** | Standard history, AO 4r (`0.75`), `2048²` 160m (`8–20` PCF, SSRT 10), `FXAA`, colored shafts, caustics, SSR 4r | 14 (`104.33 MiB`) | **~16.7 ms (~60 GPU-FPS)** *(Coast daytime `16.66 ms`, `trace 4.81 / reuse 6.62`; quality preserved)* |
+| **`Screenshot`** | **`1.0×` Native** / **8** / **3** / **`384`** (`72/24`) | Full unbiased **NEE + ReSTIR DI + ReSTIR GI + Cache** + voxelized entities | `SPP_CAP=255`, `MIN_ACCUM=0.0`, `ADAPT=0.0`, `PHI=6.0`, `MAX_RAD=48.0`, `CLOUDS=2`, `4096²` 192m shadow, AO 8r | 14 (`359.32 MiB`) | Still-frame quality capture mode (not for gameplay) |
 
 See [pt_image_budget.md](pt_image_budget.md) for the full per-image allocation breakdown (note: Iris SSBOs add `2.0 MiB` for `RTGI_WORLD_CACHE`, plus `29.5 MiB` at half-scale or `118.2 MiB` at native for `RTGI_RESTIR_GI`).
 
