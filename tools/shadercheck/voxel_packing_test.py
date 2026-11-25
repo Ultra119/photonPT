@@ -1,64 +1,23 @@
 #!/usr/bin/env python3
 """Sanity-check the deterministic 32-bit voxel payload used by voxel_storage.glsl."""
-import math
 import random
 
 MASK = 0xFFFFFFFF
 
-# Dual 32-bit layout must match shaders/include/lighting/voxel/voxel_storage.glsl:
-#
-# Non-emitter (bit 31 == 0), merged via imageAtomicMax():
+# Layout must match shaders/include/lighting/voxel/voxel_storage.glsl:
 #   bits  0..14 : albedo RGB555
 #   bits 15..16 : block light (2 bits, 0..3)
 #   bits 17..18 : face priority (2 bits: 0=bottom, 1=side, 2=top)
-#   bits 19..22 : shape class (4 bits)
+#   bits 19..22 : shape class (4 bits: cube, slab-b, slab-t, stairs, pane,
+#                  plant, glass, other, cover)
 #   bit  23     : translucent flag
 #   bits 24..30 : block ID (7 bits, 0..127)
-#   bit  31     : 0
+#   bit  31     : emitter flag
 #
-# Emitter (bit 31 == 1), merged via imageAtomicCompSwap() per-axis min/max:
-#   bits  0..11 : quantized lo.xyz (3 x 4 bits, 0..15 -> 0/16 .. 15/16)
-#   bits 12..23 : quantized hi.xyz - 1 (3 x 4 bits, 0..15 -> 1/16 .. 16/16)
-#   bits 24..30 : block ID (7 bits, 0..127)
-#   bit  31     : 1
-
-def pack_emitter_aabb(qlo, qhi_m1):
-    return (
-        (qlo[0] & 0xF)
-        | ((qlo[1] & 0xF) << 4)
-        | ((qlo[2] & 0xF) << 8)
-        | ((qhi_m1[0] & 0xF) << 12)
-        | ((qhi_m1[1] & 0xF) << 16)
-        | ((qhi_m1[2] & 0xF) << 20)
-    )
-
-def quantize_vertex(local_v):
-    qlo, qhi_m1 = [], []
-    for c in local_v:
-        s = min(max(c, 0.0), 1.0) * 16.0
-        qlo.append(min(15, max(0, math.floor(s + 0.02))))
-        qhi_m1.append(min(15, max(0, math.ceil(s - 0.02) - 1)))
-    return qlo, qhi_m1
-
-def merge_emitter_vertex(cur, bid, local_v):
-    v_lo, v_hi = quantize_vertex(local_v)
-    hdr = (1 << 31) | ((bid & 0x7F) << 24)
-    if (cur >> 31) == 0:
-        return (hdr | pack_emitter_aabb(v_lo, v_hi)) & MASK
-    cur_lo = [cur & 0xF, (cur >> 4) & 0xF, (cur >> 8) & 0xF]
-    cur_hi = [(cur >> 12) & 0xF, (cur >> 16) & 0xF, (cur >> 20) & 0xF]
-    m_lo = [min(a, b) for a, b in zip(cur_lo, v_lo)]
-    m_hi = [max(a, b) for a, b in zip(cur_hi, v_hi)]
-    merged_hdr = max(cur & 0xFF000000, hdr)
-    return (merged_hdr | pack_emitter_aabb(m_lo, m_hi)) & MASK
-
-def unpack_emitter_box(p):
-    if (p >> 31) == 0:
-        return [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]
-    qlo = [p & 0xF, (p >> 4) & 0xF, (p >> 8) & 0xF]
-    qhi_m1 = [(p >> 12) & 0xF, (p >> 16) & 0xF, (p >> 20) & 0xF]
-    qhi = [max(h + 1, l + 1) for l, h in zip(qlo, qhi_m1)]
-    return [l / 16.0 for l in qlo], [h / 16.0 for h in qhi]
+# imageAtomicMax() compares this unsigned integer, so emitters (bit 31) always
+# beat non-emitters, air (0) loses to any solid voxel, non-cube slab shapes
+# beat fallback cubes on the same block, and upward-facing surfaces beat side
+# and bottom dirt faces on the same block.
 
 def pack(bid, bl, shape, rgb, trans, emit, face_prio=1):
     q = [min(31, max(0, int(c * 31 + 0.5))) for c in rgb]
@@ -124,38 +83,7 @@ def main():
     slab_bottom_quad = pack(111, 0.0, 2, [0.5, 0.5, 0.5], False, False, face_prio=0)
     assert max(slab_top_quad, slab_bottom_quad) == slab_bottom_quad
 
-    # 4. Live emitter AABB merge & unpack: order-independent exact 1/16th bounds
-    cases = [
-        # Standing torch: [7, 0, 7]..[9, 10, 9]
-        (114, [(7/16, 0.0, 7/16), (9/16, 0.0, 9/16), (7/16, 10/16, 9/16), (9/16, 10/16, 7/16)],
-         [7/16, 0.0, 7/16], [9/16, 10/16, 9/16]),
-        # Full cube: [0, 0, 0]..[16, 16, 16]
-        (35, [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
-        # Recessed ceiling glowstone (only bottom face y=0 exposed): [0, 0, 0]..[16, 1, 16]
-        (35, [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 1.0), (0.0, 0.0, 1.0)],
-         [0.0, 0.0, 0.0], [1.0, 1/16, 1.0]),
-        # Glow lichen flush on east wall (x = 15.9/16): [15, 0, 0]..[16, 16, 16]
-        (34, [(15.9/16, 0.0, 0.0), (15.9/16, 1.0, 1.0)], [15/16, 0.0, 0.0], [1.0, 1.0, 1.0]),
-        # Glow lichen flush on west wall (x = 0.1/16): [0, 0, 0]..[1, 16, 16]
-        (34, [(0.1/16, 0.0, 0.0), (0.1/16, 1.0, 1.0)], [0.0, 0.0, 0.0], [1/16, 1.0, 1.0]),
-        # Degenerate interior vertical plane (x = 8/16): non-degenerate [8, 0, 0]..[9, 16, 16]
-        (40, [(0.5, 0.0, 0.0), (0.5, 1.0, 1.0)], [0.5, 0.0, 0.0], [9/16, 1.0, 1.0]),
-    ]
-    for bid, verts, exp_lo, exp_hi in cases:
-        cur = 0
-        for v in verts:
-            cur = merge_emitter_vertex(cur, bid, v)
-        lo, hi = unpack_emitter_box(cur)
-        assert lo == exp_lo and hi == exp_hi, (bid, lo, hi, exp_lo, exp_hi)
-        # Reversed insertion order must produce the identical word.
-        cur_rev = 0
-        for v in reversed(verts):
-            cur_rev = merge_emitter_vertex(cur_rev, bid, v)
-        assert cur_rev == cur, (bid, hex(cur), hex(cur_rev))
-        # Emitter strictly beats any non-emitter under imageAtomicMax.
-        assert max(cur, slab_non_emit) == cur
-
-    print("1000 randomized voxel pack/unpack round trips OK; emitter AABB merge & priority OK")
+    print("1000 randomized voxel pack/unpack round trips OK; emitter & grass-top atomic priority OK")
 
 if __name__ == "__main__":
     main()
