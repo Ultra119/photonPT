@@ -89,3 +89,20 @@ Use `tools/shadercheck/check.py`'s `build(shader_path, stage, defs)` helper to e
 - Camera reprojection handles static receivers. A future terrain motion buffer
   needs previous-minus-current world displacement evaluated at both frame times.
   Apply it to both reprojection and previous-camera geometry validation.
+- **Avoid monolithic compute uber-kernels on Wave32/RDNA2 GPUs:** AMD RDNA2
+  allocates static VGPRs for the worst-case branch in a compiled binary even
+  when that branch is skipped at runtime (`run_di == false` still cost `+0.41 ms`
+  until DI and GI spatial passes were compiled separately). Keep `deferred1_a`–
+  `deferred1_f` split into focused passes with `local_size_x = 8, local_size_y = 4`
+  (32 threads = 1 Wave32 / Warp32).
+- **Never duplicate `trace_voxel_segment` across per-lane branches:** Calling
+  the DDA loop on both sides of `if (kind == env)` / `else (surface)` serializes
+  mixed sky/surface Wave32s back-to-back and starves CU power (`-0.44 ms` and
+  `+2.8 W` once unified into one lockstep call in `restir_gi_trace_visibility`).
+- **Profile GPU power (W) and VRAM alongside pass ms:** Use
+  `tests/gpu_telemetry.py` and `tests/record_bottleneck_run.py` to separate
+  memory/L3 bandwidth limits from CU stall / divergence / VGPR occupancy drops.
+  The 32 MB `r32ui` voxel grid (`256×128×256`) already fits in RDNA2's 128 MB
+  Infinity Cache (`r16ui` gave ~0 ms gain); forest stalls come from static VGPR
+  occupancy, SIMT ray divergence, and buried underground emitters triggering
+  full-screen octree walks.

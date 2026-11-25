@@ -250,7 +250,7 @@ def check_images():
                 assert images[name][2] == format_name, (name, resolution, debug)
             assert images["rtgi_reservoir_even_img"][2] == "rgba32ui"
             assert images["rtgi_reservoir_odd_img"][2] == "rgba32ui"
-            assert images["rtgi_frame_state_img"][4:] == ["false", "false", "3", "2"]
+            assert images["rtgi_frame_state_img"][4:] == ["false", "false", "5", "2"]
             assert ("rtgi_state_img" in images) == (debug == "GI_DEBUG_RESET")
             assert ("rtgi_filter_inter_img" in images) == (debug == "GI_DEBUG_RAW")
             assert len(images) == (14 if debug == "GI_DEBUG_OFF" else 15)

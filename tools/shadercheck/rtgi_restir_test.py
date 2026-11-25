@@ -450,15 +450,18 @@ def check_shaders_and_properties():
         assert count <= IRIS_MAX_IMAGES, (view, count)
 
     # Spatial->temporal ReSTIR GI feedback bank isolation contract:
-    # deferred1_a reads history_bank (0) and writes temporal_bank (1);
-    # deferred1_b reads temporal_bank (1) and writes history_bank (0).
+    # deferred1_a writes initial_gi to temporal_bank (1);
+    # deferred1_b (gi_temporal) reads history_bank (0) and writes temporal_bank (1);
+    # deferred1_e (spatial) reads temporal_bank (1) and writes history_bank (0).
     trace_src = (ROOT / "program/rtgi/rtgi_trace.csh").read_text(encoding="utf-8")
+    gi_temp_src = (ROOT / "program/rtgi/rtgi_restir_gi_temporal.csh").read_text(encoding="utf-8")
     spatial_src = (ROOT / "program/rtgi/rtgi_restir_spatial.csh").read_text(encoding="utf-8")
-    assert "restir_gi_history_bank" in trace_src and "restir_gi_temporal_bank" in trace_src
+    assert "restir_gi_temporal_bank" in trace_src
+    assert "restir_gi_history_bank" in gi_temp_src and "restir_gi_temporal_bank" in gi_temp_src
     assert "load_gi_reservoir(texel, target_res, restir_gi_temporal_bank)" in spatial_src
     assert "store_gi_reservoir(texel, target_res, restir_gi_history_bank" in spatial_src
 
-    # Compile deferred1_a and deferred1_b across all three worlds & variants.
+    # Compile deferred1_a..e across all three worlds & variants.
     variants = (
         ("default", []),
         ("res0", ["RTGI_RESOLUTION=0"]),
@@ -472,7 +475,7 @@ def check_shaders_and_properties():
     compiled_count = 0
     with tempfile.TemporaryDirectory(prefix="rtgi-restir-") as tmp:
         for world in WORLDS:
-            for stem in ("deferred1_a", "deferred1_b"):
+            for stem in ("deferred1_a", "deferred1_b", "deferred1_c", "deferred1_d", "deferred1_e"):
                 wrapper = f"/{world}/{stem}.csh"
                 assert (ROOT / wrapper[1:]).is_file(), wrapper
                 for tag, defs in variants:

@@ -22,15 +22,21 @@
   edit shared `shaders/program/` and `shaders/include/` implementations.
   Leading `/` in shader includes resolves under `shaders/`, not the OS root.
 - With `RTGI_EMITTER_SAMPLING`, `deferred_a` and the following lettered
-  passes build the current voxel emitter index and 4-level occupancy flags in
-  `rtgi_emitter_marks_img` before tracing. Keep `allowConcurrentCompute=false`
-  so the dependent passes see earlier writes.
-- RTGI runs `deferred1_a` trace/temporal ReSTIR → `deferred1_b` spatial
-  ReSTIR/cache deposit → `deferred1_c` world-cache resolve → `deferred2_a`
-  temporal → `deferred3_a`–`_d` four filter passes → `deferred4` lighting.
-  Shared compute implementations are in `shaders/program/rtgi/`;
-  `deferred3.fsh` separately runs contact AO. Do not multiply traced indirect
-  lighting by AO again.
+  passes build the current voxel emitter index (culling 6-face buried box
+  emitters) and 4-level occupancy flags in `rtgi_emitter_marks_img` before
+  tracing (`VOXEL_DDA_USE_OCCUPANCY` is enabled on `INFO >= 4` / `Screenshot`).
+  Keep `allowConcurrentCompute=false` so dependent passes see earlier writes.
+- RTGI runs 6 specialized compute passes in `deferred1` to avoid static VGPR
+  occupancy collapse: `deferred1_a` primary path trace (`rtgi_trace.csh`) →
+  `deferred1_b` ReSTIR GI temporal (`rtgi_restir_gi_temporal.csh`) →
+  `deferred1_c` ReSTIR DI temporal (`rtgi_restir_di_temporal.csh`) →
+  `deferred1_d` ReSTIR DI spatial (`rtgi_restir_spatial.csh`, `DI` stage) →
+  `deferred1_e` ReSTIR GI spatial & cache deposit (`GI` stage) → `deferred1_f`
+  world-cache resolve (`rtgi_world_cache_resolve.csh`), followed by
+  `deferred2_a` temporal → `deferred3_a`–`_d` four filter passes → `deferred4`
+  lighting. `rtgi_frame_state_img` is `5×2` (cols `0..2` frame/grid, col `3`
+  active-DI stamp, col `4` bounce-witness stamp). `deferred3.fsh` separately
+  runs contact AO. Do not multiply traced indirect lighting by AO again.
 - Despite its name, `RT_CLIPMAP_SIZE` controls one grid-snapped, 1-block/voxel
   volume, not nested/toroidal clipmaps. Y is capped at 128; coverage and ray
   distances differ. See `shaders/include/lighting/voxel/voxel_constants.glsl`.

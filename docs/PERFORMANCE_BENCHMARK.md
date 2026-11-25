@@ -94,7 +94,49 @@ Measured live on RX 6800 XT (`1920×1009`, `WDDM shared <= 0.02 GiB`) against th
 
 ---
 
-## 5. Tiered Quality Presets (`shaders/shaders.properties`)
+## 5. Forest GPU Power & Bottleneck Sweep + Lossless 6-Pass Split (`2026-11-25`)
+
+Measured live on RX 6800 XT (`250 W` TBP limit, `1920×1009`, `Ultra` / `INFO=3`, snowy dark-oak forest canopy pose, 50–60 timed GPU frames + 2.5 s live AMD ADL2 power/clock/VRAM sampling via [tests/gpu_telemetry.py](../tests/gpu_telemetry.py) and [tests/record_bottleneck_run.py](../tests/record_bottleneck_run.py)).
+
+### Bottleneck isolation & power ablation (same forest pose)
+
+| Condition | FPS | GPU sum ms | `deferred/deferred1` | Power W | %250W | GFX MHz | Key Takeaway |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **Stock `photon-main.zip`** | 275 | 5.38 | — | **216.1 W** | 86% | 2290 | Raster/fragment reference power ceiling |
+| **Fork Baseline (`Ultra`, `8×4` Wave32)** | 83 | 11.60 | 7.27 ms *(4.02 + 3.11)* | **179.1 W** | 72% | 2376 | 98% GFX busy, +0.45 ms sync gap — internal CU stall |
+| **`r16ui` voxel volume probe (16 MB vs 32 MB)** | 83 | 11.53 | 7.26 ms *(3.98 + 3.14)* | **177.6 W** | 71% | 2376 | **Ruled out** (32 MB already fits in 128 MB L3) |
+| **`RT_CLIPMAP_SIZE=128` (8 MB vs 32 MB)** | 85 | 11.31 | 7.15 ms *(3.90 + 3.10)* | **178.6 W** | 71% | 2376 | **Ruled out** (not VRAM/L3-capacity bound) |
+| **No SSS / SSRT / Contact AO** | 88 | 10.98 | 7.25 ms *(4.01 + 3.10)* | **176.3 W** | 71% | 2377 | `deferred4` runs hotter ALU than `deferred1` |
+| **No `RTGI_EMITTER_SAMPLING` (ReSTIR GI kept)** | 103 | 9.19 | 4.96 ms *(2.39 + 2.43)* | **191.5 W** | 77% | 2373 | **475 buried underground emitters** taxed every surface pixel |
+| **No `RTGI_RESTIR_GI` (DI + Cache kept)** | 129 | 7.38 | 3.04 ms *(2.71 + 0.19)* | **196.1 W** | 78% | 2371 | ReSTIR GI added `+4.23 ms` and `-17.0 W` |
+| **Raw 2-bounce PT only (`!GI !DI !Cache !Emit`)** | 168 | 6.35 | 1.36 ms *(1.36 + 0.00)* | **207.7 W** | 83% | 2367 | Pure PT nearly matches stock Photon power |
+
+### Kept 100%-lossless optimizations & measured progression (same forest pose, full `Ultra`)
+
+1. **Wave32 workgroup alignment (`local_size_x = 8, local_size_y = 4`)** in [rtgi_trace.csh](../shaders/program/rtgi/rtgi_trace.csh) and [rtgi_restir_spatial.csh](../shaders/program/rtgi/rtgi_restir_spatial.csh): 1 wave per workgroup lets fast sky/short-ray waves retire immediately instead of waiting on a slow sibling wave (`-0.25 ms` vs `8×8` on `deferred/deferred1`, `deferred1_b -5.0%`).
+2. **Restrict `VOXEL_DDA_USE_OCCUPANCY` to `Screenshot` (`INFO >= 4`)**: On gameplay tiers (`<= 56`-block reach), compiling the 4-level occupancy skip into `trace_voxel_segment` added 7 live VGPRs and 2D mark-texture stalls in dense canopies (`-0.56 ms` when disabled on `INFO <= 3`; runtime gating via `empty_run >= 4`, step-0 skip, or 8³-only all regressed because the skip block stayed compiled in).
+3. **Break static VGPR uber-kernel bloat via 6-pass `deferred1_a..f` split + buried-emitter handling**:
+   - Runtime-gating `run_di == false` on 100% of pixels still left `+0.41 ms` static VGPR overhead in `deferred1_b` until DI and GI were compiled as separate kernels.
+   - Split into: `deferred1_a` path trace ([rtgi_trace.csh](../shaders/program/rtgi/rtgi_trace.csh), `1.76 ms`), `deferred1_b` GI temporal ([rtgi_restir_gi_temporal.csh](../shaders/program/rtgi/rtgi_restir_gi_temporal.csh), `0.63 ms`), `deferred1_c` DI initial+temporal ([rtgi_restir_di_temporal.csh](../shaders/program/rtgi/rtgi_restir_di_temporal.csh), `0.15 ms` idle), `deferred1_d` DI spatial (`0.013 ms` uniform early-exit via lock-free `rtgi_frame_state_img` cols `3..4`), `deferred1_e` GI spatial + cache deposit (`2.11 ms`), `deferred1_f` WorldCache resolve (`0.009 ms`).
+   - Added 6-face buried-emitter culling in [rtgi_emitter_index.csh](../shaders/program/rtgi/rtgi_emitter_index.csh) and unbiased 1-in-16 idle emitter probing when zero emitters were visible on screen last frame (wakes to full `M = 4` on frame 1 when any light appears).
+4. **Unified `env` / `surface` GI visibility DDA + 4-byte count pre-pass** ([rtgi_restir_gi.glsl](../shaders/include/lighting/rt/rtgi_restir_gi.glsl), [rtgi_restir_spatial.csh](../shaders/program/rtgi/rtgi_restir_spatial.csh)): Collapsed two separate `trace_voxel_segment` call sites on opposite branches of `if (kind == env)` into one unified DDA call so mixed sky/surface Wave32s march in lockstep instead of serializing (`deferred1_b 0.77 → 0.63 ms`, `deferred1_e 2.44 → 2.11 ms`, **`-0.44 ms`, `+2.8 W`**).
+
+| Milestone (Full `Ultra`, Same Forest Pose) | FPS | GPU sum ms | `deferred/deferred1` | Power W | Delta vs Baseline |
+|---|---:|---:|---:|---:|---|
+| **Baseline (`Ultra`, 3-pass `d1_a..c`, `8×4`)** | 83 | 11.60 ms | 7.27 ms | 179.1 W | — |
+| **+ Occupancy skip `INFO >= 4` only** | 87 | 10.99 ms | 6.71 ms | 181.0 W | +4 FPS (`-0.56 ms`) |
+| **+ 6-pass `d1_a..f` split + idle DI gating** | 95 | 9.68 ms | 5.40 ms | 188.5 W | +12 FPS (`-1.87 ms`, `+9.4 W`) |
+| **+ Unified GI visibility DDA + 4B count + 1-in-16 probe** | **103** | **9.13 ms** | **4.83 ms** | **191.8 W** | **+20 FPS (+24.1%), `-2.44 ms` (-33.6% `d1`), `+12.7 W`** |
+
+### Tested & reverted (`2026-11-25`)
+- **Manual outer-scope VGPR reordering / spatial neighbor bit-packing:** `-0.006` to `-0.023 ms` (within noise) → reverted.
+- **Inner-loop DDA VGPR recomputation & split `trace_voxel_visibility_clear`:** `+0.225 ms` slower (extra VALU + doubled I-cache) → reverted.
+- **`r16ui` voxel texture probe:** `0 FPS` change (`11.60 → 11.53 ms`, `177.6 W`) → reverted.
+- **Virtual final-pass stained-glass loop in `deferred1_e`:** `+0.017 ms` (`2.115 → 2.132 ms`) → reverted.
+
+---
+
+## 6. Tiered Quality Presets (`shaders/shaders.properties`)
 
 The five shipped profiles scale path-tracing cost cleanly from budget GPUs to still-frame captures. `Extreme` was renamed to **`Screenshot`** and configured with relaxed temporal history (`RTGI_SPP_CAP=255`, `RTGI_MIN_ACCUM=0.0`, `RTGI_ADAPT_STRENGTH=0.0`, `RTGI_FILTER_PHI=6.0`, `RTGI_MAX_RADIANCE=48.0`, `CLOUDS_TEMPORAL_UPSCALING=2`) for progressive still-frame convergence rather than gameplay.
 
@@ -103,7 +145,7 @@ The five shipped profiles scale path-tracing cost cleanly from budget GPUs to st
 | **`Low`** | `0.25×` Quarter / 1 / 1 / `96` (`36/12`) | NEE only (`!DI !GI !Cache`) | Standard history, AO off, `1024²` 64m shadow (`4–6` PCF), `!FXAA`, no VL/SSR | 12 (`17.34 MiB`) | **~2.7 ms (~370 GPU-FPS)** *(pre-leak-fix `2.63 ms`, `trace 0.24 / reuse 0.00`; prev `3.08 ms`)* |
 | **`Medium`** | `0.5×` Half / 1 / **1** / `128` (`36/12`) | NEE + **World Cache** (`!DI !GI`) | Standard history, AO 2r, `1536²` 96m shadow (`4–8` PCF, VPS), `!FXAA`, VL on, SSR off | 12 (`63.66 MiB`) | **~4.4 ms (~227 GPU-FPS)** *(pre-leak-fix `4.29 ms`, `trace 0.84 / reuse 0.06`; prev `6.02 ms`)* |
 | **`High`** | `0.5×` Half / **1** / 2 / `256` (`48/16`) | NEE + **ReSTIR DI** (2 init / 2 nbr) + **World Cache** (`!GI`) | Standard history, AO **2r**, `2048²` 128m shadow (`6–12` PCF, SSRT 8), `!FXAA`, SSR 2r, parallax | 14 (`104.33 MiB`) | **~8.2 ms (~122 GPU-FPS)** *(pre-leak-fix `7.94 ms`, `trace 2.64 / reuse 0.91`; PTGISM room `5.72 ms` / `175 FPS`; prev `12.11 ms`)* |
-| **`Ultra`** | `0.5×` Half / 1 / 2 / `256` (`72/24`) | Full unbiased **NEE + ReSTIR DI (4 init / 3 nbr) + ReSTIR GI (4 nbr) + Cache** | Standard history, AO 4r (`0.75`), `2048²` 160m (`8–20` PCF, SSRT 10), `FXAA`, colored shafts, caustics, SSR 4r | 14 (`104.33 MiB`) | **~16.7 ms (~60 GPU-FPS)** *(Coast daytime `16.66 ms`, `trace 4.81 / reuse 6.62`; quality preserved)* |
+| **`Ultra`** | `0.5×` Half / 1 / 2 / `256` (`56/20`) | Full **NEE + ReSTIR DI (4 init / 3 nbr) + ReSTIR GI (4 nbr solid / 2 foliage) + Cache** | Standard history, AO 4r (`0.75`), `2048²` 160m (`8–20` PCF, SSRT 10), `FXAA`, colored shafts, caustics, SSR 4r | 14 (`104.33 MiB`) | **Snowy dark-oak forest: `9.13 ms` (`103 FPS`, `191.8 W`)** *(prev `11.60 ms` / `83 FPS` / `179.1 W`; pre-split Coast `16.66 ms`)* |
 | **`Screenshot`** | **`1.0×` Native** / **8** / **3** / **`384`** (`72/24`) | Full unbiased **NEE + ReSTIR DI + ReSTIR GI + Cache** + voxelized entities | `SPP_CAP=255`, `MIN_ACCUM=0.0`, `ADAPT=0.0`, `PHI=6.0`, `MAX_RAD=48.0`, `CLOUDS=2`, `4096²` 192m shadow, AO 8r | 14 (`359.32 MiB`) | Still-frame quality capture mode (not for gameplay) |
 
 See [pt_image_budget.md](pt_image_budget.md) for the full per-image allocation breakdown (note: Iris SSBOs add `2.0 MiB` for `RTGI_WORLD_CACHE`, plus `29.5 MiB` at half-scale or `118.2 MiB` at native for `RTGI_RESTIR_GI`).

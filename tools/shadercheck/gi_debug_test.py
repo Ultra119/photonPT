@@ -63,7 +63,7 @@ EXPECTED = {
 # (world wrapper, stage, image name, the value of GI_DEBUG that writes it, extra defs)
 WRITERS = [
     ("/world0/deferred1_a.csh", "comp", "rtgi_hit_img", "GI_DEBUG_HIT", []),
-    ("/world0/deferred1_b.csh", "comp", "rtgi_emitter_debug_img", "GI_DEBUG_EMITTER", []),
+    ("/world0/deferred1_d.csh", "comp", "rtgi_emitter_debug_img", "GI_DEBUG_EMITTER", []),
     ("/world0/deferred1_a.csh", "comp", "rtgi_emitter_debug_img", "GI_DEBUG_EMITTER", ["!RTGI_RESTIR_DI"]),
     ("/world0/deferred2_a.csh", "comp", "rtgi_reject_img", "GI_DEBUG_REJECT", []),
     ("/world0/deferred2_a.csh", "comp", "rtgi_state_img", "GI_DEBUG_RESET", []),

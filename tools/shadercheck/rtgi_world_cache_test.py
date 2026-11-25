@@ -217,8 +217,8 @@ def check_properties_and_compiles():
     assert "bufferObject.1 = 2097152" in enabled
     assert "bufferObject.1" not in disabled_wc
     for world in WORLDS:
-        assert f"program.{world}/deferred1_c.enabled = false" not in enabled
-        assert f"program.{world}/deferred1_c.enabled = false" in disabled_wc
+        assert f"program.{world}/deferred1_f.enabled = false" not in enabled
+        assert f"program.{world}/deferred1_f.enabled = false" in disabled_wc
         assert f"program.{world}/deferred1_b.enabled = false" not in wc_only
         assert f"program.{world}/deferred1_b.enabled = false" in disabled_all
 
@@ -234,7 +234,7 @@ def check_properties_and_compiles():
     compiled = 0
     with tempfile.TemporaryDirectory(prefix="rtgi-wcache-") as tmp:
         for world in WORLDS:
-            for stem in ("deferred1_a", "deferred1_b", "deferred1_c", "deferred2_a"):
+            for stem in ("deferred1_a", "deferred1_b", "deferred1_c", "deferred1_d", "deferred1_e", "deferred1_f", "deferred2_a"):
                 wrapper = f"/{world}/{stem}.csh"
                 assert (ROOT / wrapper[1:]).is_file(), wrapper
                 for tag, defs in variants:
