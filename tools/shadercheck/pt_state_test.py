@@ -253,7 +253,8 @@ def check_images():
             assert images["rtgi_frame_state_img"][4:] == ["false", "false", "5", "2"]
             assert ("rtgi_state_img" in images) == (debug == "GI_DEBUG_RESET")
             assert ("rtgi_filter_inter_img" in images) == (debug == "GI_DEBUG_RAW")
-            assert len(images) == (14 if debug == "GI_DEBUG_OFF" else 15)
+            assert images["voxel_shape_img"][2:] == images["voxel_img"][2:]
+            assert len(images) == (15 if debug == "GI_DEBUG_OFF" else 16)
             errors, _ = check_image_directives(source, props, {**defaults, **options})
             assert not errors, errors
 
@@ -261,7 +262,7 @@ def check_images():
             imgs_no_restir = {line.split("=", 1)[0].strip()[6:] for line in props_no_restir.splitlines()
                               if line.startswith("image.")}
             assert "rtgi_reservoir_even_img" not in imgs_no_restir
-            assert len(imgs_no_restir) == (12 if debug == "GI_DEBUG_OFF" else 13)
+            assert len(imgs_no_restir) == (13 if debug == "GI_DEBUG_OFF" else 14)
 
 
 def main():
