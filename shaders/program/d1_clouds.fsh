@@ -200,6 +200,17 @@ void main() {
         ? -1.0
         : length(view_pos) * CLOUDS_SCALE;
 
+#ifdef SNELLS_WINDOW
+    if (isEyeInWater == 1 && distance_to_terrain < 0.0 && ray_dir.y > 0.0) {
+        const float water_over_air = 1.333 / 1.000293;
+        vec3 refracted
+            = refract(ray_dir, vec3(0.0, -1.0, 0.0), water_over_air);
+        ray_dir = dot(refracted, refracted) > 0.0
+            ? refracted
+            : normalize(vec3(ray_dir.x, 0.002, ray_dir.z));
+    }
+#endif
+
     vec3 clear_sky = atmosphere_scattering(
         ray_dir,
         sun_color,

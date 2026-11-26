@@ -603,8 +603,23 @@ void main() {
 
     // Specular reflections
 
+#ifdef SNELLS_WINDOW
+#ifdef PROGRAM_GBUFFERS_WATER
+    bool underwater_tir = is_water && isEyeInWater == 1
+        && dot(tbn[2], direction_world) < 0.0;
+#else
+    const bool underwater_tir = false;
+#endif
+#else
+    const bool underwater_tir = false;
+#endif
+
+#if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS || defined SNELLS_WINDOW
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
     if (material.ssr_multiplier > eps) {
+#else
+    if (underwater_tir && material.ssr_multiplier > eps) {
+#endif
         vec3 position_screen = vec3(
             gl_FragCoord.xy * rcp(taau_render_scale) * view_pixel_size,
             gl_FragCoord.z
@@ -623,7 +638,8 @@ void main() {
             direction_world,
             direction_world * new_tbn,
             light_levels.y,
-            is_water
+            is_water,
+            underwater_tir
         );
     }
 #endif
@@ -632,26 +648,27 @@ void main() {
 
 #if defined PROGRAM_GBUFFERS_WATER
     if (is_water) {
-        float water_fresnel = fresnel_dielectric(NoV, material.f0.x).x;
-        fragment_color = water_absorption_approx(
-            fragment_color,
-            sss_depth,
-            layer_dist,
-            LoV,
-            dot(tbn[2], direction_world),
-            water_fresnel,
-            cloud_shadows
-        );
-
-#ifdef SNELLS_WINDOW
-        if (isEyeInWater == 1) {
-            fragment_color.a = mix(
-                fragment_color.a,
-                1.0,
-                fresnel_dielectric_n(NoV, air_n / water_n).x
+        float flat_NoV = dot(tbn[2], direction_world);
+        if (underwater_tir) {
+            // Water -> air interface viewed from underwater: no water volume
+            // lies behind the surface, so opacity equals the exact water->air
+            // TIR Fresnel (clear sky inside the 48.6-deg Snell's window,
+            // 100% underwater mirror outside it).
+            fragment_color.a = fresnel_dielectric_n(NoV, air_n / water_n).x;
+        } else if (isEyeInWater == 1 && flat_NoV < 0.0) {
+            fragment_color.a = fresnel_dielectric(NoV, material.f0.x).x;
+        } else {
+            float water_fresnel = fresnel_dielectric(NoV, material.f0.x).x;
+            fragment_color = water_absorption_approx(
+                fragment_color,
+                sss_depth,
+                layer_dist,
+                LoV,
+                flat_NoV,
+                water_fresnel,
+                cloud_shadows
             );
         }
-#endif
     }
 #endif
 

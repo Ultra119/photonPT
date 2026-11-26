@@ -530,7 +530,15 @@ void main() {
 
     if (isEyeInWater == 1) {
         // Underwater fog
-        float LoV = dot(direction_world, light_dir);
+        vec3 uw_light_dir = light_dir;
+#ifdef SNELLS_WINDOW
+        if (light_dir.y > 0.0) {
+            const float air_over_water = 1.000293 / 1.333;
+            uw_light_dir
+                = -refract(-light_dir, vec3(0.0, 1.0, 0.0), air_over_water);
+        }
+#endif
+        float LoV = dot(direction_world, uw_light_dir);
 
         mat2x3 analytic_fog = water_fog_simple(
             light_color,

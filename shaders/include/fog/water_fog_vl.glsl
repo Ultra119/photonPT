@@ -59,15 +59,32 @@ mat2x3 raymarch_water_fog(
     vec3 shadow_step = mat3(shadowModelView) * world_step;
     shadow_step = diagonal(shadowProjection).xyz * shadow_step;
 
+    vec3 uw_light_dir = light_dir;
+#ifdef SNELLS_WINDOW
+    if (light_dir.y > 0.0) {
+        const float air_over_water = 1.000293 / 1.333;
+        uw_light_dir
+            = -refract(-light_dir, vec3(0.0, 1.0, 0.0), air_over_water);
+    }
+    vec3 caustics_t = abs(uw_light_dir.y) > 0.999
+        ? vec3(1.0, 0.0, 0.0)
+        : normalize(cross(vec3(0.0, 1.0, 0.0), uw_light_dir));
+    vec3 caustics_b = cross(caustics_t, uw_light_dir);
+    vec3 wp_mod = mod(world_pos, 512.0);
+    vec2 caustics_pos = vec2(dot(wp_mod, caustics_t), dot(wp_mod, caustics_b));
+    vec2 caustics_step
+        = vec2(dot(world_step, caustics_t), dot(world_step, caustics_b));
+#else
     vec2 caustics_pos = (mat3(shadowModelView) * mod(world_pos, 512.0)).xy;
     vec2 caustics_step = (mat3(shadowModelView) * world_step).xy;
+#endif
 
     // Calculations moved out of the loop
 
     float t = frameTimeCounter * 0.25;
     float skylight = eye_skylight;
 
-    float LoV = dot(world_dir, light_dir);
+    float LoV = dot(world_dir, uw_light_dir);
 
     vec3 step_transmittance = exp(-extinction_coeff * step_length);
 
