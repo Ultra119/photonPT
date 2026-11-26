@@ -29,16 +29,13 @@ RTGI_SCREEN_OPTIONS = [
     "RTGI_RESTIR_DI",
     "RTGI_RESTIR_GI",
     "RTGI_WORLD_CACHE",
-    "RTGI_STBN",
     "RTGI_RAY_COUNT",
     "RTGI_RESOLUTION",
     "RTGI_FILTER_PHI",
     "RTGI_SPP_CAP",
     "RTGI_MIN_ACCUM",
     "RTGI_ADAPT_STRENGTH",
-    "RTGI_SPATIAL_FALLBACK",
     "RTGI_MAX_RADIANCE",
-    "PHYSICAL_BSDF_ENERGY_COMP",
     "RT_CLIPMAP_SIZE",
 ]
 
@@ -118,6 +115,9 @@ DEAD_OPTIONS = [
     "NETHER_R", "NETHER_G", "NETHER_B",
     "END_LIGHT_R", "END_LIGHT_G", "END_LIGHT_B",
     "END_AMBIENT_R", "END_AMBIENT_G", "END_AMBIENT_B",
+    "RTGI_STBN",
+    "RTGI_SPATIAL_FALLBACK",
+    "PHYSICAL_BSDF_ENERGY_COMP",
     "GTAO_HORIZON_STEPS",
     "GTAO_RADIUS",
     "DIRECTIONAL_LIGHTMAPS",
@@ -628,9 +628,9 @@ def main() -> int:
     properties = (SHADERS / "shaders.properties").read_text(encoding='utf-8', errors='replace')
     screen_line = ""
     for line in properties.splitlines():
-        if line.strip().startswith("screen.raytracing"):
-            screen_line = line
-            break
+        st = line.strip()
+        if st.startswith("screen.raytracing") or st.startswith("screen.rt_advanced"):
+            screen_line += " " + line
 
     # Every shipped translation is checked: a dead mode token left in a
     # non-English file is still shipped UI, and it is invisible to a reviewer

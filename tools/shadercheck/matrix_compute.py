@@ -72,7 +72,6 @@ VARIANTS = {
     "restir_gi_off": ["!RTGI_RESTIR_GI"],
     "restir_both_off": ["!RTGI_RESTIR_DI", "!RTGI_RESTIR_GI"],
     "world_cache_off": ["!RTGI_WORLD_CACHE"],
-    "stbn_off": ["!RTGI_STBN"],
     "no_vl": ["!VL"],
     "colorwheel": ["+COLORWHEEL"],
     "dh": ["+DISTANT_HORIZONS"],
@@ -90,7 +89,7 @@ VARIANTS = {
         "RTGI_RESOLUTION=0", "RTGI_RAY_COUNT=1", "PT_BOUNCES=1", "RT_CLIPMAP_SIZE=96",
         "!RTGI_RESTIR_DI", "!RTGI_RESTIR_GI", "!RTGI_WORLD_CACHE",
         "RT_AO_STRENGTH=0.00", "RT_AO_RAYS=2", "!SHADOW_COLOR", "!SHADOW_VPS",
-        "!SHADOW_SSRT", "!VL", "!ENVIRONMENT_REFLECTIONS", "!PHYSICAL_BSDF_ENERGY_COMP",
+        "!SHADOW_SSRT", "!VL", "!ENVIRONMENT_REFLECTIONS",
     ],
     "profile_screenshot": [
         "RTGI_RESOLUTION=2", "RTGI_RAY_COUNT=8", "PT_BOUNCES=3", "RT_CLIPMAP_SIZE=384",

@@ -610,6 +610,8 @@ option.NOISE_ON_DH_TERRAIN      = Noise on DH Terrain
 
 # Ray Tracing & GI
 screen.raytracing                                                    = Ray Tracing & GI Settings
+screen.rt_advanced                       = Advanced
+screen.rt_advanced.comment               = Internal denoiser, firefly clamp, and emitter sampling settings.
 screen.ao                                                           = RT Contact Occlusion
 
 # PT-only fork: there is no lighting-mode switch and no GI-off mode. The five
@@ -659,8 +661,6 @@ option.RTGI_MIN_ACCUM                                                = Minimum A
 option.RTGI_MIN_ACCUM.comment                                        = Minimum weight for a new observation, as a multiplier on 1/100. At 0 the temporal sample cap still sets the average's response speed.
 option.RTGI_ADAPT_STRENGTH                                           = Adaptive Rejection
 option.RTGI_ADAPT_STRENGTH.comment                                   = How quickly history responds to a sustained lighting change supported by nearby surfaces. 0 disables the extra response.
-option.RTGI_SPATIAL_FALLBACK                                         = Spatial Fallback
-option.RTGI_SPATIAL_FALLBACK.comment                                 = Filter newly visible surfaces using nearby compatible samples. The temporal history continues to accumulate its own observations.
 option.RTGI_EMITTER_SAMPLING                                         = Sample Block Lights
 option.RTGI_EMITTER_SAMPLING.comment                                 = Samples indexed block lights per GI pixel in addition to the diffuse rays. Disable for a ray-only reference with the same voxel geometry.
 option.RTGI_RESTIR_DI                                                = ReSTIR DI Light Resampling
@@ -672,12 +672,8 @@ option.RTGI_RESTIR_GI.comment                                        = Spatiotem
 option.RTGI_WORLD_CACHE                                              = World-Space Multi-Bounce Cache
 option.RTGI_WORLD_CACHE.comment                                      = Face-oriented world-space spatial hash radiance cache (SSBO) queried at the terminal path bounce for infinite multi-bounce GI without thin-wall leakage or extra rays.
 
-option.RTGI_STBN                                                     = Spatiotemporal Blue Noise (STBN)
-option.RTGI_STBN.comment                                             = Uses a 64x64x64 3D spatiotemporal blue-noise mask for primary rays and ReSTIR spatial reuse, shaping residual error into high-frequency blue noise for cleaner filtering and faster temporal convergence.
 option.RTGI_MAX_RADIANCE                                             = GI Radiance Cap
 option.RTGI_MAX_RADIANCE.comment                                     = Limits the luminance of the combined GI observation before temporal accumulation. 0 uses the storage limit only for reference comparisons.
 value.RTGI_MAX_RADIANCE.0.0                                          = Reference
 
 
-option.PHYSICAL_BSDF_ENERGY_COMP                                     = Multi-Scatter Conservation
-option.PHYSICAL_BSDF_ENERGY_COMP.comment                             = Kulla-Conty multi-scattering specular energy compensation preventing rough surfaces from unnaturally darkening.

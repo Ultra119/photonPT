@@ -119,12 +119,7 @@ void main() {
     vec4 center = read_filter_input(texel, even, age);
     bool missing_center = center.a < 0.0;
     float center_y = missing_center ? 0.0 : dot(center.rgb, luminance_weights);
-#if RTGI_FILTER_PASS == 1
-    if (missing_center && RTGI_SPATIAL_FALLBACK == 0) {
-        imageStore(filter_output, texel, no_filter_sample);
-        return;
-    }
-#else
+#if RTGI_FILTER_PASS != 1
     if (missing_center) {
         imageStore(filter_output, texel, no_filter_sample);
         return;

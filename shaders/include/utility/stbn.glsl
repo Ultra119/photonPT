@@ -3,7 +3,6 @@
 
 #include "/include/utility/random.glsl"
 
-#ifdef RTGI_STBN
 uniform sampler3D stbn_tex;
 
 // Sample 4 independent Spatiotemporal Blue-Noise uniforms in (0, 1).
@@ -39,21 +38,5 @@ vec2 sample_stbn_ray(ivec2 texel, int frame, int ray_index, uint fallback_seed) 
     vec2 u = fract(base + r2(ray_index, vec2(0.0)));
     return clamp(u, vec2(0.5 / 8388608.0), vec2(1.0 - 0.5 / 8388608.0));
 }
-#else
-vec4 sample_stbn(ivec2 texel, int frame) {
-    uint key = uint(texel.x) | (uint(texel.y) << 16u);
-    uint seed = lowbias32(key) ^ lowbias32(uint(frame) + 0x9e3779b9u);
-    return vec4(
-        random_dimension(seed, 0),
-        random_dimension(seed, 1),
-        random_dimension(seed, 2),
-        random_dimension(seed, 3)
-    );
-}
-
-vec2 sample_stbn_ray(ivec2 texel, int frame, int ray_index, uint fallback_seed) {
-    return vec2(random_dimension(fallback_seed, 0), random_dimension(fallback_seed, 1));
-}
-#endif
 
 #endif
