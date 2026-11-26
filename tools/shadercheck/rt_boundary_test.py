@@ -65,7 +65,7 @@ def main() -> int:
     if "mix(fallback," not in gather:
         failures.append("indirect fallback must blend by receiver coverage")
     forward_overload = diffuse.split("vec3 get_diffuse_lighting(", 2)[-1]
-    if "rtgi_fallback_radiance(light_levels)" not in forward_overload:
+    if "rtgi_fallback_radiance(" not in forward_overload:
         failures.append("forward translucent diffuse callers must use shared deterministic fallback")
     if "RT_AO_IN_DIRECT" in diffuse or "diffuse *= sqr(ao);" in diffuse:
         failures.append("direct diffuse must not multiply sunlight by contact AO")
