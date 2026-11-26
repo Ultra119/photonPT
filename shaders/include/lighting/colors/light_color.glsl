@@ -33,16 +33,7 @@ vec3 get_sun_tint() {
     vec3 blue_hour_tint = vec3(0.95, 0.80, 1.0);
     blue_hour_tint = mix(vec3(1.0), blue_hour_tint, blue_hour);
 
-    // User tint
-
-    const vec3 tint_morning = from_srgb(vec3(SUN_MR, SUN_MG, SUN_MB));
-    const vec3 tint_noon = from_srgb(vec3(SUN_NR, SUN_NG, SUN_NB));
-    const vec3 tint_evening = from_srgb(vec3(SUN_ER, SUN_EG, SUN_EB));
-
-    vec3 user_tint = mix(tint_noon, tint_morning, time_sunrise);
-    user_tint = mix(user_tint, tint_evening, time_sunset);
-
-    return morning_evening_tint * blue_hour_tint * user_tint;
+    return morning_evening_tint * blue_hour_tint;
 }
 
 float get_moon_exposure() {

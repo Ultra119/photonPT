@@ -37,7 +37,7 @@ vec3 get_voxel_emission(uint block_id, EmitterBox box) {
     float area_scale = max_of(areas) >= 0.99
         ? 1.0
         : clamp(3.0 / max(dot(areas, vec3(1.0)), 1e-4), 1.0, 48.0);
-    return color * (EMISSION_ANCHOR * EMISSION_STRENGTH * voxel_light_response(level) * area_scale);
+    return color * (voxel_emission_anchor * EMISSION_STRENGTH * voxel_light_response(level) * area_scale);
 }
 
 vec3 get_voxel_emission(uint payload) {
