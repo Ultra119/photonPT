@@ -40,16 +40,7 @@ screen.clouds_cumulus_congestus        = Cumulus Congestus Clouds Settings
 screen.clouds_cirrus                   = Cirrus/Cirrocumulus Clouds Settings
 screen.clouds_noctilucent              = Noctilucent Clouds Settings
 
-screen.fog_rlh                         = Rayleigh Fog
-screen.fog_mie                         = Mie Fog
 screen.moonlight_color                 = Moonlight Color
-screen.fog_rlh_normal                  = Normal Color
-screen.fog_rlh_rain                    = Rain Color
-screen.fog_rlh_arid                    = Arid/Desert Color
-screen.fog_rlh_snowy                   = Snowy Color
-screen.fog_rlh_taiga                   = Taiga Color
-screen.fog_rlh_jungle                  = Jungle Color
-screen.fog_rlh_swamp                   = Swamp Color
 screen.water_waves                     = Water Waves
 screen.water_fog_coeff                 = Water Fog Coefficients
 
@@ -184,13 +175,9 @@ option.CREPUSCULAR_RAYS_STEPS_ZENITH   = Step Count - Zenith
 option.LIGHTNING_FLASH                 = Lightning Flash
 option.RAINBOWS                        = Rainbows
 option.END_SUN_EFFECT                  = End Sun Effect
-option.ATMOSPHERE_SATURATION_BOOST                    = Atmosphere Saturation Boost
-option.ATMOSPHERE_SATURATION_BOOST.comment            = Increases the saturation of the sky and sunlight color depending on the time of day
-option.ATMOSPHERE_SATURATION_BOOST_INTENSITY          = Saturation Boost Intensity
+option.ATMOSPHERE_SATURATION_BOOST_INTENSITY = Atmosphere Saturation Boost
 option.ATMOSPHERE_SATURATION_BOOST_INTENSITY.comment  = Adjust the intensity of Atmosphere Saturation Boost
-option.ATMOSPHERE_RAIN_DESATURATION                   = Atmosphere Rain Desaturation
-option.ATMOSPHERE_RAIN_DESATURATION.comment           = Desaturates the atmosphere during rain, making for colder looking rain
-option.ATMOSPHERE_RAIN_DESATURATION_INTENSITY         = Desaturation Intensity
+option.ATMOSPHERE_RAIN_DESATURATION_INTENSITY = Rain Atmosphere Desaturation
 option.ATMOSPHERE_RAIN_DESATURATION_INTENSITY.comment = Adjust the intensity of Atmosphere Rain Desaturation
 
 # Clouds
@@ -252,7 +239,6 @@ suffix.BLOCKY_CLOUDS_WIND_SPEED          = m/s
 suffix.BLOCKY_CLOUDS_WIND_ANGLE          = °
 
 option.CLOUDS_TEMPORAL_UPSCALING       = Temporal Upscaling
-option.CLOUDS_AERIAL_PERSPECTIVE_BOOST = Aerial Perspective Boost
 option.CLOUDS_SCALE                    = Scale
 option.CLOUDS_SCALE.comment            = Applied as a scale factor to all clouds, to bring the clouds from a realistic size and altitude to an altitude that is accessible during gameplay. If this value is 1.0, clouds are positioned realistically, with the first layer 800 blocks up by default. If this value is higher, then clouds will appear smaller and form closer to the ground. This also affects the size of cloud shadows
 suffix.CLOUDS_SCALE                    = ×
@@ -320,57 +306,9 @@ option.AIR_FOG_COLORED_LIGHT_SHAFTS.comment = Light shafts passing through trans
 
 
 # Rayleigh Fog
-option.AIR_FOG_RAYLEIGH_FALLOFF_START             = Rayleigh Falloff Start
-option.AIR_FOG_RAYLEIGH_FALLOFF_START.comment     = Altitude above sea level at which the rayleigh fog begins to decrease
-option.AIR_FOG_RAYLEIGH_FALLOFF_HALF_LIFE         = Rayleigh Falloff Half-Life
-option.AIR_FOG_RAYLEIGH_FALLOFF_HALF_LIFE.comment = Altitude above the Rayleigh Falloff Start where the rayleigh fog density is halved
 
-option.AIR_FOG_RAYLEIGH_DENSITY        = Normal Density
-option.AIR_FOG_RAYLEIGH_R              = §c▍ §fRed
-option.AIR_FOG_RAYLEIGH_G              = §a▍ §fGreen
-option.AIR_FOG_RAYLEIGH_B              = §9▍ §fBlue
-
-option.AIR_FOG_RAYLEIGH_DENSITY_RAIN   = Rain Density
-option.AIR_FOG_RAYLEIGH_R_RAIN         = §c▍ §fRed
-option.AIR_FOG_RAYLEIGH_G_RAIN         = §a▍ §fGreen
-option.AIR_FOG_RAYLEIGH_B_RAIN         = §9▍ §fBlue
-
-option.AIR_FOG_RAYLEIGH_DENSITY_ARID   = Arid/Desert Density
-option.AIR_FOG_RAYLEIGH_R_ARID         = §c▍ §fRed
-option.AIR_FOG_RAYLEIGH_G_ARID         = §a▍ §fGreen
-option.AIR_FOG_RAYLEIGH_B_ARID         = §9▍ §fBlue
-
-option.AIR_FOG_RAYLEIGH_DENSITY_SNOWY  = Snowy Density
-option.AIR_FOG_RAYLEIGH_R_SNOWY        = §c▍ §fRed
-option.AIR_FOG_RAYLEIGH_G_SNOWY        = §a▍ §fGreen
-option.AIR_FOG_RAYLEIGH_B_SNOWY        = §9▍ §fBlue
-
-option.AIR_FOG_RAYLEIGH_DENSITY_TAIGA  = Taiga Density
-option.AIR_FOG_RAYLEIGH_R_TAIGA        = §c▍ §fRed
-option.AIR_FOG_RAYLEIGH_G_TAIGA        = §a▍ §fGreen
-option.AIR_FOG_RAYLEIGH_B_TAIGA        = §9▍ §fBlue
-
-option.AIR_FOG_RAYLEIGH_DENSITY_JUNGLE = Jungle Density
-option.AIR_FOG_RAYLEIGH_R_JUNGLE       = §c▍ §fRed
-option.AIR_FOG_RAYLEIGH_G_JUNGLE       = §a▍ §fGreen
-option.AIR_FOG_RAYLEIGH_B_JUNGLE       = §9▍ §fBlue
-
-option.AIR_FOG_RAYLEIGH_DENSITY_SWAMP  = Swamp Density
-option.AIR_FOG_RAYLEIGH_R_SWAMP        = §c▍ §fRed
-option.AIR_FOG_RAYLEIGH_G_SWAMP        = §a▍ §fGreen
-option.AIR_FOG_RAYLEIGH_B_SWAMP        = §9▍ §fBlue
 
 # Mie Fog
-option.AIR_FOG_MIE_DENSITY_MORNING           = Morning Density
-option.AIR_FOG_MIE_DENSITY_NOON              = Noon Density
-option.AIR_FOG_MIE_DENSITY_EVENING           = Evening Density
-option.AIR_FOG_MIE_DENSITY_MIDNIGHT          = Midnight Density
-option.AIR_FOG_MIE_DENSITY_RAIN              = Rain Density
-option.AIR_FOG_MIE_DENSITY_BLUE_HOUR         = Dawn/Dusk Density
-option.AIR_FOG_MIE_FALLOFF_START             = Altitude Fade Start
-option.AIR_FOG_MIE_FALLOFF_START.comment     = Altitude above sea level at which the mie fog begins to decrease
-option.AIR_FOG_MIE_FALLOFF_HALF_LIFE         = Altitude Fade Half Life
-option.AIR_FOG_MIE_FALLOFF_HALF_LIFE.comment = Altitude above the Mie Falloff Start where the mie fog density is halved
 
 
 # Materials settings

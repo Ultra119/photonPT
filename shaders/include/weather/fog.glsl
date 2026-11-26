@@ -10,62 +10,16 @@ uniform float biome_pale_garden;
 OverworldFogParameters get_fog_parameters(Weather weather) {
     OverworldFogParameters params;
 
-    // Rayleigh coefficient
+    // Rayleigh coefficient (tuned biome defaults scaled by AIR_FOG_RAYLEIGH_INTENSITY)
 
-    const vec3 rayleigh_normal
-        = from_srgb(
-              vec3(AIR_FOG_RAYLEIGH_R, AIR_FOG_RAYLEIGH_G, AIR_FOG_RAYLEIGH_B)
-          )
-        * AIR_FOG_RAYLEIGH_DENSITY;
-    const vec3 rayleigh_rain
-        = from_srgb(vec3(
-              AIR_FOG_RAYLEIGH_R_RAIN,
-              AIR_FOG_RAYLEIGH_G_RAIN,
-              AIR_FOG_RAYLEIGH_B_RAIN
-          ))
-        * AIR_FOG_RAYLEIGH_DENSITY_RAIN;
-    const vec3 rayleigh_arid
-        = from_srgb(vec3(
-              AIR_FOG_RAYLEIGH_R_ARID,
-              AIR_FOG_RAYLEIGH_G_ARID,
-              AIR_FOG_RAYLEIGH_B_ARID
-          ))
-        * AIR_FOG_RAYLEIGH_DENSITY_ARID;
-    const vec3 rayleigh_snowy
-        = from_srgb(vec3(
-              AIR_FOG_RAYLEIGH_R_SNOWY,
-              AIR_FOG_RAYLEIGH_G_SNOWY,
-              AIR_FOG_RAYLEIGH_B_SNOWY
-          ))
-        * AIR_FOG_RAYLEIGH_DENSITY_SNOWY;
-    const vec3 rayleigh_taiga
-        = from_srgb(vec3(
-              AIR_FOG_RAYLEIGH_R_TAIGA,
-              AIR_FOG_RAYLEIGH_G_TAIGA,
-              AIR_FOG_RAYLEIGH_B_TAIGA
-          ))
-        * AIR_FOG_RAYLEIGH_DENSITY_TAIGA;
-    const vec3 rayleigh_jungle
-        = from_srgb(vec3(
-              AIR_FOG_RAYLEIGH_R_JUNGLE,
-              AIR_FOG_RAYLEIGH_G_JUNGLE,
-              AIR_FOG_RAYLEIGH_B_JUNGLE
-          ))
-        * AIR_FOG_RAYLEIGH_DENSITY_JUNGLE;
-    const vec3 rayleigh_swamp
-        = from_srgb(vec3(
-              AIR_FOG_RAYLEIGH_R_SWAMP,
-              AIR_FOG_RAYLEIGH_G_SWAMP,
-              AIR_FOG_RAYLEIGH_B_SWAMP
-          ))
-        * AIR_FOG_RAYLEIGH_DENSITY_SWAMP;
-    const vec3 rayleigh_pale_garden
-        = from_srgb(vec3(
-              AIR_FOG_RAYLEIGH_R_PALE_GARDEN,
-              AIR_FOG_RAYLEIGH_G_PALE_GARDEN,
-              AIR_FOG_RAYLEIGH_B_PALE_GARDEN
-          ))
-        * AIR_FOG_RAYLEIGH_DENSITY_PALE_GARDEN;
+    const vec3 rayleigh_normal = from_srgb(vec3(0.31, 0.67, 1.00)) * 0.0005;
+    const vec3 rayleigh_rain = from_srgb(vec3(0.31, 0.67, 1.00)) * 0.0005;
+    const vec3 rayleigh_arid = from_srgb(vec3(0.65, 0.80, 1.00)) * 0.0003;
+    const vec3 rayleigh_snowy = from_srgb(vec3(0.50, 0.81, 1.00)) * 0.0010;
+    const vec3 rayleigh_taiga = from_srgb(vec3(0.31, 0.85, 1.00)) * 0.0006;
+    const vec3 rayleigh_jungle = from_srgb(vec3(0.40, 0.95, 1.00)) * 0.0013;
+    const vec3 rayleigh_swamp = from_srgb(vec3(0.67, 1.00, 0.94)) * 0.0014;
+    const vec3 rayleigh_pale_garden = from_srgb(vec3(0.90, 0.80, 1.00)) * 0.03;
 
     params.rayleigh_scattering_coeff = rayleigh_normal * biome_temperate
         + rayleigh_arid * biome_arid + rayleigh_snowy * biome_snowy
@@ -80,29 +34,37 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
         rayleigh_rain,
         rainStrength * biome_may_rain
     );
+    params.rayleigh_scattering_coeff *= AIR_FOG_RAYLEIGH_INTENSITY;
 
-    // Mie coefficient
+    // Mie coefficient (tuned time-of-day & weather defaults scaled by AIR_FOG_MIE_INTENSITY)
 
     // Increased mie density and scattering strength during late sunset / blue
     // hour
     float blue_hour
         = linear_step(0.05, 1.0, exp(-190.0 * sqr(sun_dir.y + 0.07283)));
 
-    float mie = AIR_FOG_MIE_DENSITY_MORNING * time_sunrise
-        + AIR_FOG_MIE_DENSITY_NOON * time_noon
-        + AIR_FOG_MIE_DENSITY_EVENING * time_sunset
-        + AIR_FOG_MIE_DENSITY_MIDNIGHT * time_midnight
-        + AIR_FOG_MIE_DENSITY_BLUE_HOUR * blue_hour;
+    const float mie_morning = 0.0070;
+    const float mie_noon = 0.0001;
+    const float mie_evening = 0.0050;
+    const float mie_midnight = 0.0050;
+    const float mie_rain = 0.030;
+    const float mie_snow = 0.015;
+    const float mie_blue_hour = 0.0020;
+
+    float mie = mie_morning * time_sunrise
+        + mie_noon * time_noon
+        + mie_evening * time_sunset
+        + mie_midnight * time_midnight
+        + mie_blue_hour * blue_hour;
 
     // Weather influence
     mie = mix(
-        mie
-            + 8.0 * AIR_FOG_MIE_DENSITY_NOON
-                * sqr(clamp01(weather.humidity * rcp(0.8))),
-        AIR_FOG_MIE_DENSITY_RAIN,
+        mie + 8.0 * mie_noon * sqr(clamp01(weather.humidity * rcp(0.8))),
+        mie_rain,
         rainStrength * biome_may_rain
     );
-    mie = mix(mie, AIR_FOG_MIE_DENSITY_SNOW, rainStrength * biome_may_snow);
+    mie = mix(mie, mie_snow, rainStrength * biome_may_snow);
+    mie *= AIR_FOG_MIE_INTENSITY;
 
     float mie_albedo = mix(0.9, 0.5, rainStrength * biome_may_rain);
     params.mie_scattering_coeff = vec3(mie_albedo * mie);
