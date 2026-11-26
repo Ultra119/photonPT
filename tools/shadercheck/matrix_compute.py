@@ -74,7 +74,6 @@ VARIANTS = {
     "world_cache_off": ["!RTGI_WORLD_CACHE"],
     "stbn_off": ["!RTGI_STBN"],
     "no_vl": ["!VL"],
-    "no_shadow": ["!SHADOW", "!SHADOW_SSRT"],
     "colorwheel": ["+COLORWHEEL"],
     "dh": ["+DISTANT_HORIZONS"],
     "voxy": ["+VOXY"],

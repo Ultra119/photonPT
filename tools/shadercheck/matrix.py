@@ -19,14 +19,12 @@ VARIANTS={
 'taau_50':['TAAU','TAAU_RENDER_SCALE=0.50'],
 'res0_8rays':['RTGI_RESOLUTION=0','RTGI_RAY_COUNT=8','RT_CLIPMAP_SIZE=128'],
 'no_vl':['!VL'],
-'no_shadow':['!SHADOW','!SHADOW_SSRT'],
 'no_shadow_color':['!SHADOW_COLOR'],
 'no_refraction':['REFRACTION=REFRACTION_OFF'],
 'refraction_water':['REFRACTION=REFRACTION_WATER_ONLY'],
 'rt_ao_off':['RT_AO_STRENGTH=0.00'],
 'rt_ao_low':['RT_AO_STRENGTH=0.25','RT_AO_RAYS=2'],
 'rt_ao_high':['RT_AO_STRENGTH=1.00','RT_AO_RAYS=8','RT_AO_RADIUS=2.00'],
-'rt_ao_no_direct':['!RT_AO_IN_DIRECT'],
 # GI debug views. GI_DEBUG_OFF must be the cheapest config, so it is
 # covered alongside the views that allocate extra images.
 'gi_debug_off':['DEBUG_VIEW=DEBUG_VIEW_GI','GI_DEBUG=GI_DEBUG_OFF'],

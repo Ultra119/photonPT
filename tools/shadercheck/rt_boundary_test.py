@@ -67,9 +67,9 @@ def main() -> int:
     forward_overload = diffuse.split("vec3 get_diffuse_lighting(", 2)[-1]
     if "rtgi_fallback_radiance(light_levels)" not in forward_overload:
         failures.append("forward translucent diffuse callers must use shared deterministic fallback")
-    if "RT_AO_IN_DIRECT" not in diffuse or "diffuse *= sqr(ao);" not in diffuse:
-        failures.append("configurable direct-light contact AO gate missing")
-    if "light_color" not in diffuse or "SHADOW" not in diffuse:
+    if "RT_AO_IN_DIRECT" in diffuse or "diffuse *= sqr(ao);" in diffuse:
+        failures.append("direct diffuse must not multiply sunlight by contact AO")
+    if "light_color" not in diffuse or "get_filtered_shadows(" not in d4:
         failures.append("intentional direct sun/moon or shadow-map path missing")
 
     ao_pass = read("program/d3_ao.fsh")
