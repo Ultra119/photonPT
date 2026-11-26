@@ -110,9 +110,7 @@ const float[48] voxel_light_level_table = float[48](
      15.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.0
 );
 
-#ifndef EMISSION_ANCHOR
-#define EMISSION_ANCHOR 16.0
-#endif
+const float voxel_emission_anchor = 16.0;
 
 // Vanilla lightmap response g(f) = f / (4 - 3f) (LightTexture curve):
 // L15 -> 1.000, L14 -> 0.767, L11 -> 0.407, L10 -> 0.333, L6 -> 0.143,
