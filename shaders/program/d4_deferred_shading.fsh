@@ -253,8 +253,24 @@ void main() {
 
     if (is_sky) {
 #if defined WORLD_OVERWORLD
+        vec3 sky_dir = direction_world;
+#ifdef SNELLS_WINDOW
+        if (isEyeInWater == 1 && direction_world.y > 0.0) {
+            // Refract underwater sky rays across the water->air interface so
+            // the full 180-degree hemisphere (including a low sun) compresses
+            // cleanly into the ~97-degree Snell's window cone.
+            vec3 refracted = refract(
+                direction_world,
+                vec3(0.0, -1.0, 0.0),
+                water_n / air_n
+            );
+            sky_dir = dot(refracted, refracted) > 0.0
+                ? refracted
+                : normalize(vec3(direction_world.x, 0.002, direction_world.z));
+        }
+#endif
         vec3 atmosphere = atmosphere_scattering(
-            direction_world,
+            sky_dir,
             sun_color,
             sun_dir,
             moon_color,
@@ -262,7 +278,7 @@ void main() {
             /* use_klein_nishina_phase */ true
         );
         fragment_color = draw_sky(
-            direction_world,
+            sky_dir,
             atmosphere,
             clouds_and_aurora,
             clouds_apparent_distance,

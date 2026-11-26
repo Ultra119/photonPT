@@ -8,6 +8,7 @@
 #include "/include/surface/material.glsl"
 #include "/include/utility/bicubic.glsl"
 #include "/include/utility/dithering.glsl"
+#include "/include/utility/phase_functions.glsl"
 #include "/include/utility/random.glsl"
 #include "/include/utility/sampling.glsl"
 #include "/include/utility/space_conversion.glsl"
@@ -206,6 +207,41 @@ vec3 get_sky_reflection(vec3 ray_dir, float skylight) {
 #endif
 }
 
+vec3 get_underwater_reflection_fallback(vec3 ray_dir, float skylight) {
+    const vec3 absorption_coeff = vec3(
+        WATER_ABSORPTION_R_UNDERWATER,
+        WATER_ABSORPTION_G_UNDERWATER,
+        WATER_ABSORPTION_B_UNDERWATER
+    ) * rec709_to_working_color;
+    const vec3 scattering_coeff = vec3(WATER_SCATTERING_UNDERWATER);
+    const vec3 extinction_coeff = absorption_coeff + scattering_coeff;
+
+    vec3 scattering_albedo = scattering_coeff / max(extinction_coeff, vec3(eps));
+    vec3 ms_factor = 0.84 * scattering_albedo;
+    vec3 ms_scale = 1.0 + ms_factor / max(vec3(1.0) - ms_factor, vec3(eps));
+
+#if defined WORLD_OVERWORLD
+    vec3 uw_ambient = texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi;
+#else
+    vec3 uw_ambient = ambient_color;
+#endif
+    vec3 uw_light = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
+
+    float LoV = dot(ray_dir, light_dir);
+    float phase = 0.7 * henyey_greenstein_phase(LoV, 0.45) + 0.3 * isotropic_phase;
+    // Grazing downward rays travel through bright sunlit upper water; steeper
+    // downward rays look into darker deep water, giving wave ripples realistic
+    // silvery-cyan contrast across the TIR mirror.
+    float grazing = clamp01(1.0 + ray_dir.y);
+    float depth_gradient = mix(0.28, 1.35, sqr(grazing));
+    vec3 sun_atten = exp(-extinction_coeff * mix(16.0, 2.5, grazing));
+
+    vec3 direct = uw_light * sun_atten * phase * smoothstep(0.0, 0.25, skylight);
+    vec3 ambient = uw_ambient * (skylight * isotropic_phase);
+
+    return max0((direct + ambient) * scattering_albedo * ms_scale * depth_gradient);
+}
+
 vec3 trace_specular_ray(
     vec3 screen_pos,
     vec3 view_pos,
@@ -215,7 +251,8 @@ vec3 trace_specular_ray(
     float skylight,
     uint intersection_step_count,
     uint refinement_step_count,
-    int mip_level
+    int mip_level,
+    bool underwater_tir
 ) {
     vec3 view_dir = mat3(gbufferModelView) * ray_dir;
 
@@ -235,11 +272,16 @@ vec3 trace_specular_ray(
     const vec3 hit_pos = vec3(0.0);
 #endif
 
+    vec3 fallback_reflection;
+    if (underwater_tir) {
+        fallback_reflection = get_underwater_reflection_fallback(ray_dir, skylight);
+    } else {
 #ifdef SKY_REFLECTIONS
-    vec3 sky_reflection = get_sky_reflection(ray_dir, skylight);
+        fallback_reflection = get_sky_reflection(ray_dir, skylight);
 #else
-    const vec3 sky_reflection = vec3(0.0);
+        fallback_reflection = vec3(0.0);
 #endif
+    }
 
     if (hit) {
         float border_attenuation_factor
@@ -260,50 +302,64 @@ vec3 trace_specular_ray(
         vec2 hit_uv_prev
             = reproject_scene_space(hit_pos_scene, false, false).xy;
         if (clamp01(hit_uv_prev) != hit_uv_prev) {
-            return sky_reflection;
+            return fallback_reflection;
         }
 
         vec3 reflection = textureLod(colortex5, hit_uv_prev, mip_level).rgb;
         if (any(isnan(reflection)) || any(isinf(reflection))) {
-            return sky_reflection;
+            return fallback_reflection;
         }
         reflection = max0(reflection);
 
-        vec3 fog_scattering_previous = texture(colortex7, hit_uv_prev).rgb;
+        if (underwater_tir) {
+            // Reflected ray stays underwater: keep underwater scene shading
+            // from colortex5 (no air analytic fog) and gently attenuate extra
+            // reflected water path toward the deep-water fallback.
+            const vec3 uw_extinction = vec3(
+                WATER_ABSORPTION_R_UNDERWATER,
+                WATER_ABSORPTION_G_UNDERWATER,
+                WATER_ABSORPTION_B_UNDERWATER
+            ) * rec709_to_working_color + vec3(WATER_SCATTERING_UNDERWATER);
+            float reflect_dist = distance(world_pos, hit_pos_scene + cameraPosition);
+            vec3 extra_trans = exp(-uw_extinction * min(reflect_dist * 0.20, 12.0));
+            reflection = mix(fallback_reflection, reflection, extra_trans);
+        } else {
+            vec3 fog_scattering_previous = texture(colortex7, hit_uv_prev).rgb;
 
 #if defined WORLD_OVERWORLD
 #ifdef VL
-        // Intended to make reflected fog better match VL
-        // Assumption is that if there is a hit and the hit object is vaguely in
-        // the direction of the sun then the fog would be shadowed by the hit
-        // object
-        float fog_shadow = hit ? 1.0 - sqr(max0(dot(light_dir, ray_dir))) : 1.0;
+            // Intended to make reflected fog better match VL
+            // Assumption is that if there is a hit and the hit object is vaguely in
+            // the direction of the sun then the fog would be shadowed by the hit
+            // object
+            float fog_shadow = hit ? 1.0 - sqr(max0(dot(light_dir, ray_dir))) : 1.0;
 #else
-        float fog_shadow = 1.0;
+            float fog_shadow = 1.0;
 #endif
 #ifdef CLOUD_SHADOWS
-        fog_shadow *= get_cloud_shadows_fast(
-            colortex8,
-            0.5 * ((world_pos - cameraPosition) + hit_pos_scene)
-        );
+            fog_shadow *= get_cloud_shadows_fast(
+                colortex8,
+                0.5 * ((world_pos - cameraPosition) + hit_pos_scene)
+            );
 #endif
 
-        // Apply analytic fog in reflection
-        mat2x3 analytic_fog = air_fog_analytic(
-            world_pos,
-            hit_pos_scene + cameraPosition,
-            false,
-            eye_skylight,
-            fog_shadow
-        );
+            // Apply analytic fog in reflection
+            mat2x3 analytic_fog = air_fog_analytic(
+                world_pos,
+                hit_pos_scene + cameraPosition,
+                false,
+                eye_skylight,
+                fog_shadow
+            );
 
-        reflection = max0(reflection - fog_scattering_previous);
-        reflection = reflection * analytic_fog[1] + analytic_fog[0];
+            reflection = max0(reflection - fog_scattering_previous);
+            reflection = reflection * analytic_fog[1] + analytic_fog[0];
 #endif
+        }
 
-        return mix(sky_reflection, reflection, border_attenuation);
+        return mix(fallback_reflection, reflection, border_attenuation);
     } else {
-        return sky_reflection;
+        return fallback_reflection;
     }
 }
 
@@ -318,7 +374,8 @@ vec3 get_specular_reflections(
     vec3 world_dir,
     vec3 tangent_dir,
     float skylight,
-    bool is_water
+    bool is_water,
+    bool underwater_tir
 ) {
     vec3 albedo_tint
         = material.is_hardcoded_metal ? material.albedo : vec3(1.0);
@@ -370,7 +427,8 @@ vec3 get_specular_reflections(
                 skylight,
                 SSR_INTERSECTION_STEPS_ROUGH,
                 SSR_REFINEMENT_STEPS,
-                int(mip_level)
+                int(mip_level),
+                false
             );
 
             float NoV = max(1e-2, dot(normal, -world_dir));
@@ -417,7 +475,11 @@ vec3 get_specular_reflections(
     }
 
     vec3 fresnel;
-    if (material.is_hardcoded_metal) {
+    if (underwater_tir) {
+        // Water -> air interface exhibits Total Internal Reflection (TIR = 1.0)
+        // outside the ~48.6 degree Snell's window critical cone.
+        fresnel = fresnel_dielectric_n(NoV, air_n / water_n);
+    } else if (material.is_hardcoded_metal) {
         fresnel = fresnel_lazanyi_2019(NoV, material.f0, material.f82);
     } else if (material.is_metal) {
         fresnel = fresnel_schlick(NoV, material.albedo);
@@ -437,7 +499,8 @@ vec3 get_specular_reflections(
         skylight,
         SSR_INTERSECTION_STEPS_SMOOTH,
         SSR_REFINEMENT_STEPS,
-        0
+        0,
+        underwater_tir
     );
     reflection *= albedo_tint * fresnel;
 
@@ -446,6 +509,35 @@ vec3 get_specular_reflections(
     }
 
     return reflection * material.ssr_multiplier;
+}
+
+vec3 get_specular_reflections(
+    Material material,
+    mat3 tbn_matrix,
+    vec3 screen_pos,
+    vec3 view_pos,
+    vec3 world_pos,
+    vec3 normal,
+    vec3 flat_normal,
+    vec3 world_dir,
+    vec3 tangent_dir,
+    float skylight,
+    bool is_water
+) {
+    return get_specular_reflections(
+        material,
+        tbn_matrix,
+        screen_pos,
+        view_pos,
+        world_pos,
+        normal,
+        flat_normal,
+        world_dir,
+        tangent_dir,
+        skylight,
+        is_water,
+        false
+    );
 }
 
 #endif // INCLUDE_LIGHTING_SPECULAR_LIGHTING
