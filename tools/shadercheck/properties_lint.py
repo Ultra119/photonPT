@@ -118,6 +118,11 @@ DEAD_OPTIONS = [
     "RTGI_STBN",
     "RTGI_SPATIAL_FALLBACK",
     "PHYSICAL_BSDF_ENERGY_COMP",
+    "CLOUDS_AERIAL_PERSPECTIVE_BOOST",
+    "ATMOSPHERE_SATURATION_BOOST",
+    "ATMOSPHERE_RAIN_DESATURATION",
+    "AIR_FOG_RAYLEIGH_DENSITY",
+    "AIR_FOG_MIE_DENSITY_MORNING",
     "GTAO_HORIZON_STEPS",
     "GTAO_RADIUS",
     "DIRECTIONAL_LIGHTMAPS",
@@ -660,7 +665,8 @@ def main() -> int:
             warnings.append(f"no settings.glsl define found for: {opt}")
 
     for opt in DEAD_OPTIONS:
-        if opt in properties or opt in settings:
+        opt_re = re.compile(r"\b" + re.escape(opt) + r"\b")
+        if opt_re.search(properties) or opt_re.search(settings):
             errors.append(f"dead option still present: {opt}")
             continue
         for name, text in lang_texts.items():
