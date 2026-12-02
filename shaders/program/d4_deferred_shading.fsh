@@ -67,7 +67,7 @@ uniform sampler2D depthtex1;
 uniform sampler2D shadowtex0;
 uniform sampler2DShadow shadowtex1;
 
-#ifdef SHADOW_COLOR
+#if defined SHADOW_COLOR || defined WATER_CAUSTICS
 uniform sampler2D shadowcolor0;
 #endif
 #endif

@@ -127,6 +127,9 @@ uniform vec4 entityColor;
 #ifdef SHADOW_COLOR
 #undef SHADOW_COLOR
 #endif
+#ifdef WATER_CAUSTICS
+#undef WATER_CAUSTICS
+#endif
 
 #if defined PROGRAM_GBUFFERS_TEXTURED \
     || defined PROGRAM_GBUFFERS_PARTICLES_TRANSLUCENT

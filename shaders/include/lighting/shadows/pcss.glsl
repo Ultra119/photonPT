@@ -5,6 +5,7 @@
 
 #include "/include/lighting/shadows/common.glsl"
 #include "/include/lighting/shadows/distortion.glsl"
+#include "/include/surface/water_caustics.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/utility/dithering.glsl"
 #include "/include/utility/random.glsl"
@@ -99,14 +100,18 @@ vec2 blocker_search(
     return vec2(blocker_depth, sss_depth);
 }
 
-vec3 shadow_basic(vec3 shadow_screen_pos) {
+vec3 shadow_basic(
+    vec3 shadow_screen_pos,
+    vec3 world_pos,
+    float depth_to_world
+) {
     if (clamp01(shadow_screen_pos.xy) != shadow_screen_pos.xy) {
         return vec3(1.0);
     }
 
     float shadow = texture(shadowtex1, shadow_screen_pos);
 
-#ifdef SHADOW_COLOR
+#if defined SHADOW_COLOR || defined WATER_CAUSTICS
     ivec2 max_texel = ivec2(shadow_map_res - 1);
     ivec2 texel = clamp(
         ivec2(shadow_screen_pos.xy * shadow_map_res),
@@ -115,36 +120,50 @@ vec3 shadow_basic(vec3 shadow_screen_pos) {
     );
 
     float depth = texelFetch(shadowtex0, texel, 0).x;
-    vec3 color = texelFetch(shadowcolor0, texel, 0).rgb * 4.0;
-    float weight = step(depth, shadow_screen_pos.z);
-
-    vec3 averageColor = vec3(0.0);
-    for (int i = 0; i < 9; ++i) {
-        ivec2 neighbor = clamp(
-            texel + blur_kernel_offsets_3x3[i],
-            ivec2(0),
-            max_texel
-        );
-        averageColor += texelFetch(shadowcolor0, neighbor, 0).rgb;
-    }
-    // hide sunlight seams between colored shadow and opaque shadows
-    weight *= step(eps, max_of(averageColor));
-
-    color = color * weight + (1.0 - weight);
-
-    return shadow * color;
-#else
-    return vec3(shadow);
+    if (shadow > eps && depth < shadow_screen_pos.z) {
+        vec4 sc = texelFetch(shadowcolor0, texel, 0);
+        if (sc.a > 0.5) {
+            float water_depth
+                = max0(shadow_screen_pos.z - depth) * depth_to_world;
+            vec3 water_ext = sc.rgb * 2.0 + vec3(WATER_SCATTERING);
+            vec3 water_trans = exp(-water_ext * water_depth);
+            vec3 caustics = get_projected_water_caustics(
+                world_pos,
+                light_dir,
+                water_depth
+            );
+            return shadow * water_trans * caustics;
+        }
+#ifdef SHADOW_COLOR
+        vec3 color = sc.rgb * 4.0;
+        vec3 averageColor = vec3(0.0);
+        for (int i = 0; i < 9; ++i) {
+            ivec2 neighbor = clamp(
+                texel + blur_kernel_offsets_3x3[i],
+                ivec2(0),
+                max_texel
+            );
+            averageColor += texelFetch(shadowcolor0, neighbor, 0).rgb;
+        }
+        // hide sunlight seams between colored shadow and opaque shadows
+        float weight = step(eps, max_of(averageColor));
+        color = color * weight + (1.0 - weight);
+        return shadow * color;
 #endif
+    }
+#endif
+    return vec3(shadow);
 }
 
 vec3 shadow_pcf(
     vec3 shadow_screen_pos,
     vec3 shadow_clip_pos,
+    vec3 world_pos,
     vec2 receiver_plane_slope,
     vec2 slope_dir,
     float slope_compress,
     float max_slope_dz,
+    float depth_to_world,
     float penumbra_size,
     float dither
 ) {
@@ -162,6 +181,10 @@ vec3 shadow_pcf(
 
     float opaque_sum = 0.0;
     vec3 shadow_sum = vec3(0.0);
+#if defined SHADOW_COLOR || defined WATER_CAUSTICS
+    float water_depth_sum = 0.0;
+    float water_hit_weight = 0.0;
+#endif
 
     // Combine opaque visibility and transmittance per tap (avg(V * T)); compress
     // uphill PCF by |shadow_normal.z| and cap bias below 1-block roof thickness.
@@ -179,7 +202,7 @@ vec3 shadow_pcf(
         float vis = in_bounds ? texture(shadowtex1, vec3(uv, tap_z)) : 1.0;
         opaque_sum += vis;
 
-#ifdef SHADOW_COLOR
+#if defined SHADOW_COLOR || defined WATER_CAUSTICS
         vec3 color = vec3(1.0);
         if (vis > eps && in_bounds) {
             ivec2 texel = clamp(
@@ -190,7 +213,19 @@ vec3 shadow_pcf(
 
             float depth = texelFetch(shadowtex0, texel, 0).x;
             if (depth < tap_z) {
-                color = 4.0 * texelFetch(shadowcolor0, texel, 0).rgb;
+                vec4 sc = texelFetch(shadowcolor0, texel, 0);
+                if (sc.a > 0.5) {
+                    float water_depth = max0(tap_z - depth) * depth_to_world;
+                    vec3 water_ext = sc.rgb * 2.0 + vec3(WATER_SCATTERING);
+                    color = exp(-water_ext * water_depth);
+                    water_depth_sum += vis * water_depth;
+                    water_hit_weight += vis;
+                }
+#ifdef SHADOW_COLOR
+                else {
+                    color = 4.0 * sc.rgb;
+                }
+#endif
             }
         }
         shadow_sum += vis * color;
@@ -206,6 +241,20 @@ vec3 shadow_pcf(
     }
 
     vec3 avg_shadow = shadow_sum * rcp_steps;
+
+#ifdef WATER_CAUSTICS
+    // Evaluate projected caustics once per sunlit underwater pixel (outside PCF).
+    if (water_hit_weight > eps) {
+        float avg_water_depth = water_depth_sum / water_hit_weight;
+        float water_frac = clamp01(water_hit_weight / max(opaque_sum, eps));
+        vec3 caustics = get_projected_water_caustics(
+            world_pos,
+            light_dir,
+            avg_water_depth
+        );
+        avg_shadow *= mix(vec3(1.0), caustics, water_frac);
+    }
+#endif
 
     // sharpening for small penumbra sizes
     float sharpening_threshold
@@ -342,19 +391,23 @@ vec3 get_filtered_shadows(
     penumbra_size *= 1.0 + 7.0 * sss_amount;
 #endif
 
+    vec3 world_pos = scene_pos + cameraPosition;
+
 #ifdef SHADOW_PCF
     vec3 shadow = shadow_pcf(
         shadow_screen_pos,
         shadow_clip_pos,
+        world_pos,
         receiver_plane_slope,
         slope_dir,
         slope_compress,
         max_slope_dz,
+        depth_to_world,
         penumbra_size,
         dither
     );
 #else
-    vec3 shadow = shadow_basic(shadow_screen_pos);
+    vec3 shadow = shadow_basic(shadow_screen_pos, world_pos, depth_to_world);
 #endif
 
     return shadow;

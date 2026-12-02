@@ -166,6 +166,7 @@ vec3 blend_layers_with_fog(
     vec3 front_position_world,
     vec3 back_position_world,
     bool is_translucent,
+    bool is_water_surface,
     bool is_sky,
     bool front_is_hand,
     bool back_is_hand
@@ -180,10 +181,10 @@ vec3 blend_layers_with_fog(
             + translucent_color.rgb;
     }
 
-    // Apply analytic fog behind translucents
+    // Apply analytic air fog behind translucents (skip when looking into water).
 
 #if defined WORLD_OVERWORLD
-    if (is_translucent) {
+    if (is_translucent && !(is_water_surface && isEyeInWater != 1)) {
 #ifdef CLOUD_SHADOWS
         vec3 fog_mid_scene = is_sky
             ? (front_position_world - cameraPosition)
@@ -212,6 +213,11 @@ vec3 blend_layers_with_fog(
             = apply_glass_filter(background_color, glass_filter_data);
         return background_color * (1.0 - translucent_color.a)
             + translucent_color.rgb;
+    }
+
+    // Apply RGB Beer-Lambert water transmittance from colortex17 (default 1.0).
+    if (is_translucent) {
+        background_color *= glass_filter_data.rgb;
     }
 
     return background_color * (1.0 - translucent_color.a)
@@ -270,6 +276,8 @@ void main() {
     bool is_translucent = front_depth != back_depth;
     bool is_sky = back_depth == 1.0 && back_depth_lod == 1.0;
     bool is_glass_filter = is_translucent && glass_filter_data.a > 0.5;
+    bool is_water_surface
+        = is_translucent && !is_glass_filter && refraction_data != vec4(0.0);
 
     // Space conversions
 
@@ -438,7 +446,8 @@ void main() {
 #endif
 
             if (is_water) { // Water
-                vec4 water_color = draw_distant_water(
+                vec3 water_transmittance;
+                vec3 water_color = draw_distant_water(
                     lod_position_screen,
                     lod_position_view,
                     lod_position_world,
@@ -453,16 +462,12 @@ void main() {
                     length_knowing_direction(
                         lod_position_world - back_position_world,
                         direction_world
-                    )
+                    ),
+                    water_transmittance
                 );
 
-#ifdef VOXY
-                // Account for darkening by alpha of water surface
-                // water_color *= 8.0;
-#endif
-
                 fragment_color
-                    = fragment_color * (1.0 - water_color.a) + water_color.rgb;
+                    = fragment_color * water_transmittance + water_color;
             }
 
             back_position_world = lod_behind_translucent
@@ -481,6 +486,7 @@ void main() {
         front_position_world,
         back_position_world,
         is_translucent,
+        is_water_surface,
         is_sky,
         front_is_hand,
         back_is_hand
@@ -539,15 +545,22 @@ void main() {
         }
 #endif
         float LoV = dot(direction_world, uw_light_dir);
+        const vec3 underwater_abs
+            = vec3(
+                  WATER_ABSORPTION_R_UNDERWATER,
+                  WATER_ABSORPTION_G_UNDERWATER,
+                  WATER_ABSORPTION_B_UNDERWATER
+              )
+            * rec709_to_working_color * 0.85;
 
         mat2x3 analytic_fog = water_fog_simple(
             light_color,
             water_ambient_color,
-            water_absorption_coeff,
+            underwater_abs,
             vec2(0.0, eye_skylight),
             view_distance,
             LoV,
-            15.0 * eye_skylight
+            15.0 * (1.0 - eye_skylight)
         );
 
         fragment_color *= analytic_fog[1];

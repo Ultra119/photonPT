@@ -28,39 +28,23 @@ uniform vec3 eyePosition;
 #endif
 
 #ifdef WATER_DISPLACEMENT
-float gerstner_wave(
-    vec2 coord,
-    vec2 wave_dir,
-    float t,
-    float noise,
-    float wavelength
-) {
-    // Gerstner wave function from Belmu in #snippets, modified
-    const float g = 9.8;
-
-    float k = tau / wavelength;
-    float w = sqrt(g * k);
-
-    float x = w * t - k * (dot(wave_dir, coord) + noise);
-
-    return sqr(sin(x) * 0.5 + 0.5);
-}
-
 float get_water_displacement(vec3 world_pos, float skylight) {
-    const float wave_frequency = 0.3 * WATER_WAVE_FREQUENCY;
-    const float wave_speed = 0.37 * WATER_WAVE_SPEED_STILL;
-    const float wave_angle = 30.0 * degree;
-    const float wavelength = 1.0;
-    const vec2 wave_dir = vec2(cos(wave_angle), sin(wave_angle));
+    const float g = 9.8;
+    const float k0 = 1.45 * WATER_WAVE_FREQUENCY;
+    const float k1 = k0 * 1.68;
+    float t = frameTimeCounter * (0.65 * WATER_WAVE_SPEED_STILL);
 
-    float wave = gerstner_wave(
-        world_pos.xy * wave_frequency,
-        wave_dir,
-        frameTimeCounter * wave_speed,
-        0.0,
-        wavelength
-    );
-    wave = (wave * 0.05 - 0.025) * (skylight * 0.9 + 0.1);
+    const float a0 = 30.0 * degree;
+    const float a1 = a0 + 0.46;
+    vec2 d0 = vec2(cos(a0), sin(a0));
+    vec2 d1 = vec2(cos(a1), sin(a1));
+
+    float w0 = exp(sin(k0 * dot(d0, world_pos.xz) - sqrt(g * k0) * 0.55 * t) - 1.0);
+    float w1 = exp(sin(k1 * dot(d1, world_pos.xz) - sqrt(g * k1) * 0.55 * t + 1.73) - 1.0);
+
+    float wave = (w0 * 0.65 + w1 * 0.35) - 0.45;
+    wave *= (0.045 + 0.035 * rainStrength) * clamp(WATER_WAVE_STRENGTH, 0.0, 2.0)
+        * (skylight * 0.85 + 0.15);
 
 #ifdef LOD_MOD_ACTIVE
     // Attenuate displacement towards the edge of the render distance, to
@@ -68,7 +52,6 @@ float get_water_displacement(vec3 world_pos, float skylight) {
     float fade = cubic_length(world_pos.xz - cameraPosition.xz) / far;
 
     wave *= exp2(-8.0 * cube(fade));
-    ;
 #endif
 
     return wave;

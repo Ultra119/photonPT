@@ -16,10 +16,6 @@ out vec2 uv;
 flat out uint material_mask;
 flat out vec3 tint;
 
-#ifdef WATER_CAUSTICS
-out vec3 scene_pos;
-#endif
-
 // --------------
 //   Attributes
 // --------------
@@ -109,12 +105,7 @@ void main() {
     );
     pos = pos - cameraPosition;
 
-#ifdef WATER_CAUSTICS
-    scene_pos = pos;
-#endif
-
     pos = transform(shadowModelView, pos);
-    ;
 #endif
 
     vec3 shadow_clip_pos = project_ortho(gl_ProjectionMatrix, pos);

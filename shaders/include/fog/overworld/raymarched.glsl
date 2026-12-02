@@ -131,10 +131,11 @@ mat2x3 raymarch_air_fog(
                 ivec2(shadow_res - 1)
             );
             float depth0 = texelFetch(shadowtex0, shadow_texel, 0).x;
-            vec3 color
-                = clamp01(texelFetch(shadowcolor0, shadow_texel, 0).rgb * 4.0);
-            float color_weight
-                = step(depth0, shadow_screen_pos.z) * step(eps, max_of(color));
+            vec4 sc = texelFetch(shadowcolor0, shadow_texel, 0);
+            vec3 color = clamp01(sc.rgb * 4.0);
+            // Ignore water absorption encoding (sc.a > 0.5) in air light shafts.
+            float color_weight = step(depth0, shadow_screen_pos.z)
+                * step(eps, max_of(color)) * step(sc.a, 0.5);
 
             color = color * color_weight + (1.0 - color_weight);
             shadow *= color;
