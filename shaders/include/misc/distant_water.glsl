@@ -5,7 +5,7 @@
 #include "/include/misc/purkinje_shift.glsl"
 #include "/include/surface/water_normal.glsl"
 
-vec4 draw_distant_water(
+vec3 draw_distant_water(
     vec3 position_screen,
     vec3 position_view,
     vec3 position_world,
@@ -14,9 +14,10 @@ vec4 draw_distant_water(
     vec3 tint,
     vec2 light_levels,
     float view_distance,
-    float layer_distance
+    float layer_distance,
+    out vec3 water_transmittance
 ) {
-    vec4 water_color = vec4(0.0);
+    vec3 water_color = vec3(0.0);
 
     // Use hardcoded TBN matrix pointing upwards that is the same for LoD water
     // and regular water
@@ -36,29 +37,40 @@ vec4 draw_distant_water(
     const float cloud_shadows = 1.0;
 #endif
 
-    // Get water wave normal
+    // Get water wave normal & Toksvig roughness variance
 
     // Account for 1/8 height difference between water and terrain
     vec3 water_surface_pos = position_world - vec3(0.0, rcp(8.0), 0.0);
 
     vec3 normal = flat_normal;
+    float subpixel_variance = 0.0;
 
 #ifdef WATER_WAVES
     if (flat_normal.y > eps) {
         vec2 coord = -(water_surface_pos * tbn).xy;
         normal = tbn
-            * get_water_normal(
+            * get_water_normal_and_roughness(
                      water_surface_pos,
                      flat_normal,
                      coord,
                      vec2(0.0),
                      light_levels.y,
-                     false
+                     false,
+                     view_distance,
+                     layer_distance,
+                     subpixel_variance
             );
     }
 #endif
 
-    // Water absorption approx (must match gbuffers_water)
+    Material distant_water_mat = water_material;
+    distant_water_mat.roughness = clamp(
+        sqrt(sqr(0.003) + subpixel_variance * 0.45),
+        0.003,
+        0.09
+    );
+
+    // True RGB Beer-Lambert water absorption (matches gbuffers_water)
 
 #ifdef DISTANT_HORIZONS
     tint.rgb *= 1.45;
@@ -77,18 +89,13 @@ vec4 draw_distant_water(
         0.0
     );
 
-    float brightness_control = 1.0 - exp(-0.33 * layer_distance);
-    brightness_control
-        = (1.0 - light_levels.y) + brightness_control * light_levels.y;
-
     float NoV = clamp01(dot(normal, -direction_world));
-    float water_fresnel = fresnel_dielectric(NoV, water_material.f0.x).x;
+    float water_fresnel = fresnel_dielectric(NoV, distant_water_mat.f0.x).x;
     float transmission
         = (isEyeInWater == 1) ? 1.0 : (1.0 - clamp01(water_fresnel));
 
-    water_color.rgb = transmission * water_fog[0]
-        * (1.0 + 6.0 * sqr(water_fog[1])) * brightness_control * fog_visibility;
-    water_color.a = 1.0 - transmission * water_fog[1].x;
+    water_color = transmission * water_fog[0] * fog_visibility;
+    water_transmittance = transmission * clamp01(water_fog[1]);
 
     // Specular highlight
 
@@ -99,8 +106,8 @@ vec4 draw_distant_water(
     float NoH = (NoL + NoV) * halfway_norm;
     float LoH = LoV * halfway_norm + halfway_norm;
 
-    water_color.rgb
-        += get_specular_highlight(water_material, NoL, NoV, NoH, LoV, LoH)
+    water_color
+        += get_specular_highlight(distant_water_mat, NoL, NoV, NoH, LoV, LoH)
         * light_color * cloud_shadows * fog_visibility;
 #endif
 
@@ -108,9 +115,9 @@ vec4 draw_distant_water(
 
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
     mat3 new_tbn = get_tbn_matrix(normal);
-    water_color.rgb
+    water_color
         += get_specular_reflections(
-               water_material,
+               distant_water_mat,
                new_tbn,
                position_screen,
                position_view,
@@ -127,7 +134,7 @@ vec4 draw_distant_water(
 
     // Purkinje shift
 
-    water_color.rgb = purkinje_shift(water_color.rgb, light_levels);
+    water_color = purkinje_shift(water_color, light_levels);
 
     return water_color;
 }

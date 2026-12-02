@@ -251,7 +251,7 @@ vec3 trace_specular_ray(
     float skylight,
     uint intersection_step_count,
     uint refinement_step_count,
-    int mip_level,
+    float mip_level,
     bool underwater_tir
 ) {
     vec3 view_dir = mat3(gbufferModelView) * ray_dir;
@@ -427,7 +427,7 @@ vec3 get_specular_reflections(
                 skylight,
                 SSR_INTERSECTION_STEPS_ROUGH,
                 SSR_REFINEMENT_STEPS,
-                int(mip_level),
+                mip_level,
                 false
             );
 
@@ -490,6 +490,8 @@ vec3 get_specular_reflections(
     float v1 = v1_smith_ggx(NoV, alpha_squared);
     float v2 = v2_smith_ggx(NoL, NoV, alpha_squared);
 
+    float mirror_mip = is_water ? clamp(material.roughness * 10.0, 0.0, 2.5) : 0.0;
+
     vec3 reflection = trace_specular_ray(
         screen_pos,
         view_pos,
@@ -499,7 +501,7 @@ vec3 get_specular_reflections(
         skylight,
         SSR_INTERSECTION_STEPS_SMOOTH,
         SSR_REFINEMENT_STEPS,
-        0,
+        mirror_mip,
         underwater_tir
     );
     reflection *= albedo_tint * fresnel;

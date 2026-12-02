@@ -189,13 +189,16 @@ vec3 biome_water_coeff(vec3 biome_water_color) {
     vec3 biome_absorption_coeff = -density_scale * log(biome_water_color + eps)
         - forest_absorption_coeff;
 
-    return max0(
+    vec3 coeff = max0(
         base_absorption_coeff
         + biome_absorption_coeff * biome_color_contribution
     );
 #else
-    return base_absorption_coeff;
+    vec3 coeff = base_absorption_coeff;
 #endif
+
+    float mean_abs = dot(coeff, vec3(0.32, 0.42, 0.26));
+    return mix(vec3(mean_abs), coeff, 0.42);
 }
 
 // Simple water fog applied behind water or when volumetric fog is disabled
@@ -219,8 +222,7 @@ mat2x3 water_fog_simple(
     vec3 multiple_scattering_energy
         = multiple_scattering_factor / (1.0 - multiple_scattering_factor);
 
-    // Minimum distance so that water is always easily visible
-    dist = max(dist, 2.0 - 1.0 * skylight_factor);
+    dist = max0(dist);
 
     vec3 light_ambient = ambient_color * light_levels.y;
     light_ambient
@@ -234,7 +236,7 @@ mat2x3 water_fog_simple(
         + 0.3 * isotropic_phase; // phase function for direct lighting
     scattering += light_ambient * isotropic_phase; // ambient lighting
     scattering *= (1.0 - transmittance) * scattering_coeff
-        / extinction_coeff; // scattering integral
+        / max(extinction_coeff, vec3(eps)); // scattering integral
     scattering *= 1.0 + multiple_scattering_energy; // multiple scattering
 
     return mat2x3(scattering, transmittance);

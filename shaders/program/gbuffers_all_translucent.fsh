@@ -74,7 +74,7 @@ uniform sampler2D depthtex1;
 #if defined WORLD_OVERWORLD || defined WORLD_END
 uniform sampler2D shadowtex0;
 uniform sampler2DShadow shadowtex1;
-#ifdef SHADOW_COLOR
+#if defined SHADOW_COLOR || defined WATER_CAUSTICS
 uniform sampler2D shadowcolor0;
 #endif
 #endif
@@ -200,42 +200,52 @@ Material get_water_material(
     return material;
 }
 
+#if defined WORLD_OVERWORLD || defined WORLD_END
+float get_water_surface_shadow(vec3 scene_pos, vec3 flat_normal) {
+    vec3 shadow_view_pos
+        = transform(shadowModelView, scene_pos + flat_normal * 0.08);
+    vec3 shadow_clip_pos = project_ortho(shadowProjection, shadow_view_pos);
+    vec3 shadow_screen_pos = distort_shadow_space(shadow_clip_pos) * 0.5 + 0.5;
+    float fade = get_shadow_distance_fade(scene_pos, shadow_screen_pos);
+    if (fade >= 1.0 || clamp01(shadow_screen_pos.xy) != shadow_screen_pos.xy) {
+        return 1.0;
+    }
+    return mix(texture(shadowtex1, shadow_screen_pos), 1.0, fade);
+}
+#endif
+
 vec4 water_absorption_approx(
     vec4 color,
-    float sss_depth,
+    float water_shadow,
     float layer_dist,
     float LoV,
     float flat_NoV,
     float fresnel,
-    float cloud_shadows
+    float cloud_shadows,
+    out vec3 water_transmittance
 ) {
     vec3 biome_water_color = srgb_eotf_inv(tint.rgb) * rec709_to_working_color;
     vec3 absorption_coeff = biome_water_coeff(biome_water_color);
     float dist = layer_dist * float(isEyeInWater != 1 || flat_NoV >= 0.0);
 
     mat2x3 water_fog = water_fog_simple(
-        light_color * cloud_shadows,
+        light_color * cloud_shadows * mix(0.20, 1.0, water_shadow),
         ambient_color,
         absorption_coeff,
         light_levels,
         dist,
         -LoV,
-        sss_depth
+        0.0
     );
 
-    float brightness_control = 1.0 - exp(-0.33 * layer_dist);
-    brightness_control *= max(light_levels.x, light_levels.y);
-
-    // Conserve energy across the air-water interface: refracted underwater
-    // scattering and seabed transmission are attenuated by (1 - F) so grazing
-    // angles do not stack 100% underwater scatter on top of ~100% reflection.
-    float transmission = (isEyeInWater == 1) ? 1.0 : (1.0 - clamp01(fresnel));
+    // Conserve energy across the air-water interface; RGB transmittance rides in colortex17.
+    float f = clamp01(fresnel);
+    float transmission = (isEyeInWater == 1) ? 1.0 : (1.0 - f);
+    water_transmittance = clamp01(water_fog[1]);
 
     return vec4(
-        color.rgb
-            + transmission * water_fog[0] * (1.0 + 6.0 * sqr(water_fog[1]))
-                * brightness_control,
-        1.0 - transmission * water_fog[1].x
+        color.rgb + transmission * water_fog[0],
+        (isEyeInWater == 1) ? 0.0 : f
     );
 }
 
@@ -338,8 +348,13 @@ void main() {
     float depth1 = texelFetch(depthtex1, ivec2(gl_FragCoord.xy), 0).x;
 
     vec3 world_pos = position_scene + cameraPosition;
-    vec3 direction_world
-        = normalize(position_scene - gbufferModelViewInverse[3].xyz);
+    vec3 direction_world;
+    float view_dist;
+    length_normalize(
+        position_scene - gbufferModelViewInverse[3].xyz,
+        direction_world,
+        view_dist
+    );
 
     vec3 view_back_pos = screen_to_view_space(vec3(coord, depth1), true);
 
@@ -389,7 +404,7 @@ void main() {
         );
 
 #ifdef WATER_WAVES
-        if (true) {
+        {
             vec3 flat_normal = tbn[2];
 
 #ifdef LOD_MOD_ACTIVE
@@ -406,8 +421,6 @@ void main() {
 #else
 #define tbn_fixed tbn
 #endif
-
-            vec3 world_pos = position_scene + cameraPosition;
 
             vec2 coord = -(world_pos * tbn_fixed).xy;
 
@@ -429,19 +442,31 @@ void main() {
                 direction_tangent,
                 coord,
                 flow_dir,
-                flowing_water
+                flowing_water,
+                view_dist
             );
 #endif
 
-            normal_tangent = get_water_normal(
+            float subpixel_variance = 0.0;
+            normal_tangent = get_water_normal_and_roughness(
                 world_pos,
                 flat_normal,
                 coord,
                 flow_dir,
                 light_levels.y,
-                flowing_water
+                flowing_water,
+                view_dist,
+                layer_dist,
+                subpixel_variance
             );
             normal = tbn_fixed * normal_tangent;
+
+            // Toksvig sub-pixel normal-variance roughness.
+            material.roughness = clamp(
+                sqrt(sqr(0.003) + subpixel_variance * 0.45),
+                0.003,
+                0.09
+            );
         }
 #endif
 #endif
@@ -551,58 +576,6 @@ void main() {
 #define cloud_shadows 1.0
 #endif
 
-#if defined WORLD_OVERWORLD || defined WORLD_END
-    float sss_depth = 0.0;
-    float shadow_distance_fade = 0.0;
-    vec3 shadows = get_filtered_shadows(
-        position_scene,
-        tbn[2],
-        adjusted_light_levels.y,
-        cloud_shadows,
-        material.sss_amount,
-        shadow_distance_fade,
-        sss_depth
-    );
-#else
-#define sss_depth 0.0
-#define shadow_distance_fade 0.0
-    vec3 shadows = vec3(pow8(adjusted_light_levels.y));
-#endif
-
-    // Diffuse lighting
-
-    fragment_color.rgb
-        = get_diffuse_lighting(
-              material,
-              position_scene,
-              normal,
-              tbn[2],
-              tbn[2],
-              shadows,
-              adjusted_light_levels,
-              1.0,
-              sss_depth,
-#ifdef CLOUD_SHADOWS
-              cloud_shadows,
-#endif
-              shadow_distance_fade,
-              NoL,
-              NoV,
-              NoH,
-              LoV
-          )
-        * fragment_color.a;
-
-    // Specular highlight
-
-#if (defined WORLD_OVERWORLD || defined WORLD_END) && !defined NO_NORMAL
-    fragment_color.rgb
-        += get_specular_highlight(material, NoL, NoV, NoH, LoV, LoH)
-        * light_color * shadows * cloud_shadows;
-#endif
-
-    // Specular reflections
-
 #ifdef SNELLS_WINDOW
 #ifdef PROGRAM_GBUFFERS_WATER
     bool underwater_tir = is_water && isEyeInWater == 1
@@ -613,6 +586,81 @@ void main() {
 #else
     const bool underwater_tir = false;
 #endif
+
+#if defined WORLD_OVERWORLD || defined WORLD_END
+    float sss_depth = 0.0;
+    float shadow_distance_fade = 0.0;
+    vec3 shadows;
+    float water_shadow = 1.0;
+#ifdef PROGRAM_GBUFFERS_WATER
+    if (is_water) {
+        // Single hardware-PCF sun visibility tap for water (albedo == 0).
+        water_shadow = underwater_tir
+            ? 1.0
+            : get_water_surface_shadow(position_scene, tbn[2]);
+        shadows = vec3(water_shadow);
+    } else
+#endif
+    {
+        shadows = get_filtered_shadows(
+            position_scene,
+            tbn[2],
+            adjusted_light_levels.y,
+            cloud_shadows,
+            material.sss_amount,
+            shadow_distance_fade,
+            sss_depth
+        );
+    }
+#else
+#define sss_depth 0.0
+#define shadow_distance_fade 0.0
+    float water_shadow = pow8(adjusted_light_levels.y);
+    vec3 shadows = vec3(water_shadow);
+#endif
+
+    // Diffuse lighting (skip for water since albedo and emission are zero)
+
+#ifdef PROGRAM_GBUFFERS_WATER
+    if (is_water) {
+        fragment_color.rgb = vec3(0.0);
+    } else
+#endif
+    {
+        fragment_color.rgb
+            = get_diffuse_lighting(
+                  material,
+                  position_scene,
+                  normal,
+                  tbn[2],
+                  tbn[2],
+                  shadows,
+                  adjusted_light_levels,
+                  1.0,
+                  sss_depth,
+#ifdef CLOUD_SHADOWS
+                  cloud_shadows,
+#endif
+                  shadow_distance_fade,
+                  NoL,
+                  NoV,
+                  NoH,
+                  LoV
+              )
+            * fragment_color.a;
+    }
+
+    // Specular highlight
+
+#if (defined WORLD_OVERWORLD || defined WORLD_END) && !defined NO_NORMAL
+    if (!underwater_tir) {
+        fragment_color.rgb
+            += get_specular_highlight(material, NoL, NoV, NoH, LoV, LoH)
+            * light_color * shadows * cloud_shadows;
+    }
+#endif
+
+    // Specular reflections
 
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS || defined SNELLS_WINDOW
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
@@ -647,6 +695,7 @@ void main() {
     // Blending
 
 #if defined PROGRAM_GBUFFERS_WATER
+    vec3 water_transmittance = vec3(1.0);
     if (is_water) {
         float flat_NoV = dot(tbn[2], direction_world);
         if (underwater_tir) {
@@ -661,12 +710,13 @@ void main() {
             float water_fresnel = fresnel_dielectric(NoV, material.f0.x).x;
             fragment_color = water_absorption_approx(
                 fragment_color,
-                sss_depth,
+                water_shadow,
                 layer_dist,
                 LoV,
                 flat_NoV,
                 water_fresnel,
-                cloud_shadows
+                cloud_shadows,
+                water_transmittance
             );
         }
     }
@@ -674,7 +724,7 @@ void main() {
 
     // Fog (premultiplied by translucent coverage alpha)
 
-    vec4 fog = common_fog(length(position_scene), false);
+    vec4 fog = common_fog(view_dist, false);
     fragment_color.rgb
         = fragment_color.rgb * fog.a + fog.rgb * fragment_color.a;
 
@@ -683,12 +733,14 @@ void main() {
     fragment_color.rgb
         = purkinje_shift(fragment_color.rgb, adjusted_light_levels);
 
-    // Refraction data
+    // Refraction & optical transmittance data
 
 #if defined PROGRAM_GBUFFERS_WATER
     if (is_water) {
         refraction_data.xy = split_2x8(normal_tangent.x * 0.5 + 0.5);
         refraction_data.zw = split_2x8(normal_tangent.y * 0.5 + 0.5);
+        // Water RGB Beer-Lambert transmittance (alpha = 0 preserves stained glass marker).
+        glass_filter_data = vec4(water_transmittance, 0.0);
     } else if (material_mask >= 81u && material_mask <= 96u) {
         // Stained glass optical filter: store tint in a dedicated buffer so the
         // water normal encoding in refraction_data stays untouched.
