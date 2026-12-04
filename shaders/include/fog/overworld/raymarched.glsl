@@ -2,6 +2,7 @@
 #define INCLUDE_FOG_AIR_FOG_VL
 
 #include "/include/fog/overworld/constants.glsl"
+#include "/include/fog/overworld/lighting.glsl"
 #include "/include/lighting/cloud_shadows.glsl"
 #include "/include/lighting/shadows/distortion.glsl"
 #include "/include/misc/lod_mod_support.glsl"
@@ -199,11 +200,8 @@ mat2x3 raymarch_air_fog(
     float scatter_amount = 1.0;
     float anisotropy = 1.0;
 
-#if defined PROGRAM_DEFERRED0
-    vec3 ambient_color = ambient_color_fog;
-#endif
-
-    scattering += 2.0 * light_sky * vec2(isotropic_phase) * ambient_color;
+    scattering += 2.0 * light_sky * vec2(isotropic_phase)
+        * air_fog_ambient_color();
 
     for (int i = 0; i < 4; ++i) {
         float mie_phase = 0.7 * henyey_greenstein_phase(LoV, 0.5 * anisotropy)
