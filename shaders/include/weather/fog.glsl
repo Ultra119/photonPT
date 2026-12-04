@@ -2,6 +2,7 @@
 #define INCLUDE_WEATHER_FOG
 
 #include "/include/fog/overworld/parameters.glsl"
+#include "/include/sky/rayleigh.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/weather/core.glsl"
 
@@ -10,10 +11,14 @@ uniform float biome_pale_garden;
 OverworldFogParameters get_fog_parameters(Weather weather) {
     OverworldFogParameters params;
 
-    // Rayleigh coefficient (tuned biome defaults scaled by AIR_FOG_RAYLEIGH_INTENSITY)
+    // Use the atmosphere's linear Rayleigh spectrum for background air. The
+    // stock sRGB blue swatch suppresses red/green before multiplying an already
+    // blue sky. Normalize to its old luminance to retain the optical-depth scale.
+    const vec3 rayleigh_normal = air_rayleigh_coefficient
+        * (0.00019235 / dot(air_rayleigh_coefficient, luminance_weights));
+    const vec3 rayleigh_rain = rayleigh_normal;
 
-    const vec3 rayleigh_normal = from_srgb(vec3(0.31, 0.67, 1.00)) * 0.0005;
-    const vec3 rayleigh_rain = from_srgb(vec3(0.31, 0.67, 1.00)) * 0.0005;
+    // Retain the distinct dust/mist palettes of specialized biomes.
     const vec3 rayleigh_arid = from_srgb(vec3(0.65, 0.80, 1.00)) * 0.0003;
     const vec3 rayleigh_snowy = from_srgb(vec3(0.50, 0.81, 1.00)) * 0.0010;
     const vec3 rayleigh_taiga = from_srgb(vec3(0.31, 0.85, 1.00)) * 0.0006;

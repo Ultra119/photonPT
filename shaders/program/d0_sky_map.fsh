@@ -130,6 +130,24 @@ uniform float biome_may_snow;
 #include "/include/sky/projection.glsl"
 #include "/include/sky/sky.glsl"
 
+#if defined WORLD_OVERWORLD
+vec3 air_fog_ambient_color() {
+    // Use the same cloud-transmitted sun/moon and diffuse sky mixture as the
+    // horizon. The stock rain/zenith color alone leaves local fog deep blue
+    // even after the visible overcast horizon has become neutral.
+    float overcast = clouds_overcast_factor();
+    float overcast_haze = clamp01(
+        max(0.85 * smoothstep(0.45, 0.90, overcast), rainStrength)
+    );
+    vec3 mist = overcast_horizon_mist(
+        sky_color, sun_color, moon_color, vec3(0.0, 1.0, 0.0)
+    );
+    // Fog integrates an isotropic upper hemisphere: convert radiance to the
+    // same 2*pi normalization used by ambient_color before blending.
+    return mix(ambient_color, tau * mist, overcast_haze);
+}
+#endif
+
 void main() {
 #if defined WORLD_OVERWORLD
     aurora_amount = aurora_data[0].w;
@@ -152,6 +170,14 @@ void main() {
 #endif
         } else {
             switch (texel.y) {
+                case 101:
+#if defined WORLD_OVERWORLD
+                    // Air-fog lighting, separate from surface/water ambient
+                    // and the unfogged horizon strip in rows 4..100.
+                    sky_map = air_fog_ambient_color();
+#endif
+                    break;
+
                 case 0:
                     sky_map = light_color;
                     break;

@@ -2,6 +2,7 @@
 #define INCLUDE_FOG_AIR_FOG_ANALYTIC
 
 #include "/include/fog/overworld/constants.glsl"
+#include "/include/fog/overworld/lighting.glsl"
 #include "/include/misc/lod_mod_support.glsl"
 #include "/include/sky/atmosphere.glsl"
 #include "/include/utility/phase_functions.glsl"
@@ -95,7 +96,7 @@ mat2x3 air_fog_analytic(
     float anisotropy = 1.0;
 
     scattering += 2.0 * (rayleigh_scattering + mie_scattering) * isotropic_phase
-        * ambient_color;
+        * air_fog_ambient_color();
 
     for (int i = 0; i < 4; ++i) {
         float mie_phase = 0.7 * henyey_greenstein_phase(LoV, 0.5 * anisotropy)

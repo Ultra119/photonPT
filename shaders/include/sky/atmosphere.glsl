@@ -2,6 +2,7 @@
 #define INCLUDE_SKY_ATMOSPHERE
 
 #include "/include/post_processing/aces/matrices.glsl"
+#include "/include/sky/rayleigh.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/utility/fast_math.glsl"
 #include "/include/utility/geometry.glsl"
@@ -53,9 +54,6 @@ const float air_mie_g
 const vec2 air_scale_heights = vec2(8.4e3, 1.25e3); // m
 
 // Coefficients for Rec. 709 primaries transformed to Rec. 2020
-const vec3 air_rayleigh_coefficient
-    = vec3(8.059375432e-06, 1.671209429e-05, 4.080133294e-05)
-    * rec709_to_rec2020;
 const vec3 air_mie_coefficient
     = vec3(1.666442358e-06, 1.812685127e-06, 1.958927896e-06)
     * rec709_to_rec2020;
