@@ -105,10 +105,10 @@ vec3 rtgi_fallback_radiance(
 #if defined PROGRAM_DEFERRED4
 #if defined WORLD_OVERWORLD
     // Match path_trace.glsl's sky-map cosine-hemisphere integral on open flat
-    // surfaces while gating warm sunlit ground bounce by local shadow visibility
-    // and accounting for stepped-terrain horizon occlusion on shadowed sides.
+    // surfaces and account for stepped-terrain horizon occlusion on shaded sides.
     vec3 sky_up = sky_fallback_color * SKYLIGHT_I;
-    float lit_bounce = mix(0.12, 1.0, clamp01(sun_visibility));
+    float ground_visibility = max(clamp01(sun_visibility), sky_vis);
+    float lit_bounce = mix(0.12, 1.0, ground_visibility);
     vec3 ground_bounce = 0.18 * (
         sky_up * 0.65
         + max0(light_color) * (lit_bounce * cloud_shadows * max0(light_dir.y) * rcp_pi)
