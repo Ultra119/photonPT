@@ -563,9 +563,9 @@ Material material_from(
                     } else { // 34-36
                         if (material_mask == 34u) { // 34
 #ifdef HARDCODED_EMISSION
-                            // Weak white light
-                            material.emission
-                                = 0.2 * material.albedo * (0.1 + 0.9 * pow4(hsl.z));
+                            // Glow lichen: only bright spore specks emit softly.
+                            material.emission = 0.04 * material.albedo
+                                * sqr(linear_step(0.42, 0.78, hsl.z));
 #endif
                         } else { // 35
 #ifdef HARDCODED_EMISSION
@@ -740,9 +740,9 @@ Material material_from(
 
                         } else { // 55
 #ifdef HARDCODED_EMISSION
-                            // Amethyst cluster
-                            material.emission = 0.20 * material.albedo
-                                * (0.1 + 0.9 * hsl.z);
+                            // Amethyst buds/cluster: soft facet glow without flat base floor.
+                            material.emission
+                                = 0.07 * material.albedo * sqr(hsl.z);
 #endif
                         }
                     }
@@ -762,17 +762,18 @@ Material material_from(
                                        20.0,
                                        distance(world_pos, cameraPosition)
                                    ));
-                            material.emission += 0.20 * material.albedo
-                                * (0.1 + 0.9 * hsl.z)
+                            material.emission += 0.08 * material.albedo
+                                * sqr(hsl.z)
                                 * step(0.5,
                                        isolate_hue(hsl, 270.0, 50.0)
                                            + 0.55 * hsl.z);
 #endif
                         } else { // 57
 #ifdef HARDCODED_EMISSION
-                            // Active sculk sensor
-                            material.emission = 0.20 * material.albedo
-                                * (0.1 + 0.9 * hsl.z);
+                            // Active sculk sensor: cyan active glow only (not dark base).
+                            material.emission = 0.16 * material.albedo
+                                * isolate_hue(hsl, 200.0, 50.0)
+                                * smoothstep(0.35, 0.70, hsl.z);
 #endif
                         }
                     } else { // 58-60

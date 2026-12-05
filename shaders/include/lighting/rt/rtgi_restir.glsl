@@ -142,6 +142,11 @@ bool restir_eval_geometry(
     int axis;
     float side;
     restir_decode_face(s.face, axis, side);
+    ivec3 face_nb = s.cell;
+    face_nb[axis] += side > 0.0 ? 1 : -1;
+    if (voxel_occludes_emitter_face(grid, face_nb, block_id, axis, side, box)) {
+        return false;
+    }
     int u = (axis + 1) % 3;
     int v = (axis + 2) % 3;
     vec3 point = vec3(0.0);
@@ -254,7 +259,7 @@ RestirReservoir restir_sample_initial(
         }
         uint block_id = voxel_block_id(payload);
         EmitterBox box = voxel_emitter_box_from_payload(payload);
-        vec3 sides = emitter_exposed_sides(grid, selected.cell, box, origin);
+        vec3 sides = emitter_exposed_sides(grid, selected.cell, block_id, box, origin);
         vec3 areas = emitter_face_areas(box) * abs(sides);
         vec3 weights = emitter_face_weights(box, sides, origin - vec3(selected.cell));
         float total_w = dot(weights, vec3(1.0));
@@ -352,8 +357,9 @@ vec4 restir_shade_sample_from_geom(
     float pmf = query_voxel_emitter_pmf(
         origin, two_sided ? vec3(0.0) : normal, r.sample_data.cell, rt_primary_max_distance
     );
-    EmitterBox box = voxel_emitter_box_from_payload(texelFetch(grid, r.sample_data.cell, 0).r);
-    vec3 sides = emitter_exposed_sides(grid, r.sample_data.cell, box, origin);
+    uint r_payload = texelFetch(grid, r.sample_data.cell, 0).r;
+    EmitterBox box = voxel_emitter_box_from_payload(r_payload);
+    vec3 sides = emitter_exposed_sides(grid, r.sample_data.cell, voxel_block_id(r_payload), box, origin);
     vec3 areas = emitter_face_areas(box) * abs(sides);
     vec3 weights = emitter_face_weights(box, sides, origin - vec3(r.sample_data.cell));
     float total_w = dot(weights, vec3(1.0));

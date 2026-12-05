@@ -42,10 +42,11 @@ bool emitter_cell_buried(ivec3 cell, EmitterBox box) {
         ivec3(0, 1, 0), ivec3(0, -1, 0),
         ivec3(0, 0, 1), ivec3(0, 0, -1)
     );
+    const float flush_eps = 0.03;
     for (int i = 0; i < 6; ++i) {
         int axis = i >> 1;
         float side = (i & 1) == 0 ? 1.0 : -1.0;
-        bool flush = side < 0.0 ? (box.lo[axis] <= 0.0) : (box.hi[axis] >= 1.0);
+        bool flush = side < 0.0 ? (box.lo[axis] <= flush_eps) : (box.hi[axis] >= 1.0 - flush_eps);
         if (!flush) {
             return false;
         }
@@ -62,7 +63,7 @@ bool emitter_cell_buried(ivec3 cell, EmitterBox box) {
         }
         if ((p >> 31u) != 0u) {
             EmitterBox nbox = voxel_emitter_box_from_payload(p);
-            bool touches = side < 0.0 ? (nbox.hi[axis] >= 1.0) : (nbox.lo[axis] <= 0.0);
+            bool touches = side < 0.0 ? (nbox.hi[axis] >= 1.0 - flush_eps) : (nbox.lo[axis] <= flush_eps);
             int u = (axis + 1) % 3;
             int v = (axis + 2) % 3;
             if (!touches

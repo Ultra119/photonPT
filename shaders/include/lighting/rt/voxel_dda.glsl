@@ -194,6 +194,52 @@ bool voxel_empty_for_transport(uint block_id) {
         || block_id == 58u || block_id == 80u;
 }
 
+// Paper-thin wall/floor/ceiling decals (glow lichen) have zero physical edge
+// thickness: only the outward normal face along their thin axis emits/blocks.
+bool voxel_thin_sheet_edge(uint block_id, int axis, EmitterBox box) {
+    if (block_id != 34u) {
+        return false;
+    }
+    vec3 size = box.hi - box.lo;
+    return min_of(size) <= 0.065 && size[axis] > 0.065;
+}
+
+// True when neighbor buries an emitter face flush with the cell boundary
+// (accounts for emitter_shape.glsl's 0.025 inset on non-full-cube emitters),
+// or when the face is a zero-thickness side edge of a flat wall decal.
+bool voxel_occludes_emitter_face(
+    usampler3D grid, ivec3 neighbor, uint emitter_block_id, int axis, float side, EmitterBox box
+) {
+    if (voxel_thin_sheet_edge(emitter_block_id, axis, box)) {
+        return true;
+    }
+    const float flush_eps = 0.03;
+    bool flush = side < 0.0 ? (box.lo[axis] <= flush_eps) : (box.hi[axis] >= 1.0 - flush_eps);
+    if (!flush || !is_inside_voxel_grid(neighbor)) {
+        return false;
+    }
+    uint payload = texelFetch(grid, neighbor, 0).r;
+    uint block_id = voxel_block_id(payload);
+    if (voxel_empty_for_transport(block_id) || block_id == 5u
+        || (81u <= block_id && block_id <= 96u)
+        || voxel_thin_plant_emitter(block_id)) {
+        return false;
+    }
+    if ((payload >> 31u) != 0u) {
+        EmitterBox nbox = voxel_emitter_box_from_payload(payload);
+        bool touches = side < 0.0 ? (nbox.hi[axis] >= 1.0 - flush_eps) : (nbox.lo[axis] <= flush_eps);
+        if (!touches) {
+            return false;
+        }
+        int u = (axis + 1) % 3;
+        int v = (axis + 2) % 3;
+        return nbox.lo[u] <= box.lo[u] && nbox.hi[u] >= box.hi[u]
+            && nbox.lo[v] <= box.lo[v] && nbox.hi[v] >= box.hi[v];
+    }
+    uint shape = (payload >> 19u) & 15u;
+    return shape == VOXEL_SHAPE_CUBE;
+}
+
 VoxelHit trace_voxel_segment(
     usampler3D voxel_grid, vec3 origin, vec3 direction, float max_distance, int mode
 ) {
@@ -351,7 +397,21 @@ VoxelHit trace_voxel_segment(
                             vec3 normal;
                             if (voxel_shape_hit(ray, cell, payload, block_id, shape, t, cell_end, entry_normal,
                                                 hit_distance, normal)) {
-                                if (normal == vec3(0.0) && step == 0 && mode != voxel_ray_ao) {
+                                // Lacy wall decals (glow lichen) are pass-through on their
+                                // buried back face and zero-thickness side edges.
+                                bool pass_buried_decal = false;
+                                if (block_id == 34u && normal != vec3(0.0)) {
+                                    int h_axis = abs(normal.x) > 0.5 ? 0 : (abs(normal.y) > 0.5 ? 1 : 2);
+                                    ivec3 h_nb = cell;
+                                    h_nb[h_axis] += normal[h_axis] > 0.0 ? 1 : -1;
+                                    pass_buried_decal = voxel_occludes_emitter_face(
+                                        voxel_grid, h_nb, block_id, h_axis, normal[h_axis],
+                                        voxel_emitter_box_from_payload(payload)
+                                    );
+                                }
+                                if (pass_buried_decal) {
+                                    // Step past the buried back face without blocking the ray.
+                                } else if (normal == vec3(0.0) && step == 0 && mode != voxel_ray_ao) {
                                     // Receivers can start inside a coarse 1x1x1 voxel AABB (e.g.
                                     // lava/cauldrons, waving leaves, dirt path, farmland, or roundoff).
                                     if (block_id == 39u || block_id == voxel_lava_cauldron_id) {

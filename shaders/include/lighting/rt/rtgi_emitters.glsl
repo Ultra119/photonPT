@@ -407,50 +407,20 @@ vec3 emitter_facing_sides(EmitterBox box, vec3 origin) {
     return vec3(greaterThan(origin, box.hi)) - vec3(lessThan(origin, box.lo));
 }
 
-// True when neighbor buries an emitter face flush with the cell boundary.
-bool voxel_occludes_emitter_face(
-    usampler3D grid, ivec3 neighbor, int axis, float side, EmitterBox box
-) {
-    bool flush = side < 0.0 ? (box.lo[axis] <= 0.0) : (box.hi[axis] >= 1.0);
-    if (!flush || !is_inside_voxel_grid(neighbor)) {
-        return false;
-    }
-    uint payload = texelFetch(grid, neighbor, 0).r;
-    uint block_id = voxel_block_id(payload);
-    if (voxel_empty_for_transport(block_id) || block_id == 5u
-        || (81u <= block_id && block_id <= 96u)
-        || voxel_thin_plant_emitter(block_id)) {
-        return false;
-    }
-    if ((payload >> 31u) != 0u) {
-        EmitterBox nbox = voxel_emitter_box_from_payload(payload);
-        bool touches = side < 0.0 ? (nbox.hi[axis] >= 1.0) : (nbox.lo[axis] <= 0.0);
-        if (!touches) {
-            return false;
-        }
-        int u = (axis + 1) % 3;
-        int v = (axis + 2) % 3;
-        return nbox.lo[u] <= box.lo[u] && nbox.hi[u] >= box.hi[u]
-            && nbox.lo[v] <= box.lo[v] && nbox.hi[v] >= box.hi[v];
-    }
-    uint shape = (payload >> 19u) & 15u;
-    return shape == VOXEL_SHAPE_CUBE;
-}
-
 vec3 emitter_exposed_sides(
-    usampler3D grid, ivec3 cell, EmitterBox box, vec3 origin
+    usampler3D grid, ivec3 cell, uint block_id, EmitterBox box, vec3 origin
 ) {
     vec3 sides = emitter_facing_sides(box, origin - vec3(cell));
     if (sides.x != 0.0
-        && voxel_occludes_emitter_face(grid, cell + ivec3(int(sides.x), 0, 0), 0, sides.x, box)) {
+        && voxel_occludes_emitter_face(grid, cell + ivec3(int(sides.x), 0, 0), block_id, 0, sides.x, box)) {
         sides.x = 0.0;
     }
     if (sides.y != 0.0
-        && voxel_occludes_emitter_face(grid, cell + ivec3(0, int(sides.y), 0), 1, sides.y, box)) {
+        && voxel_occludes_emitter_face(grid, cell + ivec3(0, int(sides.y), 0), block_id, 1, sides.y, box)) {
         sides.y = 0.0;
     }
     if (sides.z != 0.0
-        && voxel_occludes_emitter_face(grid, cell + ivec3(0, 0, int(sides.z)), 2, sides.z, box)) {
+        && voxel_occludes_emitter_face(grid, cell + ivec3(0, 0, int(sides.z)), block_id, 2, sides.z, box)) {
         sides.z = 0.0;
     }
     return sides;
@@ -499,7 +469,7 @@ float primary_emitter_pdf(
     }
     float pmf = query_voxel_emitter_pmf(origin, normal, hit.cell, max_distance);
     EmitterBox box = voxel_emitter_box_from_payload(hit.payload);
-    vec3 sides = emitter_exposed_sides(grid, hit.cell, box, origin);
+    vec3 sides = emitter_exposed_sides(grid, hit.cell, voxel_block_id(hit.payload), box, origin);
     vec3 areas = emitter_face_areas(box) * abs(sides);
     vec3 weights = emitter_face_weights(box, sides, origin - vec3(hit.cell));
     float total_w = dot(weights, vec3(1.0));
@@ -533,7 +503,7 @@ vec4 sample_direct_emitter_ex(
     uint payload = texelFetch(grid, selected.cell, 0).r;
     uint block_id = voxel_block_id(payload);
     EmitterBox box = voxel_emitter_box_from_payload(payload);
-    vec3 sides = emitter_exposed_sides(grid, selected.cell, box, origin);
+    vec3 sides = emitter_exposed_sides(grid, selected.cell, block_id, box, origin);
     vec3 areas = emitter_face_areas(box) * abs(sides);
     vec3 weights = emitter_face_weights(box, sides, origin - vec3(selected.cell));
     float total_w = dot(weights, vec3(1.0));

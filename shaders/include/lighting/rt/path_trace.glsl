@@ -183,6 +183,15 @@ PathTraceSample evaluate_path_trace(
             sample_data.block_id, sample_data.color, sample_data.emitter_box
         );
         vec3 emission = material.emission;
+        if (max_of(emission) > 0.0 && (hit.payload >> 31u) != 0u) {
+            int hit_axis = abs(hit.normal.x) > 0.5 ? 0 : (abs(hit.normal.y) > 0.5 ? 1 : 2);
+            ivec3 hit_nb = hit.cell;
+            hit_nb[hit_axis] += hit.normal[hit_axis] > 0.0 ? 1 : -1;
+            if (voxel_occludes_emitter_face(
+                    grid, hit_nb, sample_data.block_id, hit_axis, hit.normal[hit_axis], sample_data.emitter_box)) {
+                emission = vec3(0.0);
+            }
+        }
 #ifdef RTGI_EMITTER_SAMPLING
         if (sample_emitters && max_of(emission) > 0.0
             && (b == 0 || hit.distance < rt_bounce_max_distance)) {
