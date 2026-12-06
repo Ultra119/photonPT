@@ -147,7 +147,7 @@ bool raymarch_shadow(
     return hit;
 }
 
-float get_screen_space_shadows(
+float get_screen_space_shadows_dithered(
     vec2 position_screen_xy,
     vec3 position_view,
     float depth,
@@ -156,14 +156,11 @@ float get_screen_space_shadows(
 #endif
     float skylight,
     bool has_sss,
+    float dither,
+    vec2 hash,
     inout float sss_depth
 ) {
-    // Dithering for ray offset
-    float dither = texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b;
-    dither = r1(frameCounter, dither);
-
     // Slightly randomise ray direction to create soft shadows
-    vec2 hash = hash2(gl_FragCoord.xy);
     vec3 ray_dir
         = normalize(view_light_dir + 0.03 * uniform_sphere_sample(hash));
 
@@ -175,15 +172,6 @@ float get_screen_space_shadows(
     bool raymarch_combined_depth = length_squared(position_view)
         < sqr(far + 64.0); // heuristic of 4 chunks overlap
     bool hit;
-
-    /*
-    #ifdef MC_GL_KHR_shader_subgroup
-    // Using subgroup ops, we make sure that if any fragments in a warp are
-    raymarching the
-    // combined depth buffer, they all do, to avoid divergent branches.
-    raymarch_combined_depth = subgroupAny(raymarch_combined_depth);
-    #endif
-    */
 
     if (raymarch_combined_depth) {
         hit = raymarch_shadow(
@@ -231,12 +219,44 @@ float get_screen_space_shadows(
     return float(!hit) * get_lightmap_light_leak_prevention(skylight);
 }
 
+#ifndef csh
+float get_screen_space_shadows(
+    vec2 position_screen_xy,
+    vec3 position_view,
+    float depth,
+#ifdef LOD_MOD_ACTIVE
+    float depth_lod,
+#endif
+    float skylight,
+    bool has_sss,
+    inout float sss_depth
+) {
+    float dither = texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b;
+    dither = r1(frameCounter, dither);
+    vec2 hash = hash2(gl_FragCoord.xy);
+    return get_screen_space_shadows_dithered(
+        position_screen_xy,
+        position_view,
+        depth,
+#ifdef LOD_MOD_ACTIVE
+        depth_lod,
+#endif
+        skylight,
+        has_sss,
+        dither,
+        hash,
+        sss_depth
+    );
+}
+#endif
+
 // Short-range screen-space contact shadow to close sub-texel shadow-map gaps
 // and PCF corner rounding at close-up block corners without disturbing soft
 // PCSS penumbras from distant occluders.
-float get_contact_shadow(
+float get_contact_shadow_dithered(
     vec3 position_view,
-    vec3 flat_normal_view
+    vec3 flat_normal_view,
+    float dither
 ) {
     float z0 = -position_view.z;
     if (z0 > 24.0 || z0 <= near) {
@@ -245,9 +265,6 @@ float get_contact_shadow(
 
     const int step_count = 8;
     const float max_dist = 0.55;
-
-    float dither = texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b;
-    dither = r1(frameCounter, dither);
 
     // Small normal offset prevents self-intersection on flat grazing faces
     // while keeping millimeter-tight contact at 90-degree corners.
@@ -321,5 +338,16 @@ float get_contact_shadow(
 
     return 1.0;
 }
+
+#ifndef csh
+float get_contact_shadow(
+    vec3 position_view,
+    vec3 flat_normal_view
+) {
+    float dither = texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b;
+    dither = r1(frameCounter, dither);
+    return get_contact_shadow_dithered(position_view, flat_normal_view, dither);
+}
+#endif
 
 #endif // INCLUDE_LIGHTING_SHADOWS_SSRT_SHADOWS

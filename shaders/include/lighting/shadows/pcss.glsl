@@ -39,7 +39,8 @@ vec2 blocker_search(
     float search_radius_world,
     float sss_radius_world,
     float dither,
-    bool has_sss
+    bool has_sss,
+    int steps_override
 ) {
 #if INFO <= 1
     const int base_blocker_steps = 5;
@@ -48,7 +49,9 @@ vec2 blocker_search(
 #else
     const int base_blocker_steps = 8;
 #endif
-    int step_count = has_sss ? SSS_STEPS : base_blocker_steps;
+    int step_count = has_sss
+        ? SSS_STEPS
+        : (steps_override > 0 ? steps_override : base_blocker_steps);
 
     float ref_z = shadow_clip_pos.z * (SHADOW_DEPTH_SCALE * 0.5) + 0.5;
 
@@ -165,7 +168,8 @@ vec3 shadow_pcf(
     float max_concave_dz,
     float depth_to_world,
     float penumbra_size,
-    float dither
+    float dither,
+    int steps_override
 ) {
     // Match the shadow distortion Jacobian so the anti-aliasing floor spans
     // ~1.4 shadow texels in both radial and tangential directions at all
@@ -202,11 +206,12 @@ vec3 shadow_pcf(
         }
     }
 
-    float filter_scale = sqr(r_tan * rcp(max(texel_tan, eps)));
-
-    int step_count
-        = int(SHADOW_PCF_STEPS_MIN + SHADOW_PCF_STEPS_SCALE * filter_scale);
-    step_count = min(step_count, SHADOW_PCF_STEPS_MAX);
+#if INFO >= 3
+    const int default_pcf_steps = 6;
+#else
+    const int default_pcf_steps = 4;
+#endif
+    int step_count = steps_override > 0 ? steps_override : default_pcf_steps;
 
     float opaque_sum = 0.0;
     vec3 shadow_sum = vec3(0.0);
@@ -289,29 +294,24 @@ vec3 shadow_pcf(
     }
 #endif
 
-    // Gentle sharpening for sub-texel contact penumbras without re-exposing
-    // shadow-map texel staircases.
-    float sharpening_threshold
-        = 0.15 * max0((aa_tan - penumbra_size) * rcp(max(aa_tan, eps)));
-    float sharpened = linear_step(
-        sharpening_threshold,
-        1.0 - sharpening_threshold,
-        avg_opaque
-    );
-
-    return avg_shadow * (sharpened / avg_opaque);
+    return avg_shadow;
 }
 
-vec3 get_filtered_shadows(
+vec3 get_filtered_shadows_core(
     vec3 scene_pos,
     vec3 flat_normal,
     float skylight,
     float cloud_shadows,
     float sss_amount,
+    vec2 dither_pair,
+    int blocker_steps_override,
+    int pcf_steps_override,
     inout float distance_fade,
-    inout float sss_depth
+    inout float sss_depth,
+    out float penumbra_world_out
 ) {
     sss_depth = 0.0;
+    penumbra_world_out = 0.0;
 
     float NoL = dot(flat_normal, light_dir);
 
@@ -334,9 +334,6 @@ vec3 get_filtered_shadows(
     if (distance_fade >= 1.0) {
         return vec3(1.0);
     }
-
-    float dither = texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b;
-    dither = r1(frameCounter, dither);
 
     // Exact shadow-screen depth slope dz/d(shadow_clip_xy) along the receiver
     // plane so uphill PCF / blocker taps never self-shadow grazing walls.
@@ -418,8 +415,9 @@ vec3 get_filtered_shadows(
         max_concave_dz,
         search_radius_world,
         sss_radius_world,
-        dither,
-        sss_amount > eps
+        dither_pair.x,
+        sss_amount > eps,
+        blocker_steps_override
     );
 
     sss_depth = blocker_search_result.y;
@@ -445,6 +443,7 @@ vec3 get_filtered_shadows(
     float tan_angle = (tan(light_angular_radius) + 0.14 * sqr(cloud_scatter))
         * SHADOW_PENUMBRA_SCALE;
     float penumbra_world = min(blocker_distance * tan_angle, max_penumbra_world);
+    penumbra_world_out = penumbra_world;
     float penumbra_size = penumbra_world * shadowProjection[0].x;
 #else
     float penumbra_size
@@ -453,6 +452,7 @@ vec3 get_filtered_shadows(
 
     // Increase blur radius to approximate subsurface scattering
     penumbra_size *= 1.0 + 7.0 * sss_amount;
+    penumbra_world_out = penumbra_size * abs(shadowProjectionInverse[0].x);
 #endif
 
     vec3 world_pos = scene_pos + cameraPosition;
@@ -471,7 +471,8 @@ vec3 get_filtered_shadows(
         max_concave_dz,
         depth_to_world,
         penumbra_size,
-        dither
+        dither_pair.y,
+        pcf_steps_override
     );
 #else
     vec3 shadow = shadow_basic(shadow_screen_pos, world_pos, depth_to_world);
@@ -479,6 +480,35 @@ vec3 get_filtered_shadows(
 
     return shadow;
 }
+
+#ifndef csh
+vec3 get_filtered_shadows(
+    vec3 scene_pos,
+    vec3 flat_normal,
+    float skylight,
+    float cloud_shadows,
+    float sss_amount,
+    inout float distance_fade,
+    inout float sss_depth
+) {
+    float dither = texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b;
+    dither = r1(frameCounter, dither);
+    float unused_penumbra_world;
+    return get_filtered_shadows_core(
+        scene_pos,
+        flat_normal,
+        skylight,
+        cloud_shadows,
+        sss_amount,
+        vec2(dither),
+        0,
+        0,
+        distance_fade,
+        sss_depth,
+        unused_penumbra_world
+    );
+}
+#endif
 #endif
 
 #endif // INCLUDE_LIGHTING_SHADOWS
