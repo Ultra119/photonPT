@@ -21,6 +21,8 @@ layout(local_size_x = 8, local_size_y = 4) in;
 
 layout(rgba32ui) uniform uimage2D rtgi_guide_even_img;
 layout(rgba32ui) uniform uimage2D rtgi_guide_odd_img;
+uniform usampler2D rtgi_guide_even_sampler;
+uniform usampler2D rtgi_guide_odd_sampler;
 layout(rgba32ui) uniform uimage2D rtgi_frame_state_img;
 layout(rgba32ui) uniform uimage2D rtgi_reservoir_even_img;
 layout(rgba32ui) uniform uimage2D rtgi_reservoir_odd_img;
@@ -44,17 +46,18 @@ uniform int frameCounter;
 #include "/include/lighting/rt/rtgi_restir.glsl"
 
 bool restir_find_previous_tap(
-    RtgiGrid grid, ivec2 target_res, int bank, vec3 scene_pos, vec3 world_normal, uint material,
+    RtgiGrid grid, ivec2 target_res, int bank, uvec4 previous, bool prev_state_ok,
+    vec3 scene_pos, vec3 world_normal, uint material,
     out ivec2 best_tap, out vec3 best_prev_world_normal
 ) {
     best_tap = ivec2(-1);
     best_prev_world_normal = world_normal;
+    if (!prev_state_ok) {
+        return false;
+    }
     int prev_bank = 1 - bank;
-    uvec4 previous = imageLoad(rtgi_frame_state_img, ivec2(0, prev_bank));
     vec3 displacement = camera_delta();
-    bool compatible = previous.y == rtgi_frame_tag
-        && rtgi_previous_frame(previous.x, uint(frameCounter))
-        && dot(displacement, displacement) < 256.0
+    bool compatible = dot(displacement, displacement) < 256.0
         && uvec4(grid.full_size, grid.full_active) == imageLoad(rtgi_frame_state_img, ivec2(1, prev_bank))
         && uvec4(target_res, grid.gi_active) == imageLoad(rtgi_frame_state_img, ivec2(2, prev_bank));
     if (!compatible) {
@@ -93,8 +96,8 @@ bool restir_find_previous_tap(
             if (w <= 0.0 || !rtgi_in_bounds(tap, grid.gi_active)) {
                 continue;
             }
-            uvec4 p_guide = previous_even ? imageLoad(rtgi_guide_even_img, tap)
-                                          : imageLoad(rtgi_guide_odd_img, tap);
+            uvec4 p_guide = previous_even ? texelFetch(rtgi_guide_even_sampler, tap, 0)
+                                          : texelFetch(rtgi_guide_odd_sampler, tap, 0);
             vec3 p_view;
             if (!rtgi_guide_matches(p_guide, material)
                 || !rtgi_view_from_guide(p_guide, grid.full_size, previous_jitter,
@@ -281,13 +284,12 @@ void main() {
     ivec2 prev_tap = ivec2(-1);
     vec3 prev_world_normal = world_normal;
     bool prev_found = prev_any_emitter_seen && restir_find_previous_tap(
-        grid, target_res, bank, scene_pos, world_normal, material, prev_tap, prev_world_normal
+        grid, target_res, bank, prev_hdr, prev_state_ok,
+        scene_pos, world_normal, material, prev_tap, prev_world_normal
     );
 
     bool emitter_removed = false;
     ivec3 prev_bounce_witness = ivec3(-1);
-    uvec4 existing = even ? imageLoad(rtgi_reservoir_even_img, texel)
-                          : imageLoad(rtgi_reservoir_odd_img, texel);
     uvec4 packed_reservoir = uvec4(0u);
 
     if (has_emitters) {
@@ -304,6 +306,8 @@ void main() {
             : initial_res;
         packed_reservoir = restir_pack(temporal_res);
         if ((packed_reservoir.x >> 31u) == 0u) {
+            uvec4 existing = even ? imageLoad(rtgi_reservoir_even_img, texel)
+                                  : imageLoad(rtgi_reservoir_odd_img, texel);
             ivec3 cur_witness;
             if (restir_unpack_bounce_witness(existing, cur_witness)) {
                 packed_reservoir.x = existing.x;
@@ -326,11 +330,13 @@ void main() {
         imageStore(rtgi_reservoir_odd_img, texel, packed_reservoir);
     }
 
-    if ((packed_reservoir.x >> 31u) != 0u) {
+    if ((packed_reservoir.x >> 31u) != 0u
+        && imageLoad(rtgi_frame_state_img, ivec2(3, bank)).x != uint(frameCounter)) {
         imageStore(rtgi_frame_state_img, ivec2(3, bank),
                    uvec4(uint(frameCounter), rtgi_frame_tag, 0u, 0u));
     }
-    if ((packed_reservoir.x & restir_bounce_witness_bit) != 0u) {
+    if ((packed_reservoir.x & restir_bounce_witness_bit) != 0u
+        && imageLoad(rtgi_frame_state_img, ivec2(4, bank)).x != uint(frameCounter)) {
         imageStore(rtgi_frame_state_img, ivec2(4, bank),
                    uvec4(uint(frameCounter), rtgi_frame_tag, 0u, 0u));
     }

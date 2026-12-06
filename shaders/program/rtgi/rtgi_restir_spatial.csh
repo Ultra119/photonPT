@@ -79,6 +79,8 @@ uniform int frameCounter;
 #if defined RTGI_EMITTER_SAMPLING && INFO >= 4
 // See rtgi_trace.csh: keep 4-level occupancy skip on Screenshot only.
 #define VOXEL_DDA_USE_OCCUPANCY
+#else
+#define VOXEL_DDA_AIR_PREFETCH 4
 #endif
 #include "/include/lighting/rt/voxel_dda.glsl"
 #ifdef RTGI_SPATIAL_DO_WC
@@ -405,15 +407,15 @@ void main() {
                 continue;
             }
             neighbor_tap[valid_neighbors] = tap;
-#if INFO <= 2 && !defined RTGI_SPATIAL_DO_GI
-            // Lower presets without ReSTIR GI skip canonical reverse visibility
-            // traces from neighbor origins and do not run spatial->temporal
-            // Jacobian reconnection, so an un-nudged surface point suffices.
+#if INFO <= 3 && !defined RTGI_SPATIAL_DO_GI
+            // DI-only spatial reuse on gameplay presets skips reverse canonical
+            // visibility traces and has no GI vertex-reconnection Jacobian, so
+            // an un-nudged surface point avoids per-neighbor 3D voxel fetches.
             neighbor_origin[valid_neighbors] = n_voxel + voxel_receiver_bias * n_world_normal;
 #else
-            // Under ReSTIR GI, neighbor_origin MUST match center's rtgi_receiver_origin
-            // (including foliage's 0.22-block nudge) so vertex-reconnection Jacobians
-            // satisfy J(a->b) * J(b->a) == 1 identically and feedback_gi cannot blow up.
+            // Under ReSTIR GI (or Screenshot reverse-DI), neighbor_origin MUST match
+            // center's rtgi_receiver_origin (including foliage's 0.22-block nudge)
+            // so vertex-reconnection Jacobians satisfy J(a->b) * J(b->a) == 1.
             neighbor_origin[valid_neighbors] = rtgi_receiver_origin(
                 voxel_sampler, n_voxel, n_world_normal, material
             );
@@ -676,10 +678,12 @@ void main() {
                     );
                     winning_trans *= sscs;
                 }
-                direct_emitter = restir_shade_sample_from_geom(
-                    voxel_sampler, origin, world_normal, combined, winning_trans, two_sided,
-                    win_block_id, win_emission, win_dist_sq, win_cos_x, win_cos_y
-                );
+                if (max_of(winning_trans) > 0.0) {
+                    direct_emitter = restir_shade_sample_from_geom(
+                        voxel_sampler, origin, world_normal, combined, winning_trans, two_sided,
+                        win_block_id, win_emission, win_dist_sq, win_cos_x, win_cos_y
+                    );
+                }
             }
         }
         bool ok_di = rtgi_finite(direct_emitter)

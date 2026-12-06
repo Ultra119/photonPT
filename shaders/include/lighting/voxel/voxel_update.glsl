@@ -43,7 +43,8 @@ bool is_voxel_terrain_stage() {
 #endif
 }
 
-uint get_voxel_stair_shape(uint block_id) {
+uint get_voxel_fixed_shape(uint block_id, out bool is_fixed_shape) {
+    is_fixed_shape = true;
     if (block_id == 98u) return VOXEL_SHAPE_STAIRS_B_N;
     if (block_id == 105u) return VOXEL_SHAPE_STAIRS_B_E;
     if (block_id == 106u) return VOXEL_SHAPE_STAIRS_B_S;
@@ -52,6 +53,17 @@ uint get_voxel_stair_shape(uint block_id) {
     if (block_id == 108u) return VOXEL_SHAPE_STAIRS_T_E;
     if (block_id == 109u) return VOXEL_SHAPE_STAIRS_T_S;
     if (block_id == 110u) return VOXEL_SHAPE_STAIRS_T_W;
+    if (block_id == 112u) return VOXEL_SHAPE_SLAB_BOTTOM;
+    if (block_id == 113u) return VOXEL_SHAPE_SLAB_TOP;
+    // Guaranteed full 1x1x1 cube block classes in block.properties: skip
+    // per-vertex voxel_shape_img atomics and execute once per quad.
+    if (block_id == 5u || block_id == 7u || block_id == 8u || block_id == 11u
+        || block_id == 13u || block_id == 17u
+        || (block_id >= 19u && block_id <= 27u)
+        || block_id == 29u || block_id == 31u || block_id == 103u) {
+        return VOXEL_SHAPE_CUBE;
+    }
+    is_fixed_shape = false;
     return VOXEL_SHAPE_CUBE;
 }
 
@@ -92,11 +104,12 @@ void update_rt_voxel_grid(
     }
 
     bool is_emitter = voxel_emitter_id(block_id);
-    uint stair_shape = is_emitter ? VOXEL_SHAPE_CUBE : get_voxel_stair_shape(block_id);
-    bool is_stair = stair_shape != VOXEL_SHAPE_CUBE;
+    bool is_fixed_shape = false;
+    uint fixed_shape = is_emitter ? VOXEL_SHAPE_CUBE : get_voxel_fixed_shape(block_id, is_fixed_shape);
 
-    // Stairs keep their exact 2-box L-shape without per-vertex AABB capture.
-    if (is_stair && (gl_VertexID & 3) != 0) {
+    // Stairs, vanilla slabs, and guaranteed full cubes keep their exact shape
+    // without per-vertex voxel_shape_img AABB capture.
+    if (is_fixed_shape && (gl_VertexID & 3) != 0) {
         return;
     }
 
@@ -215,8 +228,8 @@ void update_rt_voxel_grid(
     // vertices at {0, 1}^3 even after Sodium face culling, whereas any partial
     // block (door, trapdoor, anvil, candle, chain, glass pane, bars, sign, slab,
     // fence, carpet, chest, modded decor) has at least one interior coordinate.
-    bool has_interior = !is_stair && any(greaterThan(min(local_v, 1.0 - local_v), vec3(0.02)));
-    if (!is_stair) {
+    bool has_interior = !is_fixed_shape && any(greaterThan(min(local_v, 1.0 - local_v), vec3(0.02)));
+    if (!is_fixed_shape) {
         vec3 scaled = local_v * 16.0;
         uvec3 v_lo = uvec3(clamp(floor(scaled + 0.02), vec3(0.0), vec3(15.0)));
         uvec3 v_hi_m1 = uvec3(clamp(ceil(scaled - 0.02) - 1.0, vec3(0.0), vec3(15.0)));
@@ -260,8 +273,8 @@ void update_rt_voxel_grid(
     vec3 albedo_srgb = (tex_sample.a > 0.05) ? (tex_sample.rgb * vertex_tint) : vertex_tint;
     vec3 linear_albedo = srgb_eotf_inv(clamp01(albedo_srgb));
 
-    uint shape_class = is_stair
-        ? stair_shape
+    uint shape_class = is_fixed_shape
+        ? fixed_shape
         : (has_interior
             ? VOXEL_SHAPE_OTHER
             : ((81u <= block_id && block_id <= 96u) ? VOXEL_SHAPE_GLASS : VOXEL_SHAPE_CUBE));

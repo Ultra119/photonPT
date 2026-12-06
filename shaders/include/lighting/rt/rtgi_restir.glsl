@@ -354,20 +354,32 @@ vec4 restir_shade_sample_from_geom(
     if (!r.sample_data.valid || r.weight <= 0.0) {
         return vec4(0.0, 0.0, 0.0, r.count > 0u ? 1.0 : 0.0);
     }
+    uint r_payload = texelFetch(grid, r.sample_data.cell, 0).r;
+    EmitterBox box = voxel_emitter_box_from_payload(r_payload);
+    vec3 rel_origin = origin - vec3(r.sample_data.cell);
+    vec3 facing = emitter_facing_sides(box, rel_origin);
+    int hit_axis = int(r.sample_data.face >> 1u);
+    vec3 box_areas = emitter_face_areas(box);
+    float inv_p_area;
+    if (dot(abs(facing), vec3(1.0)) <= 1.5) {
+        // Single facing side (already validated unoccluded): total_w == weights[hit_axis].
+        if (facing[hit_axis] == 0.0 || box_areas[hit_axis] <= 0.0) {
+            return vec4(0.0, 0.0, 0.0, 1.0);
+        }
+        inv_p_area = box_areas[hit_axis];
+    } else {
+        vec3 sides = emitter_exposed_sides(grid, r.sample_data.cell, voxel_block_id(r_payload), box, origin);
+        vec3 areas = box_areas * abs(sides);
+        vec3 weights = emitter_face_weights(box, sides, rel_origin);
+        float total_w = dot(weights, vec3(1.0));
+        if (total_w <= 0.0 || weights[hit_axis] <= 0.0 || areas[hit_axis] <= 0.0) {
+            return vec4(0.0, 0.0, 0.0, 1.0);
+        }
+        inv_p_area = areas[hit_axis] * (total_w / weights[hit_axis]);
+    }
     float pmf = query_voxel_emitter_pmf(
         origin, two_sided ? vec3(0.0) : normal, r.sample_data.cell, rt_primary_max_distance
     );
-    uint r_payload = texelFetch(grid, r.sample_data.cell, 0).r;
-    EmitterBox box = voxel_emitter_box_from_payload(r_payload);
-    vec3 sides = emitter_exposed_sides(grid, r.sample_data.cell, voxel_block_id(r_payload), box, origin);
-    vec3 areas = emitter_face_areas(box) * abs(sides);
-    vec3 weights = emitter_face_weights(box, sides, origin - vec3(r.sample_data.cell));
-    float total_w = dot(weights, vec3(1.0));
-    int hit_axis = int(r.sample_data.face >> 1u);
-    if (total_w <= 0.0 || weights[hit_axis] <= 0.0 || areas[hit_axis] <= 0.0) {
-        return vec4(0.0, 0.0, 0.0, 1.0);
-    }
-    float inv_p_area = areas[hit_axis] * (total_w / weights[hit_axis]);
     float light_pdf = emitter_solid_angle_pdf(pmf, inv_p_area, distance_sq, cos_y);
     float bsdf_pdf = cos_x * rcp_pi;
     if (light_pdf <= 0.0 || bsdf_pdf <= 0.0) {

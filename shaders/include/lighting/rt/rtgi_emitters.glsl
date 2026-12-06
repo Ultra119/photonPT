@@ -33,19 +33,21 @@ float emitter_local_l1_weight(
     ivec3 p, ivec3 l1_size, int l1_offset, vec3 origin, vec3 normal, bvec3 pos_normal,
     out uint count
 ) {
-    count = load_emitter_word(l1_offset + emitter_flatten(p, l1_size));
-    if (count == 0u) {
-        return 0.0;
-    }
     vec3 lo = vec3(p) * 16.0;
     vec3 hi = min(lo + 16.0, rt_voxel_size_f);
     vec3 delta = origin - clamp(origin, lo, hi);
     float distance_sq = dot(delta, delta);
     if (distance_sq >= 64.0) {
+        count = 0u;
         return 0.0;
     }
     vec3 furthest = mix(lo, hi, pos_normal);
     if (dot(furthest - origin, normal) < -voxel_endpoint_epsilon) {
+        count = 0u;
+        return 0.0;
+    }
+    count = load_emitter_word(l1_offset + emitter_flatten(p, l1_size));
+    if (count == 0u) {
         return 0.0;
     }
     float fade = smoothstep(64.0, 0.0, distance_sq);
@@ -169,14 +171,14 @@ float query_voxel_emitter_global(vec3 origin, vec3 normal, ivec3 target, float m
         for (int i = 0; i < 8; ++i) {
             ivec3 child = first + ivec3(i & 1, (i >> 1) & 1, i >> 2);
             if (all(lessThan(child, size))) {
-                uint count = load_emitter_word(offset + emitter_flatten(child, size));
-                if (count > 0u) {
-                    vec3 lo = vec3(child) * side;
-                    vec3 hi = min(lo + side, rt_voxel_size_f);
-                    vec3 delta = origin - clamp(origin, lo, hi);
-                    float distance_sq = dot(delta, delta);
-                    vec3 furthest = mix(lo, hi, pos_normal);
-                    if (distance_sq <= reach_sq && dot(furthest - origin, normal) >= -voxel_endpoint_epsilon) {
+                vec3 lo = vec3(child) * side;
+                vec3 hi = min(lo + side, rt_voxel_size_f);
+                vec3 delta = origin - clamp(origin, lo, hi);
+                float distance_sq = dot(delta, delta);
+                vec3 furthest = mix(lo, hi, pos_normal);
+                if (distance_sq <= reach_sq && dot(furthest - origin, normal) >= -voxel_endpoint_epsilon) {
+                    uint count = load_emitter_word(offset + emitter_flatten(child, size));
+                    if (count > 0u) {
                         float w = float(count) / (1.0 + max(distance_sq, min_dist_sq));
                         total += w;
                         if (i == chosen) {
@@ -236,14 +238,14 @@ EmitterSelection select_voxel_emitter_global(
         for (int i = 0; i < 8; ++i) {
             ivec3 child = first + ivec3(i & 1, (i >> 1) & 1, i >> 2);
             if (all(lessThan(child, size))) {
-                uint count = load_emitter_word(offset + emitter_flatten(child, size));
-                if (count > 0u) {
-                    vec3 lo = vec3(child) * side;
-                    vec3 hi = min(lo + side, rt_voxel_size_f);
-                    vec3 delta = origin - clamp(origin, lo, hi);
-                    float distance_sq = dot(delta, delta);
-                    vec3 furthest = mix(lo, hi, pos_normal);
-                    if (distance_sq <= reach_sq && dot(furthest - origin, normal) >= -voxel_endpoint_epsilon) {
+                vec3 lo = vec3(child) * side;
+                vec3 hi = min(lo + side, rt_voxel_size_f);
+                vec3 delta = origin - clamp(origin, lo, hi);
+                float distance_sq = dot(delta, delta);
+                vec3 furthest = mix(lo, hi, pos_normal);
+                if (distance_sq <= reach_sq && dot(furthest - origin, normal) >= -voxel_endpoint_epsilon) {
+                    uint count = load_emitter_word(offset + emitter_flatten(child, size));
+                    if (count > 0u) {
                         float w = float(count) / (1.0 + max(distance_sq, min_dist_sq));
                         total += w;
                         if (query) {

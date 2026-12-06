@@ -16,6 +16,8 @@ layout(local_size_x = 8, local_size_y = 4) in;
 
 layout(rgba32ui) uniform uimage2D rtgi_guide_even_img;
 layout(rgba32ui) uniform uimage2D rtgi_guide_odd_img;
+uniform usampler2D rtgi_guide_even_sampler;
+uniform usampler2D rtgi_guide_odd_sampler;
 uniform usampler2D rtgi_frame_state_sampler;
 
 #include "/include/lighting/rt/voxel_samplers.glsl"
@@ -32,6 +34,8 @@ uniform int frameCounter;
 #include "/include/lighting/rt/rtgi_surface.glsl"
 #if defined RTGI_EMITTER_SAMPLING && INFO >= 4
 #define VOXEL_DDA_USE_OCCUPANCY
+#else
+#define VOXEL_DDA_AIR_PREFETCH 4
 #endif
 #include "/include/lighting/rt/voxel_dda.glsl"
 #include "/include/lighting/rt/rtgi_restir_gi.glsl"
@@ -107,8 +111,8 @@ bool restir_find_previous_tap(
             if (w <= 0.0 || !rtgi_in_bounds(tap, grid.gi_active)) {
                 continue;
             }
-            uvec4 p_guide = previous_even ? imageLoad(rtgi_guide_even_img, tap)
-                                          : imageLoad(rtgi_guide_odd_img, tap);
+            uvec4 p_guide = previous_even ? texelFetch(rtgi_guide_even_sampler, tap, 0)
+                                          : texelFetch(rtgi_guide_odd_sampler, tap, 0);
             vec3 p_view;
             if (!rtgi_guide_matches(p_guide, material)
                 || !rtgi_view_from_guide(p_guide, grid.full_size, previous_jitter,
@@ -209,8 +213,8 @@ void main() {
             if (prev.sample_data.kind == restir_gi_kind_surface) {
                 prev.sample_data.pos_or_dir -= vec3(grid_shift);
             }
-            if (restir_gi_surface_exists(voxel_sampler, prev.sample_data)
-                && restir_gi_temporal_eligible(origin, world_normal, prev.sample_data, two_sided)) {
+            if (restir_gi_temporal_eligible(origin, world_normal, prev.sample_data, two_sided)
+                && restir_gi_surface_exists(voxel_sampler, prev.sample_data)) {
                 p0_of_1 = restir_gi_target_pdf(origin, world_normal, prev.sample_data, two_sided);
                 if (p0_of_1 > 0.0) {
                     prev_valid = restir_gi_trace_visibility(
