@@ -214,11 +214,18 @@ PathTraceSample evaluate_path_trace(
         vec3 next_origin = endpoint + voxel_bounce_bias * hit.normal;
         vec3 sun = vec3(0.0);
         float sun_cosine = dot(hit.normal, light_direction);
+        bool hit_foliage = sample_data.block_id == 5u;
         vec3 safe_sun_color = max0(direct_sun_color);
-        if (sun_cosine > 0.0 && max_of(safe_sun_color) > 0.0) {
+        if ((sun_cosine > 0.0 || (hit_foliage && sun_cosine < 0.0))
+            && max_of(safe_sun_color) > 0.0) {
+            bool sun_trans = sun_cosine < 0.0;
+            vec3 sun_origin = sun_trans
+                ? (endpoint - voxel_bounce_bias * hit.normal)
+                : next_origin;
+            float eff_cos = sun_trans ? (0.38 * (-sun_cosine)) : sun_cosine;
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS && defined RTGI_CLOUD_SHADOWS
             float cloud_vis
-                = get_cloud_shadows_fast(colortex8, voxel_to_scene_space(next_origin));
+                = get_cloud_shadows_fast(colortex8, voxel_to_scene_space(sun_origin));
 #else
             const float cloud_vis = 1.0;
 #endif
@@ -239,14 +246,14 @@ PathTraceSample evaluate_path_trace(
                             light_direction
                             + tan_r * (cos(phi_u) * sun_basis[0] + sin(phi_u) * sun_basis[1])
                         );
-                        if (dot(hit.normal, cand_dir) > 0.0) {
+                        if ((sun_trans ? -dot(hit.normal, cand_dir) : dot(hit.normal, cand_dir)) > 0.0) {
                             sun_ray_dir = cand_dir;
                         }
                     }
                 }
 #endif
                 vec3 visibility
-                    = voxel_sun_visibility(grid, next_origin, sun_ray_dir) * cloud_vis;
+                    = voxel_sun_visibility(grid, sun_origin, sun_ray_dir) * cloud_vis;
                 // Cap sunlight bounce boost so bright surfaces never exceed unit
                 // reflectance in corners while dark stone/foliage keeps cave reach.
                 float albedo_peak = max_of(material.albedo);
@@ -254,7 +261,7 @@ PathTraceSample evaluate_path_trace(
                     ? min(SUN_INDIRECT_BOOST, max(1.0, 0.92 / albedo_peak))
                     : 1.0;
                 sun = material.albedo * safe_sun_color * visibility
-                    * (sun_boost * rcp_pi * sun_cosine);
+                    * (sun_boost * rcp_pi * eff_cos);
             }
         }
 

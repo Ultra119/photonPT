@@ -82,9 +82,10 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color, EmitterBox 
         case 2u:
         case 3u:
         case 4u:
-            mat.albedo = (max_of(fallback_color) > 0.05) ? fallback_color * 0.40 : vec3(0.12, 0.22, 0.06);
+            mat.albedo = (max_of(fallback_color) > 0.01) ? fallback_color : vec3(0.12, 0.22, 0.06);
             mat.roughness = 0.90;
-            mat.is_solid = false;
+            mat.is_solid = true;
+            mat.is_translucent = true;
             break;
 
         // Leaves & foliage (10005)
@@ -94,6 +95,13 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color, EmitterBox 
             mat.sss_amount = 0.0;
             mat.is_solid = true;
             mat.is_translucent = true;
+            break;
+
+        // Solid strong SSS (10006: mushroom blocks, azalea)
+        case 6u:
+            mat.albedo = (max_of(fallback_color) > 0.01) ? fallback_color : vec3(0.45, 0.20, 0.15);
+            mat.roughness = 0.80;
+            mat.is_solid = true;
             break;
 
         // Sand, sandstone (10007)
@@ -147,11 +155,11 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color, EmitterBox 
             mat.is_solid = true;
             break;
 
-        // Strong SSS materials (azalea, sugar cane, bamboo, vine, mushroom block)
+        // Thin/volumetric strong SSS plants (sugar cane, bamboo, vines, dripleaf)
         case 14u:
-            mat.albedo = (max_of(fallback_color) > 0.05) ? fallback_color * 0.30 : vec3(0.10, 0.20, 0.05);
-            mat.roughness = 0.80;
-            mat.is_solid = false;
+            mat.albedo = (max_of(fallback_color) > 0.01) ? fallback_color : vec3(0.10, 0.20, 0.05);
+            mat.roughness = 0.85;
+            mat.is_solid = true;
             mat.is_translucent = true;
             break;
 
@@ -207,6 +215,13 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color, EmitterBox 
         case 29u:
             mat.albedo = (max_of(fallback_color) > 0.01) ? fallback_color : vec3(0.48, 0.32, 0.18);
             mat.roughness = 0.75;
+            mat.is_solid = true;
+            break;
+
+        // Solid weak SSS (10031: mangrove roots)
+        case 31u:
+            mat.albedo = (max_of(fallback_color) > 0.01) ? fallback_color : vec3(0.26, 0.20, 0.14);
+            mat.roughness = 0.85;
             mat.is_solid = true;
             break;
 

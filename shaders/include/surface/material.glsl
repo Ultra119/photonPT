@@ -222,6 +222,10 @@ Material material_from(
                         }
                     } else { // 6-8
                         if (material_mask == 6u) { // 6
+#ifdef HARDCODED_SSS
+                            // Solid strong SSS (mushroom blocks, azalea)
+                            material.sss_amount = 0.6;
+#endif
                         } else { // 7
 // Sand
 #ifdef HARDCODED_SPECULAR
@@ -537,6 +541,10 @@ Material material_from(
                             material.f0 = vec3(0.03);
 #endif
                         } else { // 31
+#ifdef HARDCODED_SSS
+                            // Solid weak SSS (mangrove roots)
+                            material.sss_amount = 0.1;
+#endif
                         }
                     }
                 }

@@ -57,6 +57,7 @@ uniform usampler2D rtgi_frame_state_sampler;
 uniform usampler2D rtgi_guide_even_sampler;
 uniform usampler2D rtgi_guide_odd_sampler;
 #if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
+uniform sampler2D depthtex2;
 uniform usampler2D rtgi_reservoir_even_sampler;
 uniform usampler2D rtgi_reservoir_odd_sampler;
 #endif
@@ -178,6 +179,82 @@ vec3 finalize_raw(ivec2 texel, vec4 raw, vec3 added_rgb, bool valid_added, out b
     ok_final = true;
     return final_rgb;
 }
+
+#if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
+// Short-range screen-space contact shadow toward the winning blocklight emitter
+// using depthtex2 (opaque/cutout world before hand). Captures blade-accurate
+// shadows from short grass, tall grass, flowers, ferns, crops, vines, fences,
+// and mobs without voxelizing non-solid plants into the 3D DDA grid.
+float rtgi_blocklight_contact_shadow(
+    vec3 center_view,
+    vec3 world_normal,
+    vec3 delta_world,
+    float dist_sq,
+    RtgiGrid grid,
+    vec2 jitter,
+    float dither
+) {
+    float view_depth = -center_view.z;
+    if (view_depth > 28.0 || !(dist_sq > 0.04)) {
+        return 1.0;
+    }
+    float dist = sqrt(dist_sq);
+    // Stop strictly before the emitter surface so the emitter never self-shadows.
+    float max_dist = min(2.2, dist - 0.28);
+    if (max_dist <= 0.12) {
+        return 1.0;
+    }
+
+    vec3 light_dir_view = mat3(gbufferModelView) * (delta_world / dist);
+    vec3 view_normal = mat3(gbufferModelView) * world_normal;
+    // Lift slightly off the receiver surface to avoid flat/grazing self-shadowing
+    // while staying below low grass blades and flower stems.
+    vec3 ray_start = center_view + view_normal * (0.015 + 0.002 * view_depth);
+
+    const int steps = 8;
+    const float inv_steps = 1.0 / float(steps);
+    float proj_z = gbufferProjection[2].z;
+    float proj_w = gbufferProjection[3].z;
+
+    for (int i = 0; i < steps; ++i) {
+        float u = (float(i) + dither) * inv_steps;
+        // Quadratic spacing keeps dense root precision near grass blades
+        // while reaching up to 2.2 blocks for tall grass shadows.
+        float frac = u * u;
+        vec3 ray_pos = ray_start + light_dir_view * (frac * max_dist);
+        if (ray_pos.z >= -0.05) {
+            break;
+        }
+        vec4 clip = gbufferProjection * vec4(ray_pos, 1.0);
+        if (clip.w <= 0.0) {
+            break;
+        }
+        vec2 ndc = clip.xy / clip.w;
+        vec2 screen_px = rtgi_raster_position(ndc, grid.full_size, jitter);
+        ivec2 sample_px = ivec2(floor(screen_px));
+        if (!rtgi_in_bounds(sample_px, grid.full_active)) {
+            break;
+        }
+        float depth_sample = texelFetch(depthtex2, sample_px, 0).x;
+        if (depth_sample >= 1.0) {
+            continue;
+        }
+        float sample_z = -proj_w / (depth_sample * 2.0 - 1.0 + proj_z);
+        float ray_depth = -ray_pos.z;
+        float dz = sample_z - ray_pos.z;
+        float z_bias = 0.015 + 0.003 * ray_depth;
+        float step_len = (2.0 * u * inv_steps) * max_dist;
+        float z_thick = clamp(max(0.20 + 0.025 * ray_depth, step_len * 1.1), 0.20, 0.60);
+        if (dz > z_bias && dz < z_thick) {
+            float dist_fade = 1.0 - smoothstep(0.72, 1.0, frac);
+            vec2 edge = min(screen_px, vec2(grid.full_active) - screen_px);
+            float edge_fade = smoothstep(0.0, 24.0, min(edge.x, edge.y));
+            return 1.0 - dist_fade * edge_fade;
+        }
+    }
+    return 1.0;
+}
+#endif
 
 void main() {
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
@@ -577,6 +654,28 @@ void main() {
                 }
             }
             if (visible) {
+                if (!two_sided) {
+                    vec3 win_delta = c_delta;
+                    if (!from_center) {
+                        uint w_payload = texelFetch(voxel_sampler, combined.sample_data.cell, 0).r;
+                        EmitterBox w_box = voxel_emitter_box_from_payload(w_payload);
+                        int w_axis;
+                        float w_side;
+                        restir_decode_face(combined.sample_data.face, w_axis, w_side);
+                        int w_u = (w_axis + 1) % 3;
+                        int w_v = (w_axis + 2) % 3;
+                        vec3 w_pt = vec3(0.0);
+                        w_pt[w_axis] = w_side > 0.0 ? w_box.hi[w_axis] : w_box.lo[w_axis];
+                        w_pt[w_u] = mix(w_box.lo[w_u], w_box.hi[w_u], combined.sample_data.uv.x);
+                        w_pt[w_v] = mix(w_box.lo[w_v], w_box.hi[w_v], combined.sample_data.uv.y);
+                        win_delta = (vec3(combined.sample_data.cell) - origin) + w_pt;
+                    }
+                    float sscs = rtgi_blocklight_contact_shadow(
+                        center_view, world_normal, win_delta, win_dist_sq,
+                        grid, jitter, random_dimension(seed, 15)
+                    );
+                    winning_trans *= sscs;
+                }
                 direct_emitter = restir_shade_sample_from_geom(
                     voxel_sampler, origin, world_normal, combined, winning_trans, two_sided,
                     win_block_id, win_emission, win_dist_sq, win_cos_x, win_cos_y

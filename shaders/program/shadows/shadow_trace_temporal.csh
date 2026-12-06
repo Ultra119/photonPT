@@ -80,8 +80,9 @@ bool shadow_material_has_sss(uint material_mask, vec4 gbuffer_data_1, bool is_lo
     bool has_sss = false;
 #ifdef HARDCODED_SSS
     if (material_mask == 2u || material_mask == 3u || material_mask == 4u
-        || material_mask == 5u || material_mask == 8u || material_mask == 14u
-        || material_mask == 15u || material_mask == 37u || material_mask == 59u
+        || material_mask == 5u || material_mask == 6u || material_mask == 8u
+        || material_mask == 14u || material_mask == 15u || material_mask == 31u
+        || material_mask == 37u || material_mask == 59u
         || (material_mask >= 64u && material_mask <= 96u && material_mask != 80u)) {
         has_sss = true;
     }
