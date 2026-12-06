@@ -231,4 +231,95 @@ float get_screen_space_shadows(
     return float(!hit) * get_lightmap_light_leak_prevention(skylight);
 }
 
+// Short-range screen-space contact shadow to close sub-texel shadow-map gaps
+// and PCF corner rounding at close-up block corners without disturbing soft
+// PCSS penumbras from distant occluders.
+float get_contact_shadow(
+    vec3 position_view,
+    vec3 flat_normal_view
+) {
+    float z0 = -position_view.z;
+    if (z0 > 24.0 || z0 <= near) {
+        return 1.0;
+    }
+
+    const int step_count = 8;
+    const float max_dist = 0.55;
+
+    float dither = texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b;
+    dither = r1(frameCounter, dither);
+
+    // Small normal offset prevents self-intersection on flat grazing faces
+    // while keeping millimeter-tight contact at 90-degree corners.
+    vec3 ray_origin = position_view + flat_normal_view * (0.004 + 0.0012 * z0);
+    float effective_max_dist = max_dist;
+    if (view_light_dir.z > eps) {
+        float t_clip = max0((-ray_origin.z - near * 1.05) * rcp(view_light_dir.z));
+        effective_max_dist = min(max_dist, t_clip);
+        if (effective_max_dist < 0.02) {
+            return 1.0;
+        }
+    }
+    vec3 ray_end = ray_origin + view_light_dir * effective_max_dist;
+
+    vec2 p0 = view_to_screen_space(gbufferProjection, ray_origin, true).xy;
+    vec2 p1 = view_to_screen_space(gbufferProjection, ray_end, true).xy;
+    vec2 dp = p1 - p0;
+    if (length(dp * view_res) < 1.0) {
+        return 1.0;
+    }
+
+    float inv_z0 = rcp(max(-ray_origin.z, eps));
+    float inv_z1 = rcp(max(-ray_end.z, eps));
+
+    ivec2 depth_size = textureSize(depthtex1, 0);
+    vec2 active_extent = vec2(depth_size) * taau_render_scale;
+    ivec2 max_texel = clamp(
+        ivec2(ceil(active_extent - 0.5)),
+        ivec2(1),
+        depth_size
+    ) - 1;
+
+    float dist_fade = 1.0 - linear_step(16.0, 24.0, z0);
+
+    for (int i = 0; i < step_count; ++i) {
+        // Quadratic spacing concentrates taps in the first 0..10 cm from corners.
+        float t = sqr((float(i) + dither) * rcp(float(step_count)));
+        vec2 sample_xy = p0 + dp * t;
+        if (clamp01(sample_xy) != sample_xy) {
+            break;
+        }
+
+        float inv_z_ray = mix(inv_z0, inv_z1, t);
+        if (inv_z_ray <= eps) {
+            break;
+        }
+        float z_ray = rcp(inv_z_ray);
+
+        ivec2 sample_texel = clamp(
+            ivec2(sample_xy * active_extent),
+            ivec2(0),
+            max_texel
+        );
+        float depth = texelFetch(depthtex1, sample_texel, 0).x;
+        if (depth <= 0.0 || depth >= 1.0) {
+            continue;
+        }
+
+        float z_sample
+            = screen_to_view_space_depth(gbufferProjectionInverse, depth);
+        float dz = z_ray - z_sample;
+        float z_bias = 0.005 + 0.0018 * z_ray;
+        float z_tol = 0.14 + 0.02 * z_ray;
+
+        if (dz > z_bias && dz < z_tol) {
+            float hit_dist = (t * z_ray * inv_z1) * effective_max_dist;
+            float hit_fade = 1.0 - smoothstep(0.22, max_dist, hit_dist);
+            return 1.0 - hit_fade * dist_fade;
+        }
+    }
+
+    return 1.0;
+}
+
 #endif // INCLUDE_LIGHTING_SHADOWS_SSRT_SHADOWS

@@ -439,6 +439,18 @@ void main() {
                 clamp01(shadow_distance_fade)
             );
 
+#ifdef SHADOW_SSRT
+            if (NoL > 1e-3 && max_of(shadows) > eps && !is_hand
+#ifdef LOD_MOD_ACTIVE
+                && !is_lod
+#endif
+                && shadow_distance_fade < 1.0
+            ) {
+                vec3 flat_normal_view = mat3(gbufferModelView) * flat_normal;
+                shadows *= get_contact_shadow(position_view, flat_normal_view);
+            }
+#endif
+
             sss_depth = mix(
                 sss_depth_near,
                 sss_depth_distant,
