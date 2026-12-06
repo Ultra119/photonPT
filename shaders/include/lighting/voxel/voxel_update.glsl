@@ -230,7 +230,12 @@ void update_rt_voxel_grid(
     // fence, carpet, chest, modded decor) has at least one interior coordinate.
     bool has_interior = !is_fixed_shape && any(greaterThan(min(local_v, 1.0 - local_v), vec3(0.02)));
     if (!is_fixed_shape) {
-        vec3 scaled = local_v * 16.0;
+        // Nudge 0.5/16 inward along the face normal so single-sided faces whose
+        // neighbors were culled by Sodium (e.g. dirt_path/farmland top at 15/16,
+        // carpets at 1/16) quantize into the solid side of the face instead of
+        // extruding a phantom 1/16th-block lip above the surface.
+        vec3 inner_v = clamp(local_v - world_normal * (0.5 / 16.0), vec3(0.0), vec3(1.0));
+        vec3 scaled = inner_v * 16.0;
         uvec3 v_lo = uvec3(clamp(floor(scaled + 0.02), vec3(0.0), vec3(15.0)));
         uvec3 v_hi_m1 = uvec3(clamp(ceil(scaled - 0.02) - 1.0, vec3(0.0), vec3(15.0)));
         uint partial_bit = has_interior ? (1u << 30u) : 0u;
