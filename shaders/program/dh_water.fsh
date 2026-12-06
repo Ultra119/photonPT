@@ -55,12 +55,6 @@ uniform sampler2D colortex8; // Cloud shadow map
 
 uniform sampler2D depthtex0;
 
-
-#if defined WORLD_OVERWORLD || defined WORLD_END
-uniform sampler2D shadowtex0;
-uniform sampler2DShadow shadowtex1;
-#endif
-
 uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
 uniform mat4 gbufferProjection;
@@ -124,13 +118,6 @@ uniform vec4 entityColor;
 
 #define TEMPORAL_REPROJECTION
 
-#ifdef SHADOW_COLOR
-#undef SHADOW_COLOR
-#endif
-#ifdef WATER_CAUSTICS
-#undef WATER_CAUSTICS
-#endif
-
 #if defined PROGRAM_GBUFFERS_TEXTURED \
     || defined PROGRAM_GBUFFERS_PARTICLES_TRANSLUCENT
 #define NO_NORMAL
@@ -138,7 +125,6 @@ uniform vec4 entityColor;
 
 #include "/include/fog/simple_fog.glsl"
 #include "/include/lighting/diffuse_lighting.glsl"
-#include "/include/lighting/shadows/pcss.glsl"
 #include "/include/lighting/specular_lighting.glsl"
 #include "/include/misc/lod_mod_support.glsl"
 #include "/include/surface/material.glsl"

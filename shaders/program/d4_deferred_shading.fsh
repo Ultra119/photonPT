@@ -63,7 +63,7 @@ uniform sampler2D colortex8; // cloud shadow map
 uniform sampler3D depthtex0; // atmosphere scattering LUT
 uniform sampler2D depthtex1;
 
-#ifndef WORLD_NETHER
+#if !defined WORLD_NETHER && !defined SHADOW_PCF
 uniform sampler2D shadowtex0;
 uniform sampler2DShadow shadowtex1;
 
@@ -144,8 +144,14 @@ const bool colortex11MipmapEnabled = true;
 #include "/include/lighting/rt/rt_ao_history.glsl"
 #include "/include/lighting/rt/rtgi_opaque_depth.glsl"
 #include "/include/lighting/shadows/common.glsl"
+#include "/include/lighting/shadows/distortion.glsl"
+#if (defined WORLD_OVERWORLD || defined WORLD_END) && defined SHADOW_PCF
+#define SHADOW_DENOISE_READONLY
+#include "/include/lighting/shadows/shadow_denoise.glsl"
+#else
 #include "/include/lighting/shadows/pcss.glsl"
 #include "/include/lighting/shadows/ssrt.glsl"
+#endif
 #include "/include/lighting/specular_lighting.glsl"
 #include "/include/misc/lod_mod_support.glsl"
 #include "/include/misc/purkinje_shift.glsl"
@@ -398,6 +404,21 @@ void main() {
         bool has_direct_light = (cloud_shadows * max_of(light_color)) > 1e-4;
 
         if (has_direct_light && (NoL > 1e-3 || material.sss_amount > 1e-3)) {
+#ifdef SHADOW_PCF
+            // Read spatiotemporally denoised direct shadow + SSS depth from
+            // deferred3_e..g (bufferObject.2).
+            vec4 denoised_shadow = shadow_load_output(texel, full_size);
+            shadows = denoised_shadow.rgb;
+            sss_depth = denoised_shadow.a;
+#ifndef SHADOW_SSRT
+            vec3 shadow_view_pos = transform(shadowModelView, position_scene);
+            vec3 shadow_clip_pos = project_ortho(shadowProjection, shadow_view_pos);
+            vec3 shadow_screen_pos = distort_shadow_space(shadow_clip_pos) * 0.5 + 0.5;
+            shadow_distance_fade = get_shadow_distance_fade(position_scene, shadow_screen_pos);
+#else
+            shadow_distance_fade = 0.0;
+#endif
+#else
             // Calculate near shadows
             vec3 shadow_near = vec3(0.0);
             float shadow_distant = 0.0;
@@ -456,8 +477,9 @@ void main() {
                 sss_depth_distant,
                 clamp01(shadow_distance_fade)
             );
+#endif
 
-            // Apply parallax shadow
+            // Apply parallax shadow (kept per-texel outside spatial denoiser)
 #if defined POM && defined POM_SHADOW \
     && (defined SPECULAR_MAPPING || defined NORMAL_MAPPING)
             shadows *= float(!parallax_shadow);
