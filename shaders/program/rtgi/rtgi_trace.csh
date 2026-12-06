@@ -86,6 +86,8 @@ uniform float eyeAltitude;
 // (72-block reach), while on gameplay tiers (<=56 blocks) its 7 live VGPRs and
 // 2D mark-texture stalls cost +0.56 ms in dense forests.
 #define VOXEL_DDA_USE_OCCUPANCY
+#else
+#define VOXEL_DDA_AIR_PREFETCH 4
 #endif
 #ifdef RTGI_WORLD_CACHE
 #define RTGI_WORLD_CACHE_READONLY
@@ -350,8 +352,10 @@ void main() {
         && is_inside_voxel_grid(bounce_emitter_cell)
         && emitter_index_member(texelFetch(voxel_sampler, bounce_emitter_cell, 0).r)) {
         packed_reservoir.x = rtgi_pack_bounce_witness_cell(bounce_emitter_cell);
-        imageStore(rtgi_frame_state_img, ivec2(4, bank),
-                   uvec4(uint(frameCounter), rtgi_frame_tag, 0u, 0u));
+        if (imageLoad(rtgi_frame_state_img, ivec2(4, bank)).x != uint(frameCounter)) {
+            imageStore(rtgi_frame_state_img, ivec2(4, bank),
+                       uvec4(uint(frameCounter), rtgi_frame_tag, 0u, 0u));
+        }
     }
 #endif
 

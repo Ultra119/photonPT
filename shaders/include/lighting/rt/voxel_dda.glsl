@@ -341,8 +341,81 @@ VoxelHit trace_voxel_segment(
 #endif
         float crossing = min_of(boundary);
         float cell_end = min(crossing, end);
+        uint payload = (cell_end > t) ? texelFetch(voxel_grid, cell, 0).r : 0u;
+#if defined VOXEL_DDA_AIR_PREFETCH && !defined VOXEL_DDA_USE_OCCUPANCY
+        // Speculatively issue subsequent air cells' 3D fetches while `payload`
+        // is in flight so open-air segments overlap L2/L3 texture latency.
+        if (crossing < end && step + 1 < budget) {
+            bvec3 axes0 = equal(boundary, vec3(crossing));
+            ivec3 cell1 = cell + ivec3(axes0) * istep;
+            if (all(lessThan(uvec3(cell1), uvec3(rt_voxel_size)))) {
+                vec3 boundary1 = boundary + vec3(axes0) * delta_t;
+                float crossing1 = min_of(boundary1);
+                float cell_end1 = min(crossing1, end);
+                float t1 = max(t, crossing);
+                uint payload1 = (cell_end1 > t1) ? texelFetch(voxel_grid, cell1, 0).r : 0u;
+#if VOXEL_DDA_AIR_PREFETCH >= 4
+                if (crossing1 < end && step + 3 < budget) {
+                    bvec3 axes1 = equal(boundary1, vec3(crossing1));
+                    ivec3 cell2 = cell1 + ivec3(axes1) * istep;
+                    if (all(lessThan(uvec3(cell2), uvec3(rt_voxel_size)))) {
+                        vec3 boundary2 = boundary1 + vec3(axes1) * delta_t;
+                        float crossing2 = min_of(boundary2);
+                        float cell_end2 = min(crossing2, end);
+                        float t2 = max(t1, crossing1);
+                        uint payload2 = (cell_end2 > t2) ? texelFetch(voxel_grid, cell2, 0).r : 0u;
+                        if (crossing2 < end) {
+                            bvec3 axes2 = equal(boundary2, vec3(crossing2));
+                            ivec3 cell3 = cell2 + ivec3(axes2) * istep;
+                            if (all(lessThan(uvec3(cell3), uvec3(rt_voxel_size)))) {
+                                vec3 boundary3 = boundary2 + vec3(axes2) * delta_t;
+                                float crossing3 = min_of(boundary3);
+                                float cell_end3 = min(crossing3, end);
+                                float t3 = max(t2, crossing2);
+                                uint payload3 = (cell_end3 > t3) ? texelFetch(voxel_grid, cell3, 0).r : 0u;
+                                if ((payload | payload1 | payload2 | payload3) == 0u) {
+                                    if (crossing3 >= end) {
+                                        return result;
+                                    }
+                                    bvec3 axes3 = equal(boundary3, vec3(crossing3));
+                                    cell = cell3 + ivec3(axes3) * istep;
+                                    if (!all(lessThan(uvec3(cell), uvec3(rt_voxel_size)))) {
+                                        result.status = voxel_volume_exit;
+                                        result.distance = max(t3, crossing3);
+                                        return result;
+                                    }
+                                    entry_normal = voxel_entry_normal(axes3, step_dir);
+                                    boundary = boundary3 + vec3(axes3) * delta_t;
+                                    t = max(t3, crossing3);
+                                    step += 3;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+#endif
+                if ((payload | payload1) == 0u) {
+                    if (crossing1 >= end) {
+                        return result;
+                    }
+                    bvec3 axes1 = equal(boundary1, vec3(crossing1));
+                    cell = cell1 + ivec3(axes1) * istep;
+                    if (!all(lessThan(uvec3(cell), uvec3(rt_voxel_size)))) {
+                        result.status = voxel_volume_exit;
+                        result.distance = max(t1, crossing1);
+                        return result;
+                    }
+                    entry_normal = voxel_entry_normal(axes1, step_dir);
+                    boundary = boundary1 + vec3(axes1) * delta_t;
+                    t = max(t1, crossing1);
+                    ++step;
+                    continue;
+                }
+            }
+        }
+#endif
         if (cell_end > t) {
-            uint payload = texelFetch(voxel_grid, cell, 0).r;
             if (payload != 0u) {
                 uint block_id = voxel_block_id(payload);
                 if (!voxel_empty_for_transport(block_id)) {
