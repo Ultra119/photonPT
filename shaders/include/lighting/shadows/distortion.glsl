@@ -28,11 +28,11 @@ vec3 undistort_shadow_space(vec3 shadow_clip_pos) {
     return shadow_clip_pos;
 }
 
-// Normal bias scaled to distorted shadow texel width so corners stay tight
-// across shadowMapResolution without distance-driven light leaking.
+// Normal bias scaled to distorted shadow texel width so 2x2 hardware bilinear
+// shadow filtering avoids self-shadowing across flat faces and concave corners.
 vec3 get_shadow_bias(vec3 normal, float NoL, float texel_world) {
     float sin_theta = sqrt(max0(1.0 - sqr(clamp01(NoL))));
-    float bias_world = clamp(texel_world * (0.15 + 0.85 * sin_theta), 0.008, 0.35);
+    float bias_world = clamp(texel_world * (0.25 + 1.25 * sin_theta), 0.01, 0.45);
     return normal * bias_world;
 }
 
