@@ -154,9 +154,7 @@ vec3 apply_glass_filter(vec3 background_color, vec4 glass_filter_data) {
         return background_color;
     }
 
-    vec3 glass_tint = glass_filter_data.rgb;
-    float bg_lum = dot(background_color, luminance_weights_rec2020);
-    return mix(background_color * glass_tint, glass_tint * bg_lum, 0.75);
+    return background_color * glass_filter_data.rgb;
 }
 
 vec3 blend_layers_with_fog(
