@@ -155,7 +155,6 @@ vec3 light_color, ambient_color;
 
 #include "/include/fog/simple_fog.glsl"
 #include "/include/lighting/diffuse_lighting.glsl"
-#include "/include/lighting/voxel/light_colors.glsl"
 #include "/include/lighting/shadows/pcss.glsl"
 #include "/include/lighting/specular_lighting.glsl"
 #include "/include/misc/lod_mod_support.glsl"
@@ -383,6 +382,9 @@ void main() {
 
     bool is_water = material_mask == MATERIAL_WATER;
     bool is_nether_portal = material_mask == MATERIAL_NETHER_PORTAL;
+#ifdef PROGRAM_GBUFFERS_WATER
+    bool is_glass = 80u <= material_mask && material_mask <= 96u;
+#endif
 
     vec2 adjusted_light_levels = light_levels;
 
@@ -557,6 +559,13 @@ void main() {
 #endif
     }
 
+#ifdef PROGRAM_GBUFFERS_WATER
+    if (is_glass) {
+        // Glass absorbs transmitted light; it has no diffuse scattering lobe.
+        material.sss_amount = 0.0;
+    }
+#endif
+
     // Shadows
 
 #ifndef NO_NORMAL
@@ -619,11 +628,11 @@ void main() {
     vec3 shadows = vec3(water_shadow);
 #endif
 
-    // Diffuse lighting (skip for water since albedo and emission are zero)
+    // Glass tint belongs to transmission, not diffuse surface lighting.
 
 #ifdef PROGRAM_GBUFFERS_WATER
-    if (is_water) {
-        fragment_color.rgb = vec3(0.0);
+    if (is_water || is_glass) {
+        fragment_color.rgb = material.emission * fragment_color.a;
     } else
 #endif
     {
@@ -695,6 +704,13 @@ void main() {
     // Blending
 
 #if defined PROGRAM_GBUFFERS_WATER
+    if (is_glass) {
+        vec3 transmittance = pow(clamp01(material.albedo), vec3(fragment_color.a));
+        glass_filter_data = vec4(transmittance, 1.0);
+
+        fragment_color.a = fresnel_dielectric(NoV, material.f0.x).x;
+    }
+
     vec3 water_transmittance = vec3(1.0);
     if (is_water) {
         float flat_NoV = dot(tbn[2], direction_world);
@@ -741,12 +757,6 @@ void main() {
         refraction_data.zw = split_2x8(normal_tangent.y * 0.5 + 0.5);
         // Water RGB Beer-Lambert transmittance (alpha = 0 preserves stained glass marker).
         glass_filter_data = vec4(water_transmittance, 0.0);
-    } else if (material_mask >= 81u && material_mask <= 96u) {
-        // Stained glass optical filter: store tint in a dedicated buffer so the
-        // water normal encoding in refraction_data stays untouched.
-        uint tint_idx = clamp(material_mask - 81u, 0u, 15u);
-        vec3 filter_color = max0(voxel_tint_color_table[tint_idx] * rec709_to_rec2020);
-        glass_filter_data = vec4(filter_color, 1.0);
     }
 #endif
 }
