@@ -167,7 +167,11 @@ void voxy_emitFragment(VoxyFragmentParameters parameters) {
         gbuffer_data.z = pack_unorm_2x8(encode_unit_vector(normal));
         gbuffer_data.w = pack_unorm_2x8(parameters.lightMap);
     } else {
-        gbuffer_data = vec4(0.0);
+        // colortex1 also supplies the front-surface light levels to fog.
+        // Keep those and the normal while leaving the water marker unset.
+        gbuffer_data = vec4(0.0, 0.0,
+                            pack_unorm_2x8(encode_unit_vector(normal)),
+                            pack_unorm_2x8(parameters.lightMap));
     }
 
     // Early exit if albedo and emission are zero

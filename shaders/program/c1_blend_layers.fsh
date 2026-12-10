@@ -53,14 +53,10 @@ uniform sampler2D colortex7; // volumetric fog transmittance
 uniform sampler2D colortex11; // clouds history
 uniform sampler2D colortex12; // clouds data
 uniform sampler2D colortex13; // rendered translucent layer
-uniform sampler2D colortex17; // stained glass optical filter data
+uniform sampler2D colortex2; // stained glass optical filter data
 
-#ifdef DISTANT_HORIZONS
+#ifdef LOD_MOD_ACTIVE
 uniform sampler2D colortex1; // distant water gbuffer
-#endif
-
-#ifdef VOXY
-uniform sampler2D colortex16; // distant water gbuffer 0
 #endif
 
 uniform sampler2D depthtex0;
@@ -206,14 +202,14 @@ vec3 blend_layers_with_fog(
 
     if (is_translucent && glass_filter_data.a > 0.5) {
         // Physical optical filter for stained glass. The marker now lives in
-        // colortex17, so water refraction data in colortex3 cannot trigger it.
+        // colortex2, so water refraction data in colortex3 cannot trigger it.
         background_color
             = apply_glass_filter(background_color, glass_filter_data);
         return background_color * (1.0 - translucent_color.a)
             + translucent_color.rgb;
     }
 
-    // Apply RGB Beer-Lambert water transmittance from colortex17 (default 1.0).
+    // Apply RGB Beer-Lambert water transmittance from colortex2 (default 1.0).
     if (is_translucent) {
         background_color *= glass_filter_data.rgb;
     }
@@ -245,7 +241,7 @@ void main() {
     float back_depth = texelFetch(depthtex1, texel, 0).x;
 
     vec4 refraction_data = texelFetch(colortex3, texel, 0);
-    vec4 glass_filter_data = texelFetch(colortex17, texel, 0);
+    vec4 glass_filter_data = texelFetch(colortex2, texel, 0);
     vec4 translucent_color = texelFetch(colortex13, texel, 0);
 
 #if defined VL
@@ -418,11 +414,11 @@ void main() {
 
             // Unpack gbuffer data
 
-#ifdef VOXY
-            vec4 gbuffer_data = texelFetch(colortex16, texel, 0);
-            bool is_water = unpack_unorm_2x8(gbuffer_data.y).y > 0.0;
-#else
             vec4 gbuffer_data = texelFetch(colortex1, texel, 0);
+#ifdef VOXY
+            // Opaque LoD pixels still hold their original G-buffer here.
+            bool is_water = is_translucent_lod
+                && unpack_unorm_2x8(gbuffer_data.y).y > 0.0;
 #endif
 
             mat4x2 data = mat4x2(

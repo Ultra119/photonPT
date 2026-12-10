@@ -15,7 +15,7 @@
     ],
     "translucentDrawBuffers": [
         13,
-        16
+        1
     ],
     "blending": {
         -1 : "off",

@@ -13,8 +13,9 @@
 
 layout(location = 0) out vec3 fragment_color;
 layout(location = 1) out vec4 colortex3_clear;
+layout(location = 2) out vec4 optical_filter_clear;
 
-/* RENDERTARGETS: 0,3 */
+/* RENDERTARGETS: 0,3,2 */
 
 in vec2 uv;
 
@@ -219,6 +220,9 @@ float sample_rt_ao(
 
 void main() {
     colortex3_clear = vec4(0.0);
+    // G-buffer 1 is no longer needed after this pass. Initialize its other
+    // bank for multiplicative glass/water transmission before translucents.
+    optical_filter_clear = vec4(1.0, 1.0, 1.0, 0.0);
 
     ivec2 texel = ivec2(gl_FragCoord.xy);
 

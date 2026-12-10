@@ -71,8 +71,11 @@ already visible wall. If Filtered is clean, repeat the shaded view with contact
 AO strength at zero, then with scene TAA off. Turning off scene TAA also turns
 off temporal upscaling, so record the render scale for each comparison.
 
-Scene TAA stores a resolved per-pixel depth and surface class in the R32F
-`colortex19` pair. The only exposure texel is display pixel `(0, 0)` in
+Scene TAA stores a resolved per-pixel depth and surface class in the green
+channel of the RG32F `colortex15` pair. Its red channel holds LoD combined
+depth. Deferred2 preserves the previous TAA guide across the full display,
+including outside the TAAU raster rectangle, while updating LoD depth.
+The only exposure texel is display pixel `(0, 0)` in
 `colortex5`. AO stores its registered depth and flat normal alongside visibility
 in the half-size `colortex6` pair. `colortex14.r` still supplies the reversed
 depth occluder hint for clouds and `.g` carries AO age.

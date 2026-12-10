@@ -173,8 +173,8 @@ def test_shader_contracts() -> list[str]:
     c4_fsh = read("program/c4_taa_exposure.fsh")
     if "e = rgb_to_ycocg(reinhard(e));" in c4_fsh:
         failures.append("TAA: neighborhood_clipping must not apply reinhard() twice to current_color")
-    if c4_fsh.find("/* RENDERTARGETS: 0,5 */") > c4_fsh.find("/* RENDERTARGETS: 0,5,19 */"):
-        failures.append("TAA: base RENDERTARGETS 0,5 must precede #ifdef TAA RENDERTARGETS 0,5,19")
+    if c4_fsh.find("/* RENDERTARGETS: 0,5 */") > c4_fsh.find("/* RENDERTARGETS: 0,5,15 */"):
+        failures.append("TAA: base RENDERTARGETS 0,5 must precede #ifdef TAA RENDERTARGETS 0,5,15")
 
     # Clouds: smooth disocclusion fallback, no history.z blue corruption, D3 always writes cloud occluder depth.
     d2 = read("program/d2_clouds_upscaling.fsh")

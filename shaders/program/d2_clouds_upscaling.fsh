@@ -18,7 +18,7 @@ layout(location = 1) out vec3 clouds_data;
 /* RENDERTARGETS: 11,12 */
 
 #ifdef LOD_MOD_ACTIVE
-layout(location = 2) out float combined_depth;
+layout(location = 2) out vec2 depth_and_history;
 
 /* RENDERTARGETS: 11,12,15 */
 #endif
@@ -208,10 +208,24 @@ vec3 reproject_clouds(vec2 uv, float distance_to_cloud) {
 }
 
 void main() {
+    ivec2 dst_texel = ivec2(gl_FragCoord.xy);
+#ifdef LOD_MOD_ACTIVE
+    depth_and_history = vec2(1.0, 0.0);
+#ifdef TAA
+    // Carry the previous resolved TAA guide through the combined-depth write.
+    // This copy covers the full display, including outside the TAAU raster.
+    depth_and_history.g = texelFetch(colortex15, dst_texel, 0).g;
+    if (any(greaterThanEqual(uv, vec2(1.0)))) {
+        clouds_history = vec4(0.0);
+        clouds_data = vec3(0.0);
+        return;
+    }
+#endif
+#endif
+
     const int checkerboard_area
         = CLOUDS_TEMPORAL_UPSCALING * CLOUDS_TEMPORAL_UPSCALING;
 
-    ivec2 dst_texel = ivec2(gl_FragCoord.xy);
     vec2 src_size = vec2(textureSize(colortex9, 0));
     ivec2 src_max_texel = max(
         ivec2(src_size * taau_render_scale - 1.0),
@@ -251,13 +265,13 @@ void main() {
 
 #ifdef LOD_MOD_ACTIVE
     if (is_sky) {
-        combined_depth = 1.0;
+        depth_and_history.r = 1.0;
     } else if (is_hand) {
         // Preserve the hand marker for combined-depth consumers.
-        combined_depth = 0.0;
+        depth_and_history.r = 0.0;
     } else {
         vec4 clip = combined_projection_matrix * vec4(view_pos, 1.0);
-        combined_depth = clip.z / clip.w * 0.5 + 0.5;
+        depth_and_history.r = clip.z / clip.w * 0.5 + 0.5;
     }
 #endif
 
