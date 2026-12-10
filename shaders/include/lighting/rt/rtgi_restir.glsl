@@ -67,32 +67,35 @@ uvec4 restir_pack(RestirReservoir r) {
     return uvec4(r0, r1, floatBitsToUint(r.weight), floatBitsToUint(r.target_pdf));
 }
 
-RestirReservoir restir_unpack(uvec4 packed) {
+RestirReservoir restir_unpack(uvec4 packed_reservoir) {
     RestirReservoir r = restir_empty_reservoir();
-    r.count = (packed.y >> 20u) & 2047u;
-    if ((packed.x >> 31u) == 0u || r.count == 0u) {
+    r.count = (packed_reservoir.y >> 20u) & 2047u;
+    if ((packed_reservoir.x >> 31u) == 0u || r.count == 0u) {
         return r;
     }
     ivec3 cell = ivec3(
-        int(packed.x & 1023u),
-        int((packed.x >> 10u) & 255u),
-        int((packed.x >> 18u) & 1023u)
+        int(packed_reservoir.x & 1023u),
+        int((packed_reservoir.x >> 10u) & 255u),
+        int((packed_reservoir.x >> 18u) & 1023u)
     );
-    uint face = (packed.x >> 28u) & 7u;
-    vec2 uv = vec2(float(packed.y & 1023u), float((packed.y >> 10u) & 1023u)) * (1.0 / 1023.0);
-    float w = uintBitsToFloat(packed.z);
-    float pdf = uintBitsToFloat(packed.w);
+    uint face = (packed_reservoir.x >> 28u) & 7u;
+    vec2 uv = vec2(
+        float(packed_reservoir.y & 1023u),
+        float((packed_reservoir.y >> 10u) & 1023u)
+    ) * (1.0 / 1023.0);
+    float w = uintBitsToFloat(packed_reservoir.z);
+    float pdf = uintBitsToFloat(packed_reservoir.w);
     if (face < 6u && rtgi_finite(vec4(w, pdf, uv)) && w > 0.0 && pdf > 0.0) {
         r.sample_data = RestirSample(cell, face, uv, true);
         r.weight = w;
         r.target_pdf = pdf;
-        r.tinted = (packed.y >> 31u) != 0u;
+        r.tinted = (packed_reservoir.y >> 31u) != 0u;
     }
     return r;
 }
 
 // When bit 31 == 0 (no direct emitter), pack a bounce-1 witness cell (bit 30 = 1)
-// in packed.x so bounced-light pixels detect broken lights on frame 1.
+// in packed_reservoir.x so bounced-light pixels detect broken lights on frame 1.
 const uint restir_bounce_witness_bit = 1u << 30u;
 
 uint restir_pack_bounce_witness(ivec3 cell) {
@@ -105,15 +108,16 @@ uint restir_pack_bounce_witness(ivec3 cell) {
     return cx | (cy << 10u) | (cz << 18u) | restir_bounce_witness_bit;
 }
 
-bool restir_unpack_bounce_witness(uvec4 packed, out ivec3 cell) {
+bool restir_unpack_bounce_witness(uvec4 packed_reservoir, out ivec3 cell) {
     cell = ivec3(0);
-    if ((packed.x >> 31u) != 0u || (packed.x & restir_bounce_witness_bit) == 0u) {
+    if ((packed_reservoir.x >> 31u) != 0u
+        || (packed_reservoir.x & restir_bounce_witness_bit) == 0u) {
         return false;
     }
     cell = ivec3(
-        int(packed.x & 1023u),
-        int((packed.x >> 10u) & 255u),
-        int((packed.x >> 18u) & 1023u)
+        int(packed_reservoir.x & 1023u),
+        int((packed_reservoir.x >> 10u) & 255u),
+        int((packed_reservoir.x >> 18u) & 1023u)
     );
     return true;
 }

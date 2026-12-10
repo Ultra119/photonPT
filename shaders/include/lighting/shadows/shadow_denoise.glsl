@@ -37,9 +37,9 @@ uint shadow_pack_guide(float linear_z, float normal_code) {
     return z_half | (n_u16 << 16u);
 }
 
-void shadow_unpack_guide(uint packed, out float linear_z, out float normal_code) {
-    linear_z = unpackHalf2x16(packed & 0xFFFFu).x;
-    normal_code = float(packed >> 16u) * (1.0 / 65535.0);
+void shadow_unpack_guide(uint packed_guide, out float linear_z, out float normal_code) {
+    linear_z = unpackHalf2x16(packed_guide & 0xFFFFu).x;
+    normal_code = float(packed_guide >> 16u) * (1.0 / 65535.0);
 }
 
 float shadow_luma(vec3 s) {
