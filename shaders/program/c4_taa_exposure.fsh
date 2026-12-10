@@ -17,8 +17,8 @@ layout(location = 1) out vec4 result;
 /* RENDERTARGETS: 0,5 */
 
 #ifdef TAA
-layout(location = 2) out float history_guide;
-/* RENDERTARGETS: 0,5,19 */
+layout(location = 2) out vec2 depth_and_history;
+/* RENDERTARGETS: 0,5,15 */
 #endif
 
 in vec2 uv;
@@ -37,7 +37,9 @@ flat in float histogram_selected_bin;
 uniform sampler2D colortex0; // Scene color
 #ifdef TAA
 uniform sampler2D colortex5; // Scene history
-uniform sampler2D colortex19; // Scene history guide on the resolved lattice
+#ifndef LOD_MOD_ACTIVE
+uniform sampler2D colortex15; // G: scene history guide on the resolved lattice
+#endif // LoD declares colortex15 in lod_mod_support.glsl.
 uniform sampler2D colortex1; // G-buffer, or TAAU minimum color and flat normal
 
 #ifdef TAAU
@@ -275,7 +277,8 @@ void main() {
                               vec2(0.5), vec2(last_texel) + 0.5);
     ivec2 texel = ivec2(raster_pixel);
     TaaReceiver receiver = taa_receiver(texel, size, jitter, uv);
-    history_guide = taa_pack_depth(receiver);
+    depth_and_history = vec2(texelFetch(colortex15, pixel, 0).r,
+                             taa_pack_depth(receiver));
     vec2 previous_uv;
     TaaHistory history = taa_history(receiver, uv, size, previous_uv);
 

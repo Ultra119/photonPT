@@ -17,7 +17,7 @@ layout(location = 0) out vec4 refraction_data;
 layout(location = 1) out vec4 fragment_color;
 layout(location = 2) out vec4 glass_filter_data;
 
-/* RENDERTARGETS: 3,13,17 */
+/* RENDERTARGETS: 3,13,2 */
 #else
 layout(location = 0) out vec4 fragment_color;
 
@@ -237,7 +237,7 @@ vec4 water_absorption_approx(
         0.0
     );
 
-    // Conserve energy across the air-water interface; RGB transmittance rides in colortex17.
+    // Conserve energy across the air-water interface; RGB transmittance rides in colortex2.
     float f = clamp01(fresnel);
     float transmission = (isEyeInWater == 1) ? 1.0 : (1.0 - f);
     water_transmittance = clamp01(water_fog[1]);

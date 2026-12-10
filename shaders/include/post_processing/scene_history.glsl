@@ -24,8 +24,8 @@ struct TaaHistory {
 bool taa_has_plane(uint kind) { return kind == taa_opaque || kind == taa_lod; }
 
 float taa_pack_depth(TaaReceiver receiver) {
-    // R32F: low three mantissa bits encode the surface class. Zero marks
-    // missing history. The sky has a class but no finite surface depth.
+    // colortex15.g (32-bit float): low three mantissa bits encode the class.
+    // Zero marks missing history. Sky has a class but no finite surface depth.
     if (receiver.kind == taa_invalid) {
         return 0.0;
     }
@@ -188,7 +188,7 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
             if (weight <= 0.0 || !rtgi_in_bounds(tap, size)) {
                 continue;
             }
-            uint guide = floatBitsToUint(texelFetch(colortex19, tap, 0).r);
+            uint guide = floatBitsToUint(texelFetch(colortex15, tap, 0).g);
             if (!taa_guide_matches(guide, receiver, sky, has_plane, tap, size,
                                    projection, previous_view, previous_normal,
                                    depth, tolerance)) {
@@ -221,7 +221,7 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
                 if (!rtgi_in_bounds(nb, size)) {
                     continue;
                 }
-                uint nb_guide = floatBitsToUint(texelFetch(colortex19, nb, 0).r);
+                uint nb_guide = floatBitsToUint(texelFetch(colortex15, nb, 0).g);
                 if (taa_guide_matches(nb_guide, receiver, sky, has_plane, nb,
                                       size, projection, previous_view,
                                       previous_normal, depth, tolerance)) {
