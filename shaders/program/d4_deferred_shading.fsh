@@ -438,6 +438,13 @@ void main() {
                 shadow_distance_fade,
                 sss_depth_near
             );
+#ifdef WORLD_OVERWORLD
+            if (surface.kind == rtgi_world && shadow_distance_fade < 1.0) {
+                shadow_near = resolve_cave_shadow(
+                    shadow_near, position_scene, flat_normal, light_levels.y
+                );
+            }
+#endif
 
             // Calculate distant shadows
             if (shadow_distance_fade >= eps) {

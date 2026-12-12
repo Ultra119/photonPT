@@ -292,6 +292,13 @@ void main() {
                     sss_depth_near,
                     penumbra_world
                 );
+#ifdef WORLD_OVERWORLD
+                if (surface.kind == rtgi_world && shadow_distance_fade < 1.0) {
+                    shadow_near = resolve_cave_shadow(
+                        shadow_near, position_scene, flat_normal, light_levels.y
+                    );
+                }
+#endif
 
                 float shadow_distant = 0.0;
                 if (shadow_distance_fade >= eps) {

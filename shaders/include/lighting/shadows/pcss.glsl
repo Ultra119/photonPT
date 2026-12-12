@@ -12,6 +12,25 @@
 #include "/include/utility/rotation.glsl"
 #include "/include/utility/sampling.glsl"
 
+#if defined WORLD_OVERWORLD && (defined csh || defined PROGRAM_DEFERRED4)
+#include "/include/lighting/rt/voxel_samplers.glsl"
+#include "/include/lighting/rt/voxel_dda.glsl"
+
+vec3 resolve_cave_shadow(
+    vec3 shadow, vec3 scene_pos, vec3 flat_normal, float skylight
+) {
+    if (max_of(shadow) <= eps || skylight >= 2.0 / 15.0) {
+        return shadow;
+    }
+
+    vec3 origin = scene_to_voxel_space(scene_pos) + flat_normal * voxel_receiver_bias;
+    VoxelHit blocker = trace_voxel_segment(
+        voxel_sampler, origin, light_dir, rt_primary_max_distance, voxel_ray_visibility
+    );
+    return blocker.status == voxel_hit_surface ? vec3(0.0) : shadow;
+}
+#endif
+
 const ivec2[9] blur_kernel_offsets_3x3 = ivec2[9](
     ivec2(-1, -1),
     ivec2(0, -1),
