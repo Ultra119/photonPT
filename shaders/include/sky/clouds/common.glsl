@@ -172,13 +172,38 @@ vec3 clouds_aerial_perspective(
         return clouds_scattering;
     }
 
-    bool outward = dot(ray_dir, ray_origin + ray_end) >= 0.0;
-    vec3 start = outward ? ray_origin : ray_end;
-    vec3 end = outward ? ray_end : ray_origin;
-    vec3 dir = outward ? ray_dir : -ray_dir;
-    vec3 t_start = atmosphere_transmittance(start, dir);
-    vec3 t_end = atmosphere_transmittance(end, dir);
-    vec3 air_transmittance = clamp01(t_start / max(t_end, vec3(1e-20)));
+    float min_altitude;
+    vec2 airmass = atmosphere_segment_airmass(
+        ray_origin, ray_dir, distance_to_entry, min_altitude
+    );
+    vec3 air_transmittance = clamp01(
+        exp(-air_extinction_coefficients * airmass.xyx)
+    );
+
+    vec3 aerial_sky = clear_sky;
+#if defined ATMOSPHERE_SCATTERING_LUT
+    // The background sky LUT is precomputed at sea level, where low-altitude
+    // Mie haze (H = 1.25 km) and long sea-level horizon paths produce a warm
+    // yellow/peach horizon glow. When the entire segment stays above the
+    // boundary layer (min_altitude > 0), Mie density drops exponentially with
+    // min_altitude and Rayleigh airlight is cleaner than the sea-level horizon.
+    if (min_altitude > 50.0) {
+        float alt_t = smoothstep(50.0, 400.0, min_altitude);
+        float mie_alt = mix(1.0, exp(-min_altitude * rcp(air_scale_heights.y)), alt_t);
+        float mu_lift = 0.09 * (1.0 - exp(-min_altitude * rcp(3500.0)))
+            * (1.0 - smoothstep(0.05, 0.35, ray_dir.y)) * alt_t;
+        aerial_sky = atmosphere_scattering_scaled(
+            ray_dir,
+            sun_color,
+            sun_dir,
+            moon_color,
+            moon_dir,
+            /* use_klein_nishina_phase */ false,
+            mie_alt,
+            mu_lift
+        );
+    }
+#endif
 
     float overcast = clouds_overcast_factor();
     // Above the cloud base the intervening air is clear Rayleigh atmosphere,
@@ -193,8 +218,8 @@ vec3 clouds_aerial_perspective(
     ) * below_clouds;
     vec3 overcast_mist
         = overcast_horizon_mist(sky_color, sun_color, moon_color, ray_dir);
-    clear_sky = mix(
-        clear_sky,
+    aerial_sky = mix(
+        aerial_sky,
         overcast_mist,
         overcast_haze * mix(1.0, 0.9, time_sunrise + time_sunset)
     );
@@ -202,7 +227,7 @@ vec3 clouds_aerial_perspective(
         = mix(air_transmittance, vec3(air_transmittance.x), 0.8 * overcast_haze);
 
     return mix(
-        (1.0 - clouds_transmittance) * clear_sky,
+        (1.0 - clouds_transmittance) * aerial_sky,
         clouds_scattering,
         air_transmittance
     );

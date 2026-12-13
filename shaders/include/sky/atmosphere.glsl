@@ -186,7 +186,7 @@ vec3 atmosphere_scattering_uv(float nu, float mu, float mu_s) {
     float nu_max = mu * mu_s + half_range_nu;
 
     float u_nu
-        = (nu_min == nu_max) ? nu_min : (nu - nu_min) / (nu_max - nu_min);
+        = (nu_min == nu_max) ? 0.5 : clamp01((nu - nu_min) / (nu_max - nu_min));
     u_nu = get_uv_from_unit_range(u_nu, scattering_res.x);
 
     // Stretch the sky near the horizon upwards (to make it easier to admire the
@@ -271,6 +271,13 @@ vec3 atmosphere_scattering_uv(float nu, float mu, float mu_s) {
     return vec3(u_nu, u_mu, u_mu_s);
 }
 
+// C-infinity smooth lower clamp so the horizon never forms a hard Mach-band crease
+float smooth_horizon_mu(float mu, float horizon_mu) {
+    const float width = 0.025;
+    float d = mu - horizon_mu;
+    return min(horizon_mu + 0.5 * (d + sqrt(d * d + width * width)), 1.0);
+}
+
 vec3 atmosphere_scattering(
     float nu,
     float mu,
@@ -278,7 +285,7 @@ vec3 atmosphere_scattering(
     bool use_klein_nishina_phase
 ) {
     float horizon_mu = mix(-0.01, 0.03, smoothstep(-0.05, 0.1, mu_s));
-    mu = max(mu, horizon_mu);
+    mu = smooth_horizon_mu(mu, horizon_mu);
 
     vec3 uv = atmosphere_scattering_uv(nu, mu, mu_s);
 
@@ -311,17 +318,19 @@ vec3 atmosphere_scattering(
 
 // Samples atmospheric scattering LUT for both sun and moon together
 // Prevents a few repeated calculations
-vec3 atmosphere_scattering(
+vec3 atmosphere_scattering_scaled(
     vec3 ray_dir,
     vec3 sun_color,
     vec3 sun_dir,
     vec3 moon_color,
     vec3 moon_dir,
-    bool use_klein_nishina_phase
+    bool use_klein_nishina_phase,
+    float mie_scale,
+    float mu_lift
 ) {
     // Calculate nu, mu, mu_s
 
-    float mu = ray_dir.y;
+    float mu = ray_dir.y + mu_lift;
 
     float nu_sun = dot(ray_dir, sun_dir);
     float nu_moon = dot(ray_dir, moon_dir);
@@ -334,7 +343,7 @@ vec3 atmosphere_scattering(
         0.03,
         clamp01(smoothstep(-0.05, 0.1, mu_sun) + smoothstep(0.05, 0.1, mu_moon))
     );
-    mu = max(mu, horizon_mu);
+    mu = smooth_horizon_mu(mu, horizon_mu);
 
     // Improved mapping for nu from Spectrum by Zombye
 
@@ -344,16 +353,18 @@ vec3 atmosphere_scattering(
     nu_min = mu * mu_sun - half_range_nu;
     nu_max = mu * mu_sun + half_range_nu;
 
-    float u_nu_sun
-        = (nu_min == nu_max) ? nu_min : (nu_sun - nu_min) / (nu_max - nu_min);
+    float u_nu_sun = (nu_min == nu_max)
+        ? 0.5
+        : clamp01((nu_sun - nu_min) / (nu_max - nu_min));
     u_nu_sun = get_uv_from_unit_range(u_nu_sun, scattering_res.x);
 
     half_range_nu = sqrt((1.0 - mu * mu) * (1.0 - mu_moon * mu_moon));
     nu_min = mu * mu_moon - half_range_nu;
     nu_max = mu * mu_moon + half_range_nu;
 
-    float u_nu_moon
-        = (nu_min == nu_max) ? nu_min : (nu_moon - nu_min) / (nu_max - nu_min);
+    float u_nu_moon = (nu_min == nu_max)
+        ? 0.5
+        : clamp01((nu_moon - nu_min) / (nu_max - nu_min));
     u_nu_moon = get_uv_from_unit_range(u_nu_moon, scattering_res.x);
 
     // Stretch the sky near the horizon upwards (to make it easier to admire the
@@ -483,10 +494,30 @@ vec3 atmosphere_scattering(
     vec3 mie_phase_moon = atmosphere_mie_phase_moon(nu_moon);
 
     vec3 atmosphere
-        = (scattering_sc + scattering_sm * mie_phase_sun) * sun_color
-        + (scattering_mc + scattering_mm * mie_phase_moon) * moon_color;
+        = (scattering_sc + scattering_sm * mie_phase_sun * mie_scale) * sun_color
+        + (scattering_mc + scattering_mm * mie_phase_moon * mie_scale) * moon_color;
 
     return atmosphere_post_processing(atmosphere);
+}
+
+vec3 atmosphere_scattering(
+    vec3 ray_dir,
+    vec3 sun_color,
+    vec3 sun_dir,
+    vec3 moon_color,
+    vec3 moon_dir,
+    bool use_klein_nishina_phase
+) {
+    return atmosphere_scattering_scaled(
+        ray_dir,
+        sun_color,
+        sun_dir,
+        moon_color,
+        moon_dir,
+        use_klein_nishina_phase,
+        1.0,
+        0.0
+    );
 }
 #else
 vec3 atmosphere_scattering(vec3 ray_dir, vec3 light_dir) { return vec3(0.0); }
@@ -569,6 +600,54 @@ vec3 atmosphere_transmittance(vec3 ray_origin, vec3 ray_dir) {
     float r = r_sq * rcp_r;
 
     return atmosphere_transmittance(mu, r);
+}
+
+// Exact analytic exponential airmass along a finite curved-Earth segment
+// [ray_origin, ray_origin + ray_dir * segment_length]. Avoids the ~57% slope
+// spike at mu = 0 and planet-intersection blackouts from subtracting two
+// Chapman infinite-ray transmittances.
+vec2 atmosphere_segment_airmass(
+    vec3 ray_origin,
+    vec3 ray_dir,
+    float segment_length,
+    out float min_altitude
+) {
+    float r0 = length(ray_origin);
+    float h0 = max0(r0 - planet_radius);
+    float mu0 = dot(ray_origin, ray_dir) / max(r0, 1.0);
+
+    float u_mid = (0.5 * segment_length) / r0;
+    float q_mid = u_mid * (2.0 * mu0 + u_mid);
+    float h_mid = max0(h0 + r0 * q_mid / (1.0 + sqrt(max(1.0 + q_mid, 0.0))));
+
+    float u_end = segment_length / r0;
+    float q_end = u_end * (2.0 * mu0 + u_end);
+    float h_end = max0(h0 + r0 * q_end / (1.0 + sqrt(max(1.0 + q_end, 0.0))));
+
+    min_altitude = min(h0, min(h_mid, h_end));
+
+    const vec2 rcp_sh = rcp(air_scale_heights);
+    float half_len = 0.5 * segment_length;
+
+    // Bounded in [0, 1] for all altitudes (including 80 km noctilucent clouds):
+    // integral_0^L exp(-h(t)/H) dt = L * exp(-min(ha,hb)/H) * (1 - exp(-x)) / x
+    vec2 x0 = abs(h_mid - h0) * rcp_sh;
+    vec2 f0 = mix(
+        (1.0 - exp(-x0)) / max(x0, vec2(1e-4)),
+        1.0 - 0.5 * x0 + (1.0 / 6.0) * x0 * x0,
+        lessThan(x0, vec2(1e-2))
+    );
+    vec2 am0 = half_len * exp(-min(h0, h_mid) * rcp_sh) * f0;
+
+    vec2 x1 = abs(h_end - h_mid) * rcp_sh;
+    vec2 f1 = mix(
+        (1.0 - exp(-x1)) / max(x1, vec2(1e-4)),
+        1.0 - 0.5 * x1 + (1.0 / 6.0) * x1 * x1,
+        lessThan(x1, vec2(1e-2))
+    );
+    vec2 am1 = half_len * exp(-min(h_mid, h_end) * rcp_sh) * f1;
+
+    return am0 + am1;
 }
 
 #endif // INCLUDE_SKY_ATMOSPHERE

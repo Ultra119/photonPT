@@ -88,16 +88,23 @@ vec2 render_cloud_shadow_map(vec2 uv) {
         float first = intersect_sphere(origin, light_dir, bottom).y;
         float last = intersect_sphere(origin, light_dir, bottom + depth).y;
         float bend = clouds_params.geometry.z / max(depth, 1.0);
-        int steps = 10 + int(16.0 * bend);
+        float oblique = clamp(0.32 / max(light_dir.y, 0.07), 1.0, 2.5);
+        int steps = int(round((14.0 + 18.0 * bend) * oblique));
+        vec3 local_origin = origin - vec3(0.0, bottom, 0.0);
         float start = first;
-        for (int i = 0; i < steps; ++i) {
+        for (int i = 0; i < steps && shadow.x > 0.005; ++i) {
             float u = float(i + 1) / float(steps);
             float end = mix(first, last, u * (1.0 + bend * (u - 1.0)));
-            vec3 pos = origin + light_dir * (0.5 * (start + end));
-            float radius = length(pos);
-            float density = clouds_troposphere_density_fast(pos, radius - bottom);
-            float tau_step = density * clouds_params.optics.x * (end - start);
-            cloud_shadow_step(shadow, tau_step, radius - planet_radius);
+            vec3 local_pos = local_origin + light_dir * (0.5 * (start + end));
+            float height = troposphere_height(local_pos);
+            vec2 shear, col;
+            if (!troposphere_is_empty(local_pos, height, shear, col)) {
+                float density = clouds_troposphere_density_fast(local_pos, height);
+                if (density > eps) {
+                    float tau_step = density * clouds_params.optics.x * (end - start);
+                    cloud_shadow_step(shadow, tau_step, (bottom - planet_radius) + height);
+                }
+            }
             start = end;
         }
     }

@@ -50,10 +50,6 @@ float border_fog(vec3 scene_pos, vec3 world_dir) {
     fog = exp2(-2.4 * sqr(fog));
 #endif
 
-#if defined WORLD_OVERWORLD || defined WORLD_END
-    fog = mix(fog, 1.0, 0.75 * dampen(linear_step(0.0, 0.2, world_dir.y)));
-#endif
-
 #ifndef LOD_MOD_ACTIVE
     float vertical_cutoff = linear_step(-vertical_cutoff_distance, -vertical_cutoff_distance + 16.0, scene_pos.y);
     fog *= vertical_cutoff;

@@ -23,8 +23,13 @@ void main() {
         smoothstep(0.0, 0.25, 1.0 - cloud_map.x)
     );
     float angle = sunAngle < 0.5 ? SUN_ANGULAR_RADIUS : MOON_ANGULAR_RADIUS;
-    float radius = height * tan(angle * degree)
-        / (CLOUDS_SCALE * cloud_shadow_extent * light_dir.y);
+    // Clamp grazing-sun penumbra radius so the 12-tap Vogel disc never spreads
+    // into discrete echoed shadow stripes when light_dir.y -> 0.
+    float radius = min(
+        height * tan(angle * degree)
+            / (CLOUDS_SCALE * cloud_shadow_extent * max(light_dir.y, 0.22)),
+        0.06
+    );
     vec2 centre = unproject_cloud_shadow_offset(uv);
 
     // Average transmitted light over equal-area annuli in light space.

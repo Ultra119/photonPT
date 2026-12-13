@@ -459,7 +459,7 @@ float clouds_troposphere_density(
     float macro_billow = dot(shape_sample.gba, vec3(0.52, 0.32, 0.16));
     float fine_billow = mix(
         fine_worley,
-        0.55 * fine_worley + 0.45 * micro_worley,
+        0.80 * fine_worley + 0.20 * micro_worley,
         close_weight
     );
     float high_weight = (0.24 + 0.38 * body_cohesion) * detail_weight;
@@ -506,7 +506,7 @@ float clouds_troposphere_density(
                 detail_pos * 2.75 + curl * 0.018 + detail_light_dir * 0.046,
                 0.0
             ).a;
-            slope = mix(slope, 0.54 * slope + 0.46 * (micro_sun - micro_worley), close_weight);
+            slope = mix(slope, 0.80 * slope + 0.20 * (micro_sun - micro_worley), close_weight);
         }
         out_micro_shadow = clamp(slope, -0.38, 0.62) * (0.44 + 0.56 * skin_mask)
             * detail_weight * (1.0 - 0.45 * local_sheet) * (1.0 - anvil_dom);
@@ -515,7 +515,7 @@ float clouds_troposphere_density(
     // 6. Taut crisp condensation boundary & sculpted 3D base (anti-aliased at
     //    long distance where step length widens beyond floret scale)
     float edge_sharp = mix(
-        mix(5.0, 9.4, smoothstep(0.03, 0.45, h)) * mix(0.42, 1.0, detail_weight),
+        mix(3.8, 7.2, smoothstep(0.03, 0.45, h)) * mix(0.45, 1.0, detail_weight),
         mix(2.6, 5.0, h),
         local_sheet
     );
@@ -543,15 +543,23 @@ float clouds_troposphere_optical_depth(
     vec3 ray_dir,
     float dither,
     uint step_count,
-    float base_span,
+    float first_step,
     out float tail_density
 ) {
-    float step_length = base_span / float(step_count);
+    float step_length = first_step;
     float depth = 0.0;
     float prev_d = 0.0;
     float last_d = 0.0;
     for (uint i = 0u; i < step_count; ++i) {
-        vec3 sample_pos = ray_origin + ray_dir * (step_length * dither);
+#ifdef PROGRAM_DEFERRED0
+        const float step_dither = 0.5;
+#else
+        // Full [0, 1) per-step stratified jitter so every sub-interval along
+        // the light ray is covered across frames (zero blind gaps / echoed
+        // dark shadow ovals or horizontal stripes on close cloud walls).
+        float step_dither = fract(dither + float(i) * 0.38196601);
+#endif
+        vec3 sample_pos = ray_origin + ray_dir * (step_length * step_dither);
         float height = troposphere_height(sample_pos);
         if (height <= 0.0 || height > troposphere_max_depth()) {
             prev_d = last_d;
@@ -563,7 +571,7 @@ float clouds_troposphere_optical_depth(
         prev_d = last_d;
         last_d = d;
         ray_origin += ray_dir * step_length;
-        step_length *= 2.85;
+        step_length *= 2.65;
     }
     tail_density = 0.45 * prev_d + 0.55 * last_d;
     return depth;
@@ -617,19 +625,22 @@ CloudsResult draw_troposphere_clouds(
 #endif
     uint max_iters = max(1u, uint(ceil(steps)));
 
-    // Smooth monotonic C-infinity exponential step schedule:
-    // Resolves close cauliflower surfaces crisply while keeping distant steps
-    // fine enough to prevent stipple grain on far turrets and strictly
-    // guaranteeing every ray reaches ray_length (zero backtrack waves or
-    // cloud-edge starvation over terrain).
+    // Continuous C-infinity exponential step schedule t(u) = near_scale * (r^u - 1):
+    // Evaluating at u = i + dither makes the sample PDF strictly smooth across
+    // all distances (eliminating concentric camera-attached shell rings) while
+    // strictly guaranteeing every ray reaches ray_length.
     float span = dists.x == 0.0
         ? max_ray_length / (1.0 + 18.0 * y2)
         : ray_length;
     float near_scale = dists.x == 0.0
         ? 170.0
         : clamp(0.10 * dists.x + 340.0, 380.0, 5600.0);
-    float step_ratio = exp2(log2(1.0 + span / near_scale) / max(steps, 1.0));
-    float base_step = near_scale * (step_ratio - 1.0);
+    float log2_r = log2(1.0 + span / near_scale) / max(steps, 1.0);
+    float inv_log2_r = rcp(max(log2_r, 1e-6));
+    float step_ratio = exp2(log2_r);
+    float r_half = sqrt(step_ratio);
+    float r_inv_half = rcp(r_half);
+    float log_r = log2_r * 0.69314718;
 
     bool moonlit = sun_dir.y < -0.04;
     vec3 to_light = moonlit ? moon_dir : sun_dir;
@@ -668,21 +679,70 @@ CloudsResult draw_troposphere_clouds(
     float transmittance = 1.0;
     float distance_sum = 0.0;
 
-    float t_cur = 0.0;
-    float cur_step = base_step;
+    float r_pow = exp2(log2_r * dither);
+#ifndef PROGRAM_DEFERRED0
+    float fine_dither = fract(dither + 0.38196601);
+    float t_prev_empty = 0.0;
+    bool refining = false;
+    float fine_t = 0.0;
+    float fine_hi = 0.0;
+    float fine_step = 0.0;
+    uint fine_empty_streak = 0u;
+    uint fine_steps = 0u;
+    uint fine_total_budget = 0u;
+    uint iter_limit = max_iters + 14u;
+#else
     uint iter_limit = max_iters + 4u;
+#endif
 
-    for (uint i = 0u; i < iter_limit && t_cur < ray_length && transmittance > 0.01; ++i) {
-        float remaining = ray_length - t_cur;
-        float step_len = min(cur_step, remaining);
-        float t = t_cur + step_len * dither;
-        t_cur += step_len;
-        cur_step *= step_ratio;
+    for (uint i = 0u; i < iter_limit && transmittance > 0.01; ++i) {
+        float t;
+        float step_len;
+#ifndef PROGRAM_DEFERRED0
+        if (refining) {
+            float remaining = ray_length - fine_t;
+            if (remaining <= 0.0) {
+                break;
+            }
+            step_len = min(fine_step, remaining);
+            float fd = fract(fine_dither + float(fine_total_budget) * 0.61803399);
+            t = fine_t + step_len * fd;
+            fine_t += step_len;
+            fine_step *= 1.24;
+            ++fine_steps;
+            ++fine_total_budget;
+        } else
+#endif
+        {
+            t = near_scale * (r_pow - 1.0);
+            if (t >= ray_length) {
+                break;
+            }
+            float cell_lo = (i == 0u) ? 0.0 : max(0.0, near_scale * (r_pow * r_inv_half - 1.0));
+            float cell_hi = min(ray_length, near_scale * (r_pow * r_half - 1.0));
+            step_len = max(cell_hi - cell_lo, 1.0);
+            r_pow *= step_ratio;
+        }
 
         vec3 pos = local_origin + ray_dir * t;
         float height = troposphere_height(pos);
         vec2 shear, column;
         if (troposphere_is_empty(pos, height, shear, column)) {
+#ifndef PROGRAM_DEFERRED0
+            t_prev_empty = t;
+            if (refining) {
+                if (fine_t >= fine_hi) {
+                    ++fine_empty_streak;
+                }
+                if (fine_empty_streak >= 2u || fine_steps >= 10u
+                    || fine_step >= (fine_t + near_scale) * log_r * 0.85) {
+                    float u_now = log2(1.0 + fine_t / near_scale) * inv_log2_r;
+                    float u_next = floor(u_now - dither) + 1.0 + dither;
+                    r_pow = exp2(log2_r * u_next);
+                    refining = false;
+                }
+            }
+#endif
             continue;
         }
 
@@ -694,7 +754,13 @@ CloudsResult draw_troposphere_clouds(
 #else
         float detail_weight = 1.0 - smoothstep(1.2e4, 3.0e4, total_dist);
         float close_weight = 1.0 - smoothstep(5.0e3, 1.4e4, total_dist);
-        bool compute_micro_slope = detail_weight > 0.01 && transmittance > 0.20;
+        // Smooth C-infinity optical-skin step target: resolves close cloud
+        // walls (~18-30 m) without overshooting the sunlit skin into dark
+        // interior shadows, while relaxing quadratically at long range.
+        float target_fine = 28.0 + 0.006 * total_dist + 4.5e-7 * total_dist * total_dist;
+        bool will_refine = !refining && fine_total_budget < 12u
+            && step_len > target_fine * 1.45 && t > t_prev_empty;
+        bool compute_micro_slope = !will_refine && detail_weight > 0.01 && transmittance > 0.50;
 #endif
         float h_frac, above_base, anvil_frac, col_top, crevice, micro_shadow;
         float density = clouds_troposphere_density(
@@ -704,8 +770,72 @@ CloudsResult draw_troposphere_clouds(
         );
 
         if (density < eps) {
+#ifndef PROGRAM_DEFERRED0
+            t_prev_empty = t;
+            if (refining) {
+                if (fine_t >= fine_hi) {
+                    ++fine_empty_streak;
+                }
+                if (fine_empty_streak >= 2u || fine_steps >= 10u
+                    || fine_step >= (fine_t + near_scale) * log_r * 0.85) {
+                    float u_now = log2(1.0 + fine_t / near_scale) * inv_log2_r;
+                    float u_next = floor(u_now - dither) + 1.0 + dither;
+                    r_pow = exp2(log2_r * u_next);
+                    refining = false;
+                }
+            }
+#endif
             continue;
         }
+
+#ifndef PROGRAM_DEFERRED0
+        if (will_refine) {
+            // Bisect [t_prev_empty, t] using density-only taps (zero light
+            // marches, no micro-detail tap) to lock onto the world-space cloud
+            // surface boundary, then march the thin sunlit optical skin at fine_step.
+            float lo = t_prev_empty;
+            float hi = t;
+            for (int b = 0; b < 3; ++b) {
+                float mid = 0.5 * (lo + hi);
+                vec3 mpos = local_origin + ray_dir * mid;
+                float mh = troposphere_height(mpos);
+                vec2 ms, mc;
+                bool m_hit = false;
+                if (!troposphere_is_empty(mpos, mh, ms, mc)) {
+                    float m_dist = dists.x + mid;
+                    float m_dw = 1.0 - smoothstep(1.2e4, 3.0e4, m_dist);
+                    float m_cw = 1.0 - smoothstep(5.0e3, 1.4e4, m_dist);
+                    float dh, dab, daf, dct, dcr, dms;
+                    m_hit = clouds_troposphere_density(
+                        mpos, mh, ms, mc, m_dw, m_cw, false, detail_light_dir,
+                        dh, dab, daf, dct, dcr, dms
+                    ) >= eps;
+                }
+                if (m_hit) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            refining = true;
+            fine_t = lo;
+            fine_hi = hi;
+            fine_step = target_fine;
+            fine_empty_streak = 0u;
+            fine_steps = 0u;
+            continue;
+        }
+
+        if (refining) {
+            fine_empty_streak = 0u;
+            if (fine_steps >= 10u || fine_step >= (fine_t + near_scale) * log_r * 0.85) {
+                float u_now = log2(1.0 + fine_t / near_scale) * inv_log2_r;
+                float u_next = floor(u_now - dither) + 1.0 + dither;
+                r_pow = exp2(log2_r * u_next);
+                refining = false;
+            }
+        }
+#endif
 
         density *= 1.0 - smoothstep(0.84 * max_ray_length, max_ray_length, t);
 
@@ -717,44 +847,44 @@ CloudsResult draw_troposphere_clouds(
         const vec2 jitter = vec2(0.5);
         const uint light_steps = 3u;
 #else
-        vec2 jitter = vec2(0.5) + 0.20 * (
-            fract(vec2(dither, 1.0 - dither) + float(i) * vec2(0.618034, 0.414214)) - 0.5
+        vec2 jitter = fract(
+            vec2(dither, 1.0 - dither) + float(i) * vec2(0.61803399, 0.41421356)
         );
         uint light_steps = transmittance > 0.25
             ? uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS)
             : min(uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS), 2u);
 #endif
 
-        // Tight direct-sun self-shadowing + directional sub-step cauliflower
-        // lobe slope carves crisp sunlit ridges and deep shadowed folds.
+        // World-space invariant direct-sun self-shadowing (independent of
+        // camera distance so moving near clouds never slides or waves shadows).
         // In rain/stratus decks, widen the near-base span so hanging scud/lips
         // probe cleanly into the main deck above instead of escaping through
         // base-relief gaps and glowing white underneath a storm.
-        float min_light_span = mix(0.085, 0.145, max(rainStrength, clouds_params.low_shape.z))
+        float light_span = mix(0.115, 0.165, max(rainStrength, clouds_params.low_shape.z))
             * clouds_params.geometry.y;
-        float light_span = clamp(
-            0.012 * total_dist + min_light_span,
-            min_light_span,
-            0.24 * clouds_params.geometry.y
-        );
+        float first_light_step = light_span / max(float(CLOUDS_VOLUMETRIC_LIGHTING_STEPS), 1.0);
         float light_end_density;
         float light_depth = clouds_troposphere_optical_depth(
-            pos, to_light, jitter.x, light_steps, light_span, light_end_density
+            pos, to_light, jitter.x, light_steps, first_light_step, light_end_density
         );
         float overhead_rem = max0(col_top - height - 700.0);
         light_depth += 0.30 * light_end_density * overhead_rem / max(to_light.y, 0.35);
-        float raw_light_tau = extinction * light_depth;
+        // World-space local self-extinction of the sunlit entry skin (keeps
+        // highlights rich and warm without blowing out to flat white now that
+        // surface refinement resolves the true outer boundary).
+        float raw_light_tau = extinction * (light_depth + 16.0 * density);
         float sun_lit_mask = exp(-0.45 * raw_light_tau);
-        float micro_tau = 1.95 * max0(micro_shadow)
-            + 1.05 * min(micro_shadow, 0.0) * sun_lit_mask;
-        float light_tau = max0(raw_light_tau + 0.44 * crevice * detail_weight + micro_tau);
+        float surface_detail = detail_weight * (0.30 + 0.70 * transmittance);
+        float micro_tau = 1.05 * max0(micro_shadow)
+            + 0.65 * min(micro_shadow, 0.0) * sun_lit_mask;
+        float light_tau = max0(raw_light_tau + 0.22 * crevice * surface_detail + micro_tau);
 
         // Luminous sky-hemisphere occlusion: open sunlit crests & exposed
         // vertical tower walls receive clean atmospheric blue skylight (never
         // collapsing to charcoal smoke under overhanging domes) while pinched
         // cauliflower clefts and thick storm bases keep sculpted cool depth.
         float col_above = min(max0(col_top - height), 280.0);
-        float sky_tau = extinction * density * col_above * 0.20 + 0.36 * crevice * detail_weight;
+        float sky_tau = extinction * density * col_above * 0.20 + 0.20 * crevice * surface_detail;
         float sky_probe_occ = 0.24 * density;
 #ifndef PROGRAM_DEFERRED0
         float amb_blend = (1.0 - smoothstep(2.2e4, 3.8e4, total_dist))
@@ -767,7 +897,7 @@ CloudsResult draw_troposphere_clouds(
                 height + probe_dz
             );
             float probed_tau = extinction * (0.24 * sky_probe + 0.06 * density) * col_above
-                + 0.36 * crevice * detail_weight;
+                + 0.20 * crevice * surface_detail;
             sky_tau = mix(sky_tau, probed_tau, amb_blend);
             sky_probe_occ = mix(sky_probe_occ, sky_probe, amb_blend);
         }
@@ -781,7 +911,7 @@ CloudsResult draw_troposphere_clouds(
         // upstream towers/anvils onto lower clouds, plus overhead overcast/rain
         // deck occlusion on hanging storm undersides and gust-front lips).
 #if defined CLOUD_SHADOWS && !defined PROGRAM_PREPARE1
-        if (to_light.y > 0.03) {
+        if (to_light.y > 0.06) {
             vec3 scene_pos = gbufferModelViewInverse[3].xyz
                 + ray_dir * (total_dist * rcp(CLOUDS_SCALE));
             vec2 shadow_uv = project_cloud_shadow_offset(
@@ -789,22 +919,30 @@ CloudsResult draw_troposphere_clouds(
             );
             if (clamp01(shadow_uv) == shadow_uv) {
                 vec2 macro_sh = textureLod(colortex8, shadow_uv, 0.0).xy;
+                float macro_occ = 1.0 - macro_sh.x;
                 float sample_alt = (bottom - planet_radius) + height;
-                float own_top_alt = (bottom - planet_radius) + max(height, col_top);
+                float own_top_alt = (bottom - planet_radius)
+                    + max(height, max(col_top, clouds_params.geometry.y));
                 float blocker_alt = cloud_intercept_height(macro_sh);
+                // 2D column-projected macro shadows are only geometrically valid
+                // above low sun angles (at grazing sun, the 2D shadow map slices
+                // obliquely across 3D vertical walls and self-shadows sunlit faces).
+                float high_sun = smoothstep(0.16, 0.36, to_light.y);
+                float thick_blocker = smoothstep(0.18, 0.55, macro_occ);
                 float distinct_upper_blocker = smoothstep(
-                    own_top_alt + 450.0, own_top_alt + 1800.0, blocker_alt
-                );
+                    own_top_alt + 850.0, own_top_alt + 2400.0, blocker_alt
+                ) * high_sun * thick_blocker;
                 // When an overcast/rain deck sits well above a hanging lower
                 // lobe (blocker_alt > sample_alt + 350 m), apply its physical
                 // column shadow so low-hanging bases never flash bright white.
                 float under_deck = smoothstep(
-                    sample_alt + 320.0, sample_alt + 950.0, blocker_alt
-                ) * max(rainStrength, clouds_params.low_shape.z);
+                    sample_alt + 350.0, sample_alt + 1050.0, blocker_alt
+                ) * max(rainStrength, clouds_params.low_shape.z)
+                  * smoothstep(0.06, 0.18, to_light.y);
                 float blocker_w = max(distinct_upper_blocker, under_deck);
-                overhead_shadow = blocker_w * (1.0 - macro_sh.x);
+                overhead_shadow = blocker_w * macro_occ;
                 float macro_tau = -log(max(macro_sh.x, 0.04)) * blocker_w;
-                light_tau = max(light_tau, macro_tau * 0.88);
+                light_tau = max(light_tau, macro_tau * 0.72);
             }
         }
 #endif
@@ -814,12 +952,12 @@ CloudsResult draw_troposphere_clouds(
         // silver-lining rims.
         float optical_powder = 1.0 - 0.48 * exp(-2.2 * max(light_tau, 0.08));
         float local_powder = mix(0.74, 1.0, optical_powder)
-            * (1.0 - 0.26 * crevice * detail_weight);
+            * (1.0 - 0.14 * crevice * surface_detail);
         float powder = mix(local_powder, 1.0, smoothstep(-0.10, 0.60, cosine));
         powder = mix(powder, 1.0, 0.35 * clouds_params.low_shape.z);
 
         float ground_tau = extinction * 0.24 * density * max0(above_base)
-            + 0.34 * crevice * detail_weight;
+            + 0.18 * crevice * surface_detail;
         // Thin lower wisps have low local optical depth in both directions.
         // Under a storm the ceiling still blocks sky and shades the ground
         // supplying the bounce. Fade with actual distance from the local
@@ -855,7 +993,7 @@ CloudsResult draw_troposphere_clouds(
         );
         float sky_exposure = wall_sky_open
             * mix(1.0, 0.72, smoothstep(0.08, 0.55, sky_probe_occ))
-            * (1.0 - 0.36 * crevice * detail_weight);
+            * (1.0 - 0.20 * crevice * surface_detail);
         float lateral_fill = mix(0.46, 0.66, open_sky) * sky_exposure * (1.0 - shelter)
             * mix(1.0, 0.82, rainStrength);
         source.y = source.y * base_occlusion
@@ -878,14 +1016,16 @@ CloudsResult draw_troposphere_clouds(
         transmittance = 0.0;
     }
 
-    // Photographic midday white adaptation on sunlit cloud tops so sunlit
-    // crests look crisp luminous white against cool sky-blue shadows.
+    // Calibrate direct & sky-fill balance for accurate surface-skin integration
+    // so sunlit crests stay rich/warm instead of clipping bright white and
+    // shaded valleys preserve deep cool contrast.
+    scattering_direct *= 0.80;
     float daylight = smoothstep(0.18, 0.65, sun_dir.y);
     float dir_luma = dot(scattering_direct, luminance_weights_rec2020);
     scattering_direct = mix(scattering_direct, vec3(dir_luma), 0.45 * daylight);
 
     // Full atmospheric Rayleigh sky-light fill on shaded cloud faces
-    float sky_fill_boost = mix(1.66, 1.35, rainStrength);
+    float sky_fill_boost = mix(1.46, 1.24, rainStrength);
     vec3 cloud_hit_pos = air_viewer_pos + ray_dir * distance_to_cloud;
     vec3 radiance = clouds_aerial_perspective(
         scattering_direct + scattering_sky * sky_color * sky_fill_boost,
