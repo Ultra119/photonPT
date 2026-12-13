@@ -26,7 +26,7 @@ flat out float cloud_base_y;
 uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
 
-uniform vec3 cameraPosition;
+#include "/include/utility/camera_motion.glsl"
 
 uniform int frameCounter;
 
@@ -40,7 +40,6 @@ uniform float time_sunrise;
 uniform float time_midnight;
 uniform float biome_temperature;
 uniform float biome_humidity;
-uniform float biome_may_rain;
 uniform float wetness;
 uniform float rainStrength;
 
@@ -60,8 +59,8 @@ void main() {
 
 #if defined WORLD_OVERWORLD && defined CLOUDS_VOLUMETRIC
     world_y = world_pos.y;
-    float base = clouds_base_altitude(get_weather(), rainStrength)
-        + clouds_base_field(noisetex, world_pos.xz, world_age, rainStrength * biome_may_rain).x;
+    float base = clouds_base_altitude(get_cloud_weather(), rainStrength)
+        + clouds_base_field(noisetex, camera_world_xz() + scene_pos.xz, world_age, rainStrength).x;
     cloud_base_y = SEA_LEVEL + base * rcp(CLOUDS_SCALE);
 #endif
 

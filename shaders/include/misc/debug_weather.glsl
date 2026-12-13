@@ -42,8 +42,8 @@ void weather_value(float value) {
 }
 
 void debug_weather(inout vec3 color) {
-    Weather weather = get_weather();
-    CloudsParameters clouds = get_clouds_parameters(weather);
+    Weather weather = get_cloud_weather();
+    CloudsParameters clouds = get_clouds_parameters();
 
     begin_text(ivec2(gl_FragCoord.xy) / debug_text_scale, debug_text_position);
     text.bg_col = vec4(0.0, 0.0, 0.0, 0.38);
@@ -54,7 +54,7 @@ void debug_weather(inout vec3 color) {
     print((_A, _i, _r, _space, _h, _u, _m, _i, _d, _i, _t, _y));
     weather_value(weather.background_humidity);
     print((_L, _o, _c, _a, _l, _space, _h, _u, _m, _i, _d, _i, _t, _y));
-    weather_value(weather.humidity);
+    weather_value(get_weather().humidity);
     print((_B, _i, _o, _m, _e, _space, _t, _e, _m, _p));
     weather_value(biome_temperature);
     print((_B, _i, _o, _m, _e, _space, _r, _a, _i, _n, _f, _a, _l, _l));

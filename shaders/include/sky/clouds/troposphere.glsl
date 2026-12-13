@@ -25,6 +25,14 @@ float troposphere_bottom() {
     return clouds_params.geometry.x - clouds_base_relief;
 }
 
+// Keep the root of each updraft close to its feeder bank. Upper lobes
+// bend downwind progressively instead of leaning the entire column.
+vec2 troposphere_shear(float height) {
+    float bend = smoothstep(0.20, 0.92, height / troposphere_max_depth());
+    float shear = clouds_params.convection.w * mix(1.0, 0.20 + 0.57 * bend, clouds_storm_weight());
+    return clouds_wind * (shear * height / 25.0);
+}
+
 vec2 troposphere_column(vec2 pos) {
 #if defined CLOUDS_USE_LOCAL_COVERAGE_MAP
     vec2 map_uv = project_clouds_coverage_map(pos);
@@ -120,7 +128,7 @@ bool troposphere_is_empty(vec3 pos, float height) {
         return true;
     }
 
-    vec2 shear = clouds_wind * (clouds_params.convection.w * height / 25.0);
+    vec2 shear = troposphere_shear(height);
     vec2 col = troposphere_column(pos.xz + shear);
     float anvil_strength = clouds_params.convection.y;
 
@@ -150,7 +158,7 @@ bool troposphere_is_empty(vec3 pos, float height) {
 }
 
 // Both the optical-depth and view marches use exactly the same lower
-// envelope. Only occupied columns need an extra 2D moisture sample.
+// envelope. Only occupied columns sample moisture and rain structure.
 float troposphere_low_envelope(
     vec2 pos, vec2 column, float height, float depth, float breakout,
     out float above_base, out float h_low
@@ -161,9 +169,9 @@ float troposphere_low_envelope(
         return 0.0;
     }
 
-    vec2 world_xz = cameraPosition.xz + pos * rcp(CLOUDS_SCALE);
-    float rain = rainStrength * biome_may_rain;
-    vec3 base = clouds_base_field(noisetex, world_xz, world_age, rain);
+    vec2 world_xz = camera_world_xz() + pos * rcp(CLOUDS_SCALE);
+    vec4 base = clouds_base_field(noisetex, world_xz, world_age, rainStrength);
+    float rain = base.w;
     above_base -= clouds_base_relief + base.x;
     if (above_base <= 0.0 || above_base >= depth) {
         return 0.0;
@@ -179,17 +187,30 @@ float troposphere_low_envelope(
     ) - 0.28 * smoothstep(0.20, 1.0, 0.8 * h_low);
     float envelope = mix(cu, st, clouds_params.low_shape.z * (1.0 - breakout));
     if (rain > 0.0) {
-        // A wedge-shaped leading lip rises into the main deck. Use the
-        // shallow layer's depth even under a several-km thunderhead.
+        // Lower shreds in ordinary rain. The gap above their tips lets the
+        // main layer stay visible through them. Measure from the local base
+        // in deck thicknesses, independent of the height of any tower.
         float z = above_base / clouds_params.geometry.y;
-        float storm = clouds_params.convection.x;
-        float gust = base.y - 0.88 * (z - 0.22);
-        float lip = 1.0 - smoothstep(0.09, 0.62, abs(gust));
-        float roll = lip * (1.0 - smoothstep(0.10, 0.42, abs(z - 0.29)));
-        float scud = base.z * (1.0 - smoothstep(0.12, 0.32, z));
-        float gap = (1.0 - lip) * (1.0 - smoothstep(0.16, 0.48, z));
-        float wet = envelope * (1.0 - 0.68 * gap)
-            + column.x * (roll * (0.37 + 0.53 * storm) + 0.67 * scud);
+        float scud = base.z * (1.0 - smoothstep(0.09, 0.27, z));
+        float under = 1.0 - smoothstep(0.12, 0.45, z);
+        float wet = envelope * (1.0 - 0.30 * under);
+
+        // In a squall the outflow lifts the front edge into a sloping
+        // shelf. Its outer face curls forward while the back blends into
+        // the rain deck. Leave the updraft cores and upper lobes intact.
+        float storm = smoothstep(0.18, 0.90, clouds_params.convection.x) * (1.0 - breakout);
+        if (storm > 0.0 && z < 0.95) {
+            float edge = base.y + 0.08 * (base.z - 0.5);
+            float face = edge - 0.55 * (z - 0.27);
+            float lip = 1.0 - smoothstep(0.04, 0.32, abs(face));
+            float shelf = lip * (1.0 - smoothstep(0.07, 0.44, abs(z - 0.31)));
+            float inflow = (1.0 - smoothstep(-0.55, -0.08, edge))
+                * (1.0 - smoothstep(0.48, 0.95, z));
+            float recess = (1.0 - lip) * (1.0 - smoothstep(0.0, 0.72, abs(edge)));
+            wet *= 1.0 - storm * max(thunder_inflow_thinning * inflow, 0.62 * under * recess);
+            wet += storm * thunder_shelf_strength * smoothstep(0.05, 0.55, column.x) * shelf;
+        }
+        wet += mix(rain_scud_strength, thunder_scud_strength, storm) * column.x * scud;
         envelope = mix(envelope, min(1.0, wet), rain);
     }
     return max0(envelope);
@@ -206,9 +227,7 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
     float sheet = clouds_params.low_shape.z;
     float development = clouds_params.low_shape.w;
     float convective = clouds_params.convection.x;
-    float wind_shear = clouds_params.convection.w;
-
-    vec2 shear = clouds_wind * (wind_shear * height / 25.0);
+    vec2 shear = troposphere_shear(height);
     vec2 column = troposphere_column(pos.xz + shear);
     float tower = clouds_tower_profile(column.y);
     float rise = mix(0.65, troposphere_peak_scale(), column.y);
@@ -238,11 +257,8 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
     float local_sheet = sheet * (1.0 - max(tower_breakout, anvil_dom));
 
     vec2 wind_off = clouds_wind * world_age;
-    vec3 world_pos = vec3(
-        pos.x + cameraPosition.x * CLOUDS_SCALE + shear.x + wind_off.x,
-        height,
-        pos.z + cameraPosition.z * CLOUDS_SCALE + shear.y + wind_off.y
-    );
+    vec2 world_xz = pos.xz + camera_world_xz() * CLOUDS_SCALE + shear + wind_off;
+    vec3 world_pos = vec3(world_xz.x, height, world_xz.y);
 
     float h = mix(h_low, 0.82, anvil_dom);
     float macro_scale = (0.00020 / CLOUDS_VOLUMETRIC_SIZE)
@@ -338,9 +354,7 @@ float clouds_troposphere_density(
     float sheet = clouds_params.low_shape.z;
     float development = clouds_params.low_shape.w;
     float convective = clouds_params.convection.x;
-    float wind_shear = clouds_params.convection.w;
-
-    vec2 shear = clouds_wind * (wind_shear * height / 25.0);
+    vec2 shear = troposphere_shear(height);
     vec2 column = troposphere_column(pos.xz + shear);
     float tower = clouds_tower_profile(column.y);
     float rise = mix(0.65, troposphere_peak_scale(), column.y);
@@ -376,11 +390,8 @@ float clouds_troposphere_density(
     float local_sheet = sheet * (1.0 - max(tower_breakout, anvil_dom));
 
     vec2 wind_off = clouds_wind * world_age;
-    vec3 world_pos = vec3(
-        pos.x + cameraPosition.x * CLOUDS_SCALE + shear.x + wind_off.x,
-        height,
-        pos.z + cameraPosition.z * CLOUDS_SCALE + shear.y + wind_off.y
-    );
+    vec2 world_xz = pos.xz + camera_world_xz() * CLOUDS_SCALE + shear + wind_off;
+    vec3 world_pos = vec3(world_xz.x, height, world_xz.y);
 
     float h = mix(h_low, 0.82, anvil_dom);
     out_height_frac = clamp01(h);
@@ -756,6 +767,9 @@ CloudsResult draw_troposphere_clouds(
 #endif
         sky_tau = min(sky_tau, 3.2);
 
+        // The short sky probe can end in a gap between scud and the main
+        // deck. Keep the longer-range shadow estimate for that case.
+        float overhead_shadow = 0.0;
         // Macro cloud-on-cloud shadowing (10-40 km shadows cast by TALLER
         // upstream towers/anvils onto lower clouds, plus overhead overcast/rain
         // deck occlusion on hanging storm undersides and gust-front lips).
@@ -781,6 +795,7 @@ CloudsResult draw_troposphere_clouds(
                     sample_alt + 320.0, sample_alt + 950.0, blocker_alt
                 ) * max(rainStrength, clouds_params.low_shape.z);
                 float blocker_w = max(distinct_upper_blocker, under_deck);
+                overhead_shadow = blocker_w * (1.0 - macro_sh.x);
                 float macro_tau = -log(max(macro_sh.x, 0.04)) * blocker_w;
                 light_tau = max(light_tau, macro_tau * 0.88);
             }
@@ -798,9 +813,18 @@ CloudsResult draw_troposphere_clouds(
 
         float ground_tau = extinction * 0.24 * density * max0(above_base)
             + 0.34 * crevice * detail_weight;
+        // Thin lower wisps have low local optical depth in both directions.
+        // Under a storm the ceiling still blocks sky and shades the ground
+        // supplying the bounce. Fade with actual distance from the local
+        // base, independent of the kilometres of tower above it.
+        float underside = 1.0 - smoothstep(0.04, 0.43, above_base / clouds_params.geometry.y);
+        float ceiling = max(overhead_shadow, smoothstep(0.02, 0.30, sky_probe_occ));
+        float shelter = thunder_base_shelter * clouds_storm_weight() * underside
+            * mix(0.38, 1.0, ceiling);
+        sky_tau = max(sky_tau, 2.25 * shelter);
         vec3 optical_depth = vec3(light_tau, sky_tau, ground_tau);
         vec2 source = clouds_scattering_source(
-            optical_depth, phase, albedo, bounce, powder
+            optical_depth, phase, albedo, bounce * (1.0 - shelter), powder
         );
 
         // Physical sky-hemisphere illumination:
@@ -825,7 +849,7 @@ CloudsResult draw_troposphere_clouds(
         float sky_exposure = wall_sky_open
             * mix(1.0, 0.72, smoothstep(0.08, 0.55, sky_probe_occ))
             * (1.0 - 0.36 * crevice * detail_weight);
-        float lateral_fill = mix(0.46, 0.66, open_sky) * sky_exposure
+        float lateral_fill = mix(0.46, 0.66, open_sky) * sky_exposure * (1.0 - shelter)
             * mix(1.0, 0.82, rainStrength);
         source.y = source.y * base_occlusion
             + lateral_fill * max0(side_sky - source.y * base_occlusion);

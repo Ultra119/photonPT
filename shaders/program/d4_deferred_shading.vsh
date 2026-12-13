@@ -139,7 +139,7 @@ void main() {
 
 #if defined WORLD_OVERWORLD
     Weather weather = get_weather();
-    CloudsParameters clouds_params = get_clouds_parameters(weather);
+    CloudsParameters clouds_params = get_clouds_parameters();
     float overcast = get_overcast_factor(clouds_params);
     float cloud_light_scale = get_overcast_cloud_light_scale(overcast);
 

@@ -6,8 +6,22 @@ Edit the [weather catalogue](../../shaders/include/weather/profiles.glsl) to cha
 15 blend endpoints and the thresholds between them. Each endpoint describes the
 low deck, density and detail, deep convection and high ice. The
 [mixer](../../shaders/include/weather/clouds.glsl) evaluates continuous weights
-from the clock, temperature, moisture, wind and local precipitation. It preserves
-the underlying air mass as the ground dries.
+from the clock, temperature, moisture, wind and world rain and thunder levels.
+It preserves the underlying air mass as the ground dries.
+
+**World → Weather → Regional Clouds and Biome Fog** adds persistent humidity
+and temperature regions at the world XZ of each cloud column. The wind moves
+clouds through these regions. Iris only supplies the biome at the player, so
+these procedural boundaries can cross Minecraft biome borders. Local fog and
+precipitation still use the player's surroundings. With the option off the
+clouds still ignore the player's biome.
+
+Tune the size of these regions with `cloud_region_frequency` in the catalogue.
+Lower values produce larger regions. `region_dry_range` and `region_cold_range`
+set their humidity and temperature transitions. `region_coverage_limit` caps
+the relative change in background cover. During rain these regions blend in
+the low deck of `profile_arid` and `profile_snow`. The upper deck and deep
+convection share the world profile.
 
 In **World → Weather**, **Convective Front Frequency** affects dry fronts.
 The existing **Peak Anvil Height** scales vertical growth.
@@ -16,7 +30,11 @@ The [coverage map](../../shaders/include/sky/clouds/coverage_map.glsl) distribut
 ordinary billows and isolated deep cores within a shared volume. Neighbouring
 clouds sample a common [condensation level](../../shaders/include/sky/clouds/base.glsl).
 The same height field feeds the camera, shadows and precipitation cutoff.
-At default altitude and scale the local displacement is bounded by ±26.4 blocks.
+At default altitude and scale the local displacement is bounded by ±39.6 blocks.
+
+In the catalogue, `rain_scud_strength` and `thunder_scud_strength` control the
+fragments below the deck. `thunder_shelf_strength` controls the leading edge
+of the storm and `thunder_inflow_thinning` opens up the air ahead of it.
 
 ## Visual references
 
@@ -29,6 +47,7 @@ Compare the distribution and relative heights across the sky.
 | Organised wind | [NASA, Gulf of Alaska](https://science.nasa.gov/earth/earth-observatory/winters-end-is-written-in-the-clouds/) | Parallel streets giving way to cells with open centres. |
 | Broken deck | [WMO plates 34–37](https://cloudatlas.wmo.int/docs/wmo_407_en-v2.pdf#page=39) | Layers and clumps overlap, with more than one base height. |
 | Steady rain or snow | [NWS cloud gallery](https://www.weather.gov/arx/clouds) and [WMO plates 52–55](https://cloudatlas.wmo.int/docs/wmo_407_en-v2.pdf#page=57) | Thick, widespread cover with less vertical relief. |
+| Gust front | [NWS Skywarn](https://www.weather.gov/media/hgx/BasicSkywarn_2024.pdf#page=80) | Look along the sloping leading edge for a continuous shelf and smaller, ragged patches below. |
 | Strong convection | [WMO plates 155–159](https://cloudatlas.wmo.int/docs/wmo_407_en-v2.pdf#page=159) | One or a few dominant towers among ordinary cumulus. Check anvil attachment and shadow alignment. |
 
 ## Repeatable captures
@@ -53,8 +72,18 @@ the vanilla weather timer. Wetness still decays normally. Run the same cases in
 a snowy and a dry biome to check their local response.
 
 ```sh
-python tools/weather_scenes.py --output wet-run --restore-time 193000 --restore-weather clear --only rain thunder clearing
+python tools/weather_scenes.py --output wet-run --restore-time 193000 --restore-weather clear --only shelf rain thunder clearing
 ```
+
+For the `shelf` case, try camera XYZ (0, 75, 0), pitch −32° and yaw −105°
+along the front or −60° facing it. For `rain` and `thunder` use (0, 96, 0),
+pitch −32° and yaw 100°. The runner leaves the camera under your control.
+
+For a biome boundary check, hold the world clock and precipitation steady.
+Cross the border and retrace the route while tracking a cloud above a fixed
+landmark. Allow for parallax. Watch for a change in the entire cloud bank
+as the local debug readings change. Also check the same route near the
+30,000-block camera origin shift in Iris.
 
 Check **Weather** in the debug view for local and background humidity, snow
 fraction, thunder, lift threshold and tower strength. Hold the viewpoint still

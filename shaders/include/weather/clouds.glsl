@@ -103,13 +103,9 @@ CloudProfile get_cloud_profile(Weather weather, float mixing) {
         storm, profile_thunder, weather_blend(thunder_range, clouds_thunder_strength())
     );
 
-    // Iris smooths the two precipitation weights independently at biome
-    // boundaries. Use the remainder for regions without local precipitation.
-    float snow = clamp01(biome_may_snow);
-    float rain = clamp01(biome_may_rain);
-    CloudProfile local = blend_profiles(storm, profile_snow, snow / max(rain + snow, eps));
-    local = blend_profiles(profile_arid, local, clamp01(rain + snow));
-    return blend_profiles(dry, local, smoothstep(0.0, 1.0, rainStrength));
+    // The world rain and thunder clocks apply everywhere. Regional changes
+    // to this deck are evaluated per column in the coverage and base fields.
+    return blend_profiles(dry, storm, smoothstep(0.0, 1.0, rainStrength));
 }
 
 float clouds_noctilucent_amount() {
@@ -119,7 +115,8 @@ float clouds_noctilucent_amount() {
     return dampen(level) * CLOUDS_NOCTILUCENT_INTENSITY;
 }
 
-CloudsParameters get_clouds_parameters(Weather weather) {
+CloudsParameters get_clouds_parameters() {
+    Weather weather = get_cloud_weather();
     CloudsParameters params;
 #ifdef RANDOM_WEATHER_VARIATION
     float mixing = noise_1d(world_age * mixing_speed + 113.17);

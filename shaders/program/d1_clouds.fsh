@@ -55,8 +55,7 @@ uniform mat4 gbufferProjectionInverse;
 uniform mat4 shadowModelView;
 uniform mat4 shadowModelViewInverse;
 
-uniform vec3 cameraPosition;
-uniform vec3 previousCameraPosition;
+#include "/include/utility/camera_motion.glsl"
 
 uniform float near;
 uniform float far;
@@ -95,7 +94,6 @@ uniform float biome_snowy;
 uniform float biome_taiga;
 uniform float biome_jungle;
 uniform float biome_swamp;
-uniform float biome_may_rain;
 uniform float biome_may_snow;
 uniform float biome_temperature;
 uniform float biome_humidity;

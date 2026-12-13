@@ -8,7 +8,8 @@ in vec2 uv;
 flat in CloudsParameters clouds_params;
 
 uniform sampler2D noisetex;
-uniform vec3 cameraPosition;
+#include "/include/utility/camera_motion.glsl"
+uniform float rainStrength;
 uniform float world_age;
 
 #include "/include/sky/clouds/coverage_map.glsl"

@@ -110,7 +110,6 @@ uniform float time_sunset;
 uniform float time_midnight;
 
 uniform float biome_cave;
-uniform float biome_may_rain;
 uniform float biome_may_snow;
 
 // ------------
@@ -148,8 +147,7 @@ vec3 cloud_weather() {
     return vec3(round(1024.0 * vec2(rainStrength, wetness)), float(isEyeInWater));
 }
 
-// Thunder can grow inside steady rain. Crossing a snow line can also
-// change the deck with an unchanged world clock and rain intensity.
+// Thunder can grow inside steady rain with an unchanged world clock.
 vec3 cloud_deck_state() {
     return round(256.0 * vec3(clouds_params.low_shape.yz, clouds_params.convection.x));
 }

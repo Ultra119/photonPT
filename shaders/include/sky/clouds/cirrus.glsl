@@ -10,7 +10,7 @@ float clouds_cirrus_density(vec2 coord, float altitude_fraction) {
     const vec2 wind_velocity
         = CLOUDS_CIRRUS_WIND_SPEED * vec2(cos(wind_angle), sin(wind_angle));
 
-    coord = coord + cameraPosition.xz * CLOUDS_SCALE;
+    coord = coord + camera_world_xz() * CLOUDS_SCALE;
     coord = coord + wind_velocity * world_age;
 
     vec2 curl = curl2D(0.00002 * coord) * 0.5 + curl2D(0.00004 * coord) * 0.25

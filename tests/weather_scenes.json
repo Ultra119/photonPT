@@ -10,6 +10,7 @@
   {"name": "congestus", "title": "Warm front · day 117", "time": 2809000},
   {"name": "natural-front", "title": "Automatic · day 26", "time": 625000},
   {"name": "evening", "title": "Low sun · day 26", "time": 635650},
+  {"name": "shelf", "title": "Gust front · day 64", "time": 1537000, "weather": "thunder"},
   {"name": "rain", "title": "Precipitation in the current biome", "time": 193000, "weather": "rain"},
   {"name": "thunder", "title": "Thunder in the current biome", "time": 193000, "weather": "thunder"},
   {"name": "clearing", "title": "After rain", "time": 193000, "weather": "clear"}

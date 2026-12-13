@@ -13,7 +13,7 @@ struct Weather {
     float wind; // [0, 1]
 };
 
-float weather_temperature() {
+float weather_temperature(bool local) {
     const float temperature_variation_speed = 0.37 * golden_ratio * rcp(600.0)
         * WEATHER_TEMPERATURE_VARIATION_SPEED;
     const float random_temperature_min = 0.0;
@@ -37,8 +37,9 @@ float weather_temperature() {
     // Biome-based variation
 
 #ifdef BIOME_WEATHER_VARIATION
-    temperature
-        *= 1.0 + (biome_temperature - 0.6) * biome_temperature_influence;
+    if (local) {
+        temperature *= 1.0 + (biome_temperature - 0.6) * biome_temperature_influence;
+    }
 #endif
 
     // User adjustment
@@ -48,7 +49,7 @@ float weather_temperature() {
     return clamp01(temperature);
 }
 
-float weather_background_humidity() {
+float weather_background_humidity(bool local) {
     const float humidity_variation_speed
         = 0.37 * golden_ratio * rcp(600.0) * WEATHER_HUMIDITY_VARIATION_SPEED;
     const float random_humidity_min = 0.2;
@@ -68,7 +69,9 @@ float weather_background_humidity() {
     // Biome-based variation
 
 #ifdef BIOME_WEATHER_VARIATION
-    humidity *= 1.0 + (biome_humidity + 0.2) * biome_humidity_influence;
+    if (local) {
+        humidity *= 1.0 + (biome_humidity + 0.2) * biome_humidity_influence;
+    }
 #endif
 
     // User adjustment
@@ -105,11 +108,11 @@ float weather_wind() {
     return clamp01(wind);
 }
 
-Weather get_weather() {
+Weather get_weather(bool local) {
     Weather weather;
 
-    weather.temperature = weather_temperature();
-    weather.background_humidity = weather_background_humidity();
+    weather.temperature = weather_temperature(local);
+    weather.background_humidity = weather_background_humidity(local);
     // Wet surfaces affect the local fog and condensation level. Keep the
     // background air mass available while the ground dries after a shower.
     weather.humidity = clamp01(weather.background_humidity + wetness);
@@ -117,6 +120,12 @@ Weather get_weather() {
 
     return weather;
 }
+
+// Iris reports the biome at the player. Only near-ground effects such as
+// fog may apply that reading to the entire view. Clouds use a common air
+// mass and sample regional conditions at the column being evaluated.
+Weather get_weather() { return get_weather(true); }
+Weather get_cloud_weather() { return get_weather(false); }
 
 float clouds_base_altitude(Weather weather, float rain) {
     // Lifting condensation level lowers in humid/rainy air and rises in dry heat.

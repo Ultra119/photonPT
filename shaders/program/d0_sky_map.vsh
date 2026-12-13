@@ -128,7 +128,7 @@ vec3 get_ambient_color(float overcast) {
     vec3 sky_color = (tau * 1.15) * mix(sky_zenith, sky_mid, 0.35);
     sky_color = mix(
         sky_color,
-        apply_overcast_sky_color(sky_color, tau * get_weather_color(), overcast),
+        apply_overcast_sky_color(sky_color, tau * get_rain_color(), overcast),
         0.35 * rainStrength
     );
 
@@ -149,7 +149,7 @@ void main() {
 
     Weather weather = get_weather();
     float rainbow_amount = get_rainbow_amount(weather);
-    clouds_params = get_clouds_parameters(weather);
+    clouds_params = get_clouds_parameters();
     fog_params = get_fog_parameters(weather);
 
     float overcast = get_overcast_factor(clouds_params);

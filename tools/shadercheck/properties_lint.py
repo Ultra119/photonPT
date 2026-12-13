@@ -657,7 +657,7 @@ def main() -> int:
             errors.append(f"unexpected duplicate key: {key} ({count})")
 
     weather_menu = re.search(r"^screen\.weather\s*=([^\n]*)", properties, re.MULTILINE)
-    for opt in ("CLOUDS_FRONT_FREQUENCY",):
+    for opt in ("CLOUDS_FRONT_FREQUENCY", "BIOME_WEATHER_VARIATION"):
         if not weather_menu or opt not in weather_menu[1].split():
             errors.append(f"missing from screen.weather: {opt}")
         if f"option.{opt}.comment" not in lang:

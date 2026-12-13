@@ -55,7 +55,7 @@ const CloudProfile profile_cumulonimbus = CloudProfile(
     vec3(0.94, 0.90, 0.49), vec3(0.11, 0.04, 0.50)
 );
 
-// Minecraft precipitation, local biome response and the trailing deck
+// Minecraft precipitation and the trailing deck
 const CloudProfile profile_showers = CloudProfile(
     vec4(0.54, 0.80, 0.38, 0.68), vec4(0.97, 1.04, 0.75, 0.98),
     vec3(0.00, 0.00, 0.54), vec3(0.06, 0.12, 0.20)
@@ -65,9 +65,18 @@ const CloudProfile profile_rain = CloudProfile(
     vec3(0.00, 0.00, 0.52), vec3(0.00, 0.00, 0.00)
 );
 const CloudProfile profile_thunder = CloudProfile(
-    vec4(0.72, 0.98, 0.60, 0.44), vec4(1.12, 1.14, 0.72, 0.95),
+    vec4(0.80, 1.00, 0.64, 0.44), vec4(1.12, 1.14, 0.72, 0.95),
     vec3(1.00, 1.00, 0.42), vec3(0.00, 0.00, 0.00)
 );
+// Region controls. Frequency is in texture repeats per Minecraft block.
+// The first range fades dry air out as humidity rises, the second fades
+// cold air out as temperature rises. The regions share one sky and tower
+// profile, so only .low is used from the two regional presets below.
+const float cloud_region_frequency = 0.000012;
+const vec2 region_dry_range = vec2(0.26, 0.44);
+const vec2 region_cold_range = vec2(0.17, 0.36);
+const float region_coverage_limit = 0.12;
+
 const CloudProfile profile_snow = CloudProfile(
     vec4(0.80, 0.96, 0.94, 0.12), vec4(0.90, 0.96, 0.15, 0.78),
     vec3(0.00, 0.00, 0.56), vec3(0.00, 0.00, 0.00)
@@ -80,6 +89,19 @@ const CloudProfile profile_clearing = CloudProfile(
     vec4(0.37, 0.63, 0.22, 0.68), vec4(0.83, 0.95, 0.64, 0.96),
     vec3(0.00, 0.00, 0.56), vec3(0.08, 0.32, 0.70)
 );
+
+// Lower deck during local rain. Scud hangs below the main sheet. The
+// thunderstorm shelf rises over an inflow region with thinner low cloud.
+const float rain_scud_strength = 0.47;
+const float thunder_scud_strength = 0.65;
+const float thunder_shelf_strength = 0.74;
+const float thunder_inflow_thinning = 0.59;
+// Large storm banks outlive small cells passing through them. All four
+// weights are fractions. They do not change Minecraft's weather timer.
+const float thunder_bank_strength = 0.64;
+const float thunder_bank_drift = 0.46;
+const float thunder_shoulder_strength = 0.76;
+const float thunder_base_shelter = 0.84;
 
 // Smooth thresholds for automatic weather. A front needs both a passing
 // pressure wave and warm, humid air. Wet ground alone cannot trigger one.

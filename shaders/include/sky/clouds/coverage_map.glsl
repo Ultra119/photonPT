@@ -9,11 +9,14 @@ const float clouds_coverage_map_distortion = 0.86;
 
 #include "base.glsl"
 
+float clouds_storm_weight() {
+    return rainStrength * smoothstep(0.18, 0.90, clouds_params.convection.x);
+}
+
 float clouds_tower_profile(float convection) {
-    // Broad pyramidal shoulder feeding muscular towering cumulus congestus &
-    // cumulonimbus columns (neither a flat sea nor thin vertical needles).
     float g = linear_step(0.54, 0.98, convection);
-    return g * sqrt(g);
+    // Round off the tips of embedded updrafts without capping their height.
+    return mix(g * sqrt(g), cubic_smooth(g), clouds_storm_weight());
 }
 
 // Evaluates the horizontal mesoscale weather field at planet-tangent position pos (m):
@@ -21,12 +24,28 @@ float clouds_tower_profile(float convection) {
 //   .y = convective potential / vertical genus [0, 1]
 vec2 clouds_local_weather_field(vec2 pos) {
     vec2 drift = clouds_wind * world_age;
-    pos += cameraPosition.xz * CLOUDS_SCALE + drift;
-
     float size = CLOUDS_VOLUMETRIC_SIZE;
-    float stratus = clouds_params.low_shape.z;
-    float development = clouds_params.low_shape.w;
+    vec4 low = clouds_params.low_shape;
+#ifdef BIOME_WEATHER_VARIATION
+    // Sample the region before advection. The air mass crosses stationary
+    // climate zones without changing the synoptic profile of the whole sky.
+    vec2 climate = cloud_region(noisetex, camera_world_xz() + pos * rcp(CLOUDS_SCALE));
+    vec2 weights = cloud_region_weights(climate) * smoothstep(0.0, 1.0, rainStrength);
+    float bias = clamp(
+        0.32 * (climate.x - 0.5) - 0.10 * (climate.y - 0.43),
+        -region_coverage_limit, region_coverage_limit
+    );
+    low.xy = clamp01(low.xy * (1.0 + bias));
+    vec4 regional_deck = profile_arid.low * weights.x + profile_snow.low * weights.y;
+    regional_deck.xy *= CLOUDS_VOLUMETRIC_COVERAGE;
+    low = low * (1.0 - weights.x - weights.y) + regional_deck;
+    low.xy = clamp01(low.xy);
+#endif
+    pos += camera_world_xz() * CLOUDS_SCALE + drift;
+    float stratus = low.z;
+    float development = low.w;
     float convective = clouds_params.convection.x;
+    float storm = clouds_storm_weight();
     float front_contrast = clouds_params.convection.z;
 
     // 1. The moisture front travels more slowly than individual clouds.
@@ -70,10 +89,11 @@ vec2 clouds_local_weather_field(vec2 pos) {
     float cap = smoothstep(0.33, 0.74, region.z + 0.30 * (front_band - 0.5));
     float convection = mix(0.12, 0.32 + 0.22 * cap, billow);
     float core = 0.0;
+    float bank_cover = 0.0;
     if (convective > 0.0) {
         vec2 updraft_pos = (pos - 0.14 * drift) * (0.0000018 / size);
-        vec2 updraft_n = textureLod(noisetex, updraft_pos + 0.31, 0.0).xy;
-        float lift = dot(updraft_n, vec2(0.62, 0.38));
+        vec4 updraft_n = textureLod(noisetex, updraft_pos + 0.31, 0.0);
+        float lift = dot(updraft_n.xy, vec2(0.62, 0.38));
         vec2 limits = clouds_params.organization.xy;
         float region_lift = smoothstep(
             limits.x, limits.y, lift + 0.15 * (front_band - 0.5)
@@ -84,6 +104,24 @@ vec2 clouds_local_weather_field(vec2 pos) {
         float bank_support = smoothstep(0.40, 0.70, mix(bank.z, cells, 0.32));
         core = region_lift * local_lift * bank_support * smoothstep(0.0, 0.42, convective);
         convection = mix(convection, 1.0, core);
+        if (storm > 0.0) {
+            // One broad reservoir feeds several billows. It travels slowly
+            // across the wind, while individual cells keep their own motion.
+            vec2 belt = pos - (1.0 - thunder_bank_drift) * drift;
+            belt -= 0.48 * clouds_wind_dir * dot(belt, clouds_wind_dir);
+            vec2 supply = textureLod(noisetex, belt * (0.00000074 / size) + 0.61, 0.0).xy;
+            bank_cover = smoothstep(0.20, 0.59, 0.66 * supply.x + 0.34 * front_band);
+
+            // The broad shoulder and the strongest plumes have different
+            // footprints. Vary their maturity across the system so that the
+            // entire ridge cannot hit the same height at once.
+            float maturity = smoothstep(0.24, 0.70, 0.58 * updraft_n.w + 0.42 * supply.y);
+            float shoulder = region_lift * smoothstep(0.25, 0.65, bank.z + 0.12 * moisture);
+            float ridge = 0.48 + 0.31 * maturity + 0.12 * billow;
+            float plume = mix(0.83, 1.0, smoothstep(0.14, 0.61, maturity + 0.32 * lift_field));
+            float grouped = mix(convection, max(convection, ridge), shoulder * thunder_shoulder_strength);
+            convection = mix(convection, mix(grouped, plume, core), storm);
+        }
     }
 
     // 4. Cumulus / frontal coverage
@@ -98,7 +136,7 @@ vec2 clouds_local_weather_field(vec2 pos) {
             smoothstep(0.24, 0.86, regional),
             0.62 * front_contrast
         );
-        float base_cov = mix(clouds_params.low_shape.x, clouds_params.low_shape.y, regional);
+        float base_cov = mix(low.x, low.y, regional);
         coverage_cu = clamp01((shape + base_cov - 1.0) / max(base_cov, eps));
     }
 
@@ -106,9 +144,9 @@ vec2 clouds_local_weather_field(vec2 pos) {
     float coverage_st = 0.0;
     if (stratus > eps) {
         coverage_st = cubic_smooth(linear_step(
-            0.90 - clouds_params.low_shape.x,
+            0.90 - low.x,
             1.0,
-            2.0 * region.x * clouds_params.low_shape.y
+            2.0 * region.x * low.y
         ));
         vec2 p3 = (0.000026 / size) * pos;
         coverage_st *= 0.50 + linear_step(0.30, 0.60, textureLod(noisetex, p3, 0.0).w);
@@ -119,6 +157,8 @@ vec2 clouds_local_weather_field(vec2 pos) {
     // thin edges smooth in the fast shadow and full camera marches alike.
     float local_sheet = stratus + stratus * (1.0 - stratus) * (2.0 * front_band - 1.0);
     float coverage = mix(coverage_cu, coverage_st, local_sheet);
+    float deck = thunder_bank_strength * (0.54 + 0.46 * bank_cover) * low.y;
+    coverage = mix(coverage, max(coverage, deck), storm * (0.46 + 0.54 * bank_cover));
     coverage = mix(coverage, 1.0, 0.72 * core * min(CLOUDS_VOLUMETRIC_COVERAGE, 1.0));
     return vec2(clamp01(coverage), clamp01(convection));
 }

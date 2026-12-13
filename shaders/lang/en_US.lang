@@ -74,7 +74,8 @@ option.END_GLOW.comment                = Wavery glowing effect in the End. Requi
 
 # Weather
 option.RANDOM_WEATHER_VARIATION            = Random Variation
-option.BIOME_WEATHER_VARIATION             = Biome-based Variation
+option.BIOME_WEATHER_VARIATION             = Regional Clouds and Biome Fog
+option.BIOME_WEATHER_VARIATION.comment     = Shapes clouds using persistent climate regions in world space. The player's biome affects local fog. Regions are procedural and may cross Minecraft biome boundaries.
 option.WEATHER_TEMPERATURE_BIAS            = Temperature Bias
 option.WEATHER_HUMIDITY_BIAS               = Humidity Bias
 option.WEATHER_WIND_BIAS                   = Windiness Bias

@@ -87,7 +87,7 @@ void main() {
     uv = gl_MultiTexCoord0.xy;
 
 #if defined WORLD_OVERWORLD
-    clouds_params = get_clouds_parameters(get_weather());
+    clouds_params = get_clouds_parameters();
     float overcast = get_overcast_factor(clouds_params);
 
     vec3 clear_sun_color = get_sun_exposure() * get_sun_tint();
@@ -117,7 +117,7 @@ void main() {
     sky_color = (tau * 1.15) * mix(sky_zenith, sky_mid, 0.35);
     sky_color = mix(
         sky_color,
-        apply_overcast_sky_color(sky_color, tau * get_weather_color(), overcast),
+        apply_overcast_sky_color(sky_color, tau * get_rain_color(), overcast),
         0.35 * rainStrength
     );
 

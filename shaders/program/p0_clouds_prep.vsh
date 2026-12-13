@@ -85,8 +85,7 @@ vec3 calculate_sun_direction() {
 void main() {
     uv = gl_MultiTexCoord0.xy;
 
-    Weather weather = get_weather();
-    clouds_params = get_clouds_parameters(weather);
+    clouds_params = get_clouds_parameters();
 
 #ifndef IS_IRIS
     sun_dir_fixed = calculate_sun_direction();
