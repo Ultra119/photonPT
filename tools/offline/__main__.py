@@ -37,6 +37,8 @@ def arguments():
     p.add_argument("--weather", choices=["clear", "rain", "thunder"])
     p.add_argument("--frames", type=int, default=1)
     p.add_argument("--step", type=int, default=100, help="ticks between captures")
+    p.add_argument("--move", type=float, nargs=3, metavar=("DX", "DY", "DZ"),
+                   help="camera displacement in blocks per capture")
     args = p.parse_args()
     scenes = json.loads((SCENES / (args.suite + ".json")).read_text(encoding="utf8"))
     by_name = {s["name"]: s for s in scenes}
@@ -48,8 +50,10 @@ def arguments():
         p.exit()
     if not args.output or args.output.exists():
         p.error("--output must specify a new directory")
-    if min(*args.size, args.samples, args.frames, args.step) < 1 or math.prod(args.size) > 4096**2:
+    if min(*args.size, args.samples, args.frames) < 1 or math.prod(args.size) > 4096**2:
         p.error("use positive counts and dimensions, at most 16 megapixels")
+    if args.step < 0 or (args.move and not all(map(math.isfinite, args.move))):
+        p.error("use nonnegative tick steps and finite camera displacements")
     if not 0 < args.fov < 180 or not 0 < args.exposure < math.inf or (args.time or 0) < 0:
         p.error("invalid fov, exposure or world time")
     if args.camera and (not all(map(math.isfinite, args.camera)) or abs(args.camera[4]) > 90):
@@ -66,7 +70,11 @@ def arguments():
                 scene[key] = getattr(args, key)
         for i in range(args.frames):
             label = name if args.frames == 1 else f"{name}-{i:04}"
-            selected.append(dict(scene, name=label, time=scene["time"] + i * args.step))
+            camera = scene["camera"].copy()
+            if args.move:
+                for axis, delta in enumerate(args.move):
+                    camera[axis] += i * delta
+            selected.append(dict(scene, name=label, time=scene["time"] + i * args.step, camera=camera))
     if args.compare:
         old = json.loads((args.compare / "results.json").read_text(encoding="utf8"))
         if old["suite"] != args.suite or any(s not in old["scenes"] for s in selected):
@@ -82,7 +90,7 @@ def main():
     out = args.output
     out.mkdir(parents=True)
     renderer = Renderer(source)
-    report = dict(suite=args.suite, renderer=renderer.name, defines=args.define,
+    report = dict(suite=args.suite, renderer=renderer.name, defines=args.define, frames=args.frames,
                   shader_sha256=hashlib.sha256(source.encode()).hexdigest(), scenes=scenes, results={})
     print(args.suite, renderer.name, flush=True)
     try:

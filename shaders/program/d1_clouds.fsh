@@ -219,18 +219,19 @@ void main() {
         /* use_klein_nishina_phase */ false
     );
 
-    // Spatial blue-noise seed from STBN + golden-ratio R1 sequence along the
-    // checkerboard cycle so stationary Fibonacci accumulation cancels grain
-    // at O(1/N) instead of leaving frozen Monte Carlo stipple.
-    float blue_seed = texelFetch(stbn_tex, ivec3(checkerboard_pos & 63, 0), 0).r;
-    float dither = r1(frameCounter / checkerboard_area, blue_seed);
+    // Independent dimensions for view, solar and skylight samples, all from
+    // the same STBN fetch. Advance once per visit to this checkerboard pixel.
+    vec3 blue_seed = texelFetch(stbn_tex, ivec3(checkerboard_pos & 63, 0), 0).rgb;
+    int cycle = frameCounter / checkerboard_area;
+    float dither = r1(cycle, blue_seed.r);
 
     CloudsResult result = draw_clouds(
         ray_origin,
         ray_dir,
         clear_sky,
         distance_to_terrain,
-        dither
+        dither,
+        r2(cycle, blue_seed.gb)
     );
 
     clouds.xyz = result.scattering.xyz;

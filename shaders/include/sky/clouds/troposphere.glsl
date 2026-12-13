@@ -54,12 +54,10 @@ vec3 troposphere_shape_coord(vec3 world_pos, vec2 wind_off) {
 
 vec2 troposphere_column(vec2 pos) {
 #if defined CLOUDS_USE_LOCAL_COVERAGE_MAP
-    vec2 map_uv = project_clouds_coverage_map(pos);
-    if (clamp01(map_uv) == map_uv) {
-        return textureLod(colortex8, map_uv, 0.0).zw;
-    }
-#endif
+    return sample_clouds_coverage_map(pos);
+#else
     return clouds_local_weather_field(pos);
+#endif
 }
 
 // Measure altitude above the tangent plane at cloud base without catastrophic
@@ -582,7 +580,8 @@ CloudsResult draw_troposphere_clouds(
     vec3 ray_dir,
     vec3 clear_sky,
     float distance_to_terrain,
-    float dither
+    float dither,
+    vec2 light_dither
 ) {
     if (clouds_params.low_shape.y < eps) {
         return clouds_not_hit;
@@ -844,12 +843,10 @@ CloudsResult draw_troposphere_clouds(
         float weight = transmittance * (1.0 - step_trans);
 
 #ifdef PROGRAM_DEFERRED0
-        const vec2 jitter = vec2(0.5);
         const uint light_steps = 3u;
 #else
-        vec2 jitter = fract(
-            vec2(dither, 1.0 - dither) + float(i) * vec2(0.61803399, 0.41421356)
-        );
+        // A different number of empty view steps must not rephase the
+        // lighting probes across an entire cloud face during camera motion.
         uint light_steps = transmittance > 0.25
             ? uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS)
             : min(uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS), 2u);
@@ -865,7 +862,7 @@ CloudsResult draw_troposphere_clouds(
         float first_light_step = light_span / max(float(CLOUDS_VOLUMETRIC_LIGHTING_STEPS), 1.0);
         float light_end_density;
         float light_depth = clouds_troposphere_optical_depth(
-            pos, to_light, jitter.x, light_steps, first_light_step, light_end_density
+            pos, to_light, light_dither.x, light_steps, first_light_step, light_end_density
         );
         float overhead_rem = max0(col_top - height - 700.0);
         light_depth += 0.30 * light_end_density * overhead_rem / max(to_light.y, 0.35);
@@ -891,7 +888,7 @@ CloudsResult draw_troposphere_clouds(
             * float(CLOUDS_VOLUMETRIC_AMBIENT_STEPS > 0)
             * float(transmittance > 0.25);
         if (amb_blend > 0.01) {
-            float probe_dz = 0.16 * clouds_params.geometry.y * (0.65 + 0.35 * jitter.y);
+            float probe_dz = 0.16 * clouds_params.geometry.y * (0.65 + 0.35 * light_dither.y);
             float sky_probe = clouds_troposphere_density_fast(
                 pos + vec3(0.0, probe_dz, 0.0),
                 height + probe_dz

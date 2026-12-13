@@ -1,21 +1,27 @@
 // Appended to the pack's resolved cloud lighting, coverage and shadow stages.
-// The cache uses the same channel layout and RGBA8 quantization as colortex8.
+// The adapter selects the normalized colortex8 format from the pack.
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) buffer Output { vec4 pixels[]; };
 uniform int stage_id, samples;
 uniform ivec2 resolution;
-uniform ivec2 reference_camera;
+uniform vec2 reference_camera;
 uniform float half_width, exposure;
 uniform vec3 forward, right, up;
+uniform sampler2D cloud_seeds;
 
 void main() {
     setup_clouds();
     int i = int(gl_GlobalInvocationID.x);
-    if (stage_id == 4) {
+    if (stage_id == 4 || stage_id == 5) {
         // Fixed world points. Use the test input to construct the ray offset
         // independently of the shader's camera origin reconstruction.
-        ivec2 point = (ivec2(i % 128, i / 128) - 64) * 128;
-        vec2 rel = vec2(point - reference_camera) * CLOUDS_SCALE;
+        // The cache probe stays inside the finest grid at every supported scale.
+        ivec2 point = (ivec2(i % 128, i / 128) - 64) * (stage_id == 4 ? 128 : 5);
+        vec2 rel = (vec2(point) - reference_camera) * CLOUDS_SCALE;
+        if (stage_id == 5) {
+            pixels[i] = vec4(troposphere_column(rel), 0.0, 0.0);
+            return;
+        }
         vec2 column = clouds_local_weather_field(rel);
         vec2 xz = camera_world_xz() + rel / CLOUDS_SCALE;
         vec4 base = clouds_base_field(noisetex, xz, world_age, rainStrength);
@@ -45,11 +51,15 @@ void main() {
     vec3 dir = normalize(forward + pos.x * right - pos.y * up);
     vec3 eye = vec3(0.0, planet_radius + CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL), 0.0);
     vec3 sky = atmosphere_scattering(dir, sun_color, sun_dir, moon_color, moon_dir, false);
-    float offset = fract(sin(dot(xy, vec2(15.2, 7.3))) * 24583.0);
+    vec3 seed = texelFetch(cloud_seeds, ivec2(xy) & 63, 0).rgb;
     vec4 color = vec4(0.0);
     for (int j = 0; j < samples; ++j) {
-        float dither = (float(j) + offset) / float(samples);
+        float dither = r1(j, seed.r);
+    #ifdef SPLIT_CLOUD_DITHER
+        CloudsResult c = draw_clouds(eye, dir, sky, -1.0, dither, r2(j, seed.gb));
+    #else
         CloudsResult c = draw_clouds(eye, dir, sky, -1.0, dither);
+    #endif
         color += vec4(c.scattering.rgb + sky * c.transmittance, 1.0 - c.transmittance);
     }
     color /= float(samples);

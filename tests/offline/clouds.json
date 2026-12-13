@@ -6,6 +6,7 @@
   {"name": "base", "time": 53400, "weather": "thunder", "camera": [0, 175, 0, 100, -12]},
   {"name": "edge", "time": 629400, "weather": "thunder", "camera": [0, 175, 0, 100, -12]},
   {"name": "tops", "time": 197400, "weather": "thunder", "camera": [0, 500, 0, 100, -4]},
+  {"name": "shadow-flight", "time": 197400, "weather": "thunder", "camera": [-470, 500, -80, 100, -2]},
   {"name": "ridge", "time": 1541400, "weather": "thunder", "camera": [0, 500, 0, 100, -4]},
   {"name": "inside", "time": 629400, "weather": "thunder", "camera": [0, 500, 0, 100, -4]}
 ]

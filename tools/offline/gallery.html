@@ -18,14 +18,16 @@ button:hover { background:#39516c }
 button[aria-pressed="true"] { color:#142539; background:#cce4fb }
 figure { position:relative; margin:0; border-radius:10px; overflow:hidden; user-select:none }
 img { display:block; width:100% }
-#split, input { position:absolute; inset:0; width:100%; height:100%; margin:0 }
+#split, #split input { position:absolute; inset:0; width:100%; height:100%; margin:0 }
 #old { clip-path:inset(0 calc(100% - var(--p)) 0 0) }
 #bar { position:absolute; top:0; bottom:0; left:var(--p); width:2px; background:white }
 #bar:after { content:"‹  ›"; white-space:pre; position:absolute; top:50%; transform:translate(-50%,-50%);
     font:bold 18px/34px sans-serif; background:white; color:#142539; width:34px; text-align:center; border-radius:50% }
 b { position:absolute; top:12px; left:12px; background:#071321ba; padding:4px 12px; border-radius:4px }
 #after { left:auto; right:12px }
-input { opacity:0; cursor:ew-resize; touch-action:pan-y }
+#split input { opacity:0; cursor:ew-resize; touch-action:pan-y }
+#timeline input { flex:1; accent-color:#cce4fb }
+#counter { font-variant-numeric:tabular-nums }
 figure:focus-within { outline:2px solid #deefff }
 section { margin:14px 0 }
 aside button { font-size:13px }
@@ -43,6 +45,11 @@ footer { border-top:1px solid #35475b; color:#92abc8; padding-top:12px; font-siz
 <input type="range" min="0" max="100" value="45" aria-label="Доля исходного кадра">
 </div>
 </figure>
+<section id="timeline" hidden>
+<button id="play">Воспроизвести</button>
+<input id="seek" type="range" min="0" value="0" aria-label="Кадр">
+<small id="counter"></small>
+</section>
 <section><div id="meta"></div>
 <aside hidden><button value="100">До</button><button value="50">Поровну</button><button value="0">После</button></aside>
 </section>
@@ -52,9 +59,13 @@ footer { border-top:1px solid #35475b; color:#92abc8; padding-top:12px; font-siz
 <script>
 const $ = id => document.getElementById(id);
 const run = JSON.parse($('data').textContent);
-const nav = document.querySelector('nav'), slider = document.querySelector('input');
+const nav = document.querySelector('nav'), slider = document.querySelector('#split input');
+const frames = run.frames || 1;
+let start = 0, timer;
+$('timeline').hidden = frames === 1;
+$('seek').max = frames - 1;
 const labels = {tops:'Вершины',ridge:'Гряда',inside:'Внутри грозы',base:'Основание',edge:'Край слоя',
-    shelf:'Шкваловый ворот',thunder:'Гроза',rain:'Дождь',clear:'Ясно'};
+    shelf:'Шкваловый ворот',thunder:'Гроза',rain:'Дождь',clear:'Ясно','shadow-flight':'В тени'};
 $('title').textContent = 'Photon  /  ' + run.suite;
 $('info').textContent = run.scenes[0].size.join(' × ') + '   ·   ' + run.renderer;
 $('split').hidden = document.querySelector('aside').hidden = !run.comparison;
@@ -66,25 +77,41 @@ function position(n) {
     $('after').hidden = n > 82;
 }
 function show(i) {
+    start = i - i % frames;
+    $('seek').value = i % frames;
+    $('counter').textContent = (i % frames + 1) + ' / ' + frames;
     const s = run.scenes[i];
     $('new').src = s.name + '.png';
     if (run.comparison) $('old').src = 'before/' + s.name + '.png';
     $('meta').textContent = [s.name, '/weather ' + s.weather, '/time set ' + s.time,
-        'XYZ ' + s.camera.slice(0,3).join(' '), 'Yaw ' + s.camera[3] + '°',
+        'XYZ ' + s.camera.slice(0,3).map(x => +x.toFixed(3)).join(' '), 'Yaw ' + s.camera[3] + '°',
         'Pitch ' + s.camera[4] + '°', 'FOV по горизонтали ' + s.fov + '°'].join('  ·  ');
-    Array.from(nav.children).forEach((b,j) => b.setAttribute('aria-pressed', i === j));
+    Array.from(nav.children).forEach((b,j) => b.setAttribute('aria-pressed', start === j * frames));
 }
 run.scenes.forEach((s,i) => {
+    if (i % frames) return;
+    const name = frames === 1 ? s.name : s.name.replace(/-\d+$/, '');
     const button = document.createElement('button');
-    button.textContent = labels[s.name] || s.name;
+    button.textContent = labels[name] || name;
     button.onclick = () => show(i);
     nav.append(button);
 });
+function pause() {
+    clearInterval(timer);
+    timer = null;
+    $('play').textContent = 'Воспроизвести';
+}
+$('seek').oninput = () => { pause(); show(start + +$('seek').value); };
+$('play').onclick = () => {
+    if (timer) return pause();
+    $('play').textContent = 'Пауза';
+    timer = setInterval(() => show(start + (+$('seek').value + 1) % frames), 1000 / 16);
+};
 slider.oninput = () => position(+slider.value);
 document.querySelectorAll('aside button').forEach(b => b.onclick = () => position(+b.value));
 document.onkeydown = e => {
-    if (!e.ctrlKey && !e.altKey && !e.metaKey && /^[1-9]$/.test(e.key) && +e.key <= run.scenes.length)
-        show(+e.key - 1);
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && /^[1-9]$/.test(e.key) && +e.key <= nav.children.length)
+        show((+e.key - 1) * frames);
 };
 show(0);
 position(+slider.value);

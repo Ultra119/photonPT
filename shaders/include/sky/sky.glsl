@@ -268,7 +268,7 @@ vec4 get_clouds_and_aurora(
         0.0, planet_radius + (eyeAltitude - SEA_LEVEL) * CLOUDS_SCALE, 0.0
     );
     CloudsResult result
-        = draw_clouds(air_viewer_pos, ray_dir, clear_sky, -1.0, dither);
+        = draw_clouds(air_viewer_pos, ray_dir, clear_sky, -1.0, dither, vec2(0.5));
 
     // Lightning flash
     result.scattering.rgb += LIGHTNING_FLASH_UNIFORM * lightning_flash_intensity

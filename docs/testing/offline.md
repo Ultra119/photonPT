@@ -27,6 +27,10 @@ With `--verify`, the cloud suite checks 16,384 world points under four
 weather states from four camera/biome configurations, including an Iris
 origin shift. It checks the cloud-base bounds and fails on any change in
 coverage, growth, relative base height or local rain weight at a fixed point.
+The second check bakes the coverage cache again for each of five camera
+positions during a frozen thunderstorm. It reads the same world points via
+`troposphere_column` in the finest grid. A maximum coverage or growth change
+above 0.00002 fails the check. The surrounding grids blend with distance.
 Use `python3 tests/offline/smoke.py` for a small end-to-end replay test.
 It also checks that a comparison with a different camera is rejected.
 
@@ -56,9 +60,16 @@ render all. A named scene supplies defaults for overrides.
 ```sh
 # Track one moving front in 5-second steps at normal tick speed.
 bash tools/offline/run.sh clouds --only shelf --frames 6 --step 100 --output "$run/sequence"
+# Fly past a shadowed tower at fixed world time. Move in blocks per frame.
+bash tools/offline/run.sh clouds --only shadow-flight --step 0 --move -0.5 0 -0.09 --frames 48 --size 448 252 --samples 32 --exposure 0.8 --fov 64 --output "$run/flight"
 # A custom daylight cross-section and a pack option override.
 bash tools/offline/run.sh clouds --only base --time 53400 --weather thunder --camera 0 175 0 100 -12 --fov 100 --define '!CLOUD_SHADOWS' --output "$run/no-shadow"
 ```
+
+Open the flight gallery and press **Воспроизвести** for a loop at 16 fps.
+Scrub to pause on a frame. Repeat with `--compare "$run/flight"` and a
+new output directory to inspect the same motion with the comparison slider.
+For movement tests, keep `--step 0` to separate camera motion from advection.
 
 Use `--define` repeatedly for shadercheck overrides. To render a saved
 checkout, point `SHADER_ROOT` at its `shaders` directory. Both the GLSL and
@@ -75,7 +86,9 @@ actual frames before judging a change.
 The cloud adapter resolves the pack with `tools/shadercheck/check.py` and
 reuses the daytime lighting setup from `deferred1.vsh`, coverage map, shadow
 march, filter and `draw_clouds` in a compute shader. It binds noise.png,
-the two cloud volumes and the atmosphere LUT. The camera, celestial
+the two cloud volumes, STBN slice zero and the atmosphere LUT. The adapter
+matches the pack's RGBA8 or RGBA16 UNORM cache precision. Each image starts
+the same per-pixel sample sequence and averages it without history. The camera, celestial
 directions, local biome values, wetness and lighting uniforms are synthetic.
 Wetness follows the selected precipitation immediately. Fixed exposure and
 a simple display transform make comparisons repeatable. There is no terrain,

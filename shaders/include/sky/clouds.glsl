@@ -10,7 +10,8 @@ CloudsResult draw_clouds(
     vec3 ray_dir,
     vec3 clear_sky,
     float distance_to_terrain,
-    float dither
+    float dither,
+    vec2 light_dither
 ) {
     CloudsResult result = clouds_not_hit;
     float r = length(air_viewer_pos);
@@ -21,7 +22,8 @@ CloudsResult draw_clouds(
         ray_dir,
         clear_sky,
         distance_to_terrain,
-        dither
+        dither,
+        light_dither
     );
     if (result.transmittance < 1e-3 && r < troposphere_bottom()
         && length(air_viewer_pos + ray_dir * result.apparent_distance)

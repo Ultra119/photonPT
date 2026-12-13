@@ -29,7 +29,7 @@ def source(defines):
     body = text.split("void main() {", 1)[1].rsplit("}", 1)[0]
     body = body.replace("ivec2(gl_FragCoord.xy)", "xy").replace("return;", "return cloud_map;")
     return "\n".join([
-        vertex, camera,
+        vertex, camera, check.resolve(SHADERS / "include/utility/random.glsl"),
         """
         uniform sampler3D shape_vol;
         uniform sampler3D detail_vol;
@@ -43,6 +43,8 @@ def source(defines):
         "#define PROGRAM_PREPARE1", shadows,
         "vec4 filter_shadow(vec2 uv, ivec2 xy) { vec4 cloud_map;",
         body, "return cloud_map; }",
+        # Keep comparisons against checkouts with a single dither argument.
+        "#define SPLIT_CLOUD_DITHER" if "vec2 light_dither" in clouds else "",
         Path(__file__).with_suffix(".comp").read_text(),
     ])
 
@@ -97,12 +99,24 @@ class Suite:
         assets = SHADERS / "image"
         noise = read_png(assets / "noise.png", alpha=True)
         renderer.texture("noisetex", noise.shape[1::-1], noise.tobytes(), repeat=True)
+        # d1_clouds.fsh seeds the checkerboard cycle from slice zero.
+        with (assets / "stbn_64.dat").open("rb") as mask:
+            renderer.texture("cloud_seeds", (64, 64), mask.read(64 * 64 * 4))
         for name, size in (("shape", 128), ("detail", 64)):
             data = (assets / f"cloud_{name}.dat").read_bytes()
             renderer.texture(name + "_vol", (size,) * 3, data, repeat=True)
         lut = (assets / "atmosphere/scattering.dat").read_bytes()
         renderer.texture("depthtex0", (32, 64, 32), lut, components=3, dtype="f2")
-        self.cache = renderer.texture("colortex8", (512, 512))
+        buffers = (SHADERS / "include/buffers.glsl").read_text()
+        fmt = re.search(r"\bcolortex8Format\s*=\s*(\w+)\s*;", buffers)[1]
+        self.cache_max = {"RGBA8": 255, "RGBA16": 65535}[fmt]
+        self.cache = renderer.texture("colortex8", (512, 512), dtype="f4")
+
+    def bake(self, stage):
+        data = self.renderer.dispatch(512 * 512, stage_id=stage)
+        # Reproduce UNORM storage before the following pass bilinearly filters it.
+        data = np.rint(data.clip(0, 1) * self.cache_max) / self.cache_max
+        self.cache.write(data.astype("f4", copy=False).tobytes())
 
     def verify(self):
         """A moving camera or a local biome change must not reshape distant clouds."""
@@ -126,15 +140,33 @@ class Suite:
                 else:
                     np.testing.assert_array_equal(field, reference,
                                                   err_msg=f"Camera drift at {x}, {z} in {rain}, {thunder}")
-        return {"world_points": 128 * 128, "views": len(views), "weather_states": 4, "max_drift": 0}
+
+        # Rebuild the actual cache on both sides of texel and world-origin
+        # crossings. The raw field above cannot catch a camera-relative grid.
+        set_weather(r, {"time": 197400, "weather": "thunder"})
+        moves = [(0, 0), (0.25, -0.5), (0, 4), (7, -9), (-16, 17)]
+        reference = None
+        drift = 0.0
+        for x, z in moves:
+            set_camera(r, {"camera": [x, 500, z, 100, -2], "fov": 64})
+            self.bake(0)
+            field = r.dispatch(128 * 128, stage_id=5, reference_camera=(x, z))
+            if reference is None:
+                reference = field
+                if np.ptp(field[:, :2], axis=0).min() == 0:
+                    raise AssertionError("Empty or constant weather probe")
+            drift = max(drift, float(np.max(np.abs(field - reference))))
+        if drift > 2e-5:
+            raise AssertionError(f"Cloud coverage cache drifted by {drift} during camera motion")
+        return {"world_points": 128 * 128, "views": len(views), "weather_states": 4,
+                "max_drift": 0, "cache_views": len(moves), "max_cache_drift": drift}
 
     def render(self, scene):
         r = self.renderer
         set_camera(r, scene)
         set_weather(r, scene)
         for stage in range(3):
-            data = r.dispatch(512 * 512, stage_id=stage)
-            self.cache.write(np.rint(data.clip(0, 1) * 255).astype("u1").tobytes())
+            self.bake(stage)
         width, height = scene["size"]
         data = r.dispatch(width * height, stage_id=3, resolution=(width, height),
                           samples=scene["samples"], exposure=scene["exposure"])

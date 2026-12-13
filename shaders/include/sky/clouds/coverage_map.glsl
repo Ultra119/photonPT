@@ -1,11 +1,9 @@
 #if !defined INCLUDE_SKY_CLOUDS_COVERAGE_MAP
 #define INCLUDE_SKY_CLOUDS_COVERAGE_MAP
 
-// Distance covered by the mesoscale cloud weather map on each axis (m).
-// 360 km span (180 km radius) extends past our 100+ km volumetric cloud horizon
-// so distant cloud ridges and storm fronts stay coherent all the way to the rim.
-const float clouds_coverage_map_scale = 3.6e5;
-const float clouds_coverage_map_distortion = 0.86;
+// Four 256² clipmap levels in the BA channels of colortex8. The grid
+// spacing is in atmospheric metres. The shadow map in RG is independent.
+const vec4 coverage_pitch = vec4(64.0, 160.0, 400.0, 1024.0);
 
 #include "base.glsl"
 
@@ -19,17 +17,17 @@ float clouds_tower_profile(float convection) {
     return mix(g * sqrt(g), cubic_smooth(g), clouds_storm_weight());
 }
 
-// Evaluates the horizontal mesoscale weather field at planet-tangent position pos (m):
+// Absolute horizontal position in atmospheric metres.
 //   .x = low/convective cloud coverage [0, 1]
 //   .y = convective potential / vertical genus [0, 1]
-vec2 clouds_local_weather_field(vec2 pos) {
+vec2 clouds_world_weather_field(vec2 pos) {
     vec2 drift = clouds_wind * world_age;
     float size = CLOUDS_VOLUMETRIC_SIZE;
     vec4 low = clouds_params.low_shape;
 #ifdef BIOME_WEATHER_VARIATION
     // Sample the region before advection. The air mass crosses stationary
     // climate zones without changing the synoptic profile of the whole sky.
-    vec2 climate = cloud_region(noisetex, camera_world_xz() + pos * rcp(CLOUDS_SCALE));
+    vec2 climate = cloud_region(noisetex, pos * rcp(CLOUDS_SCALE));
     vec2 weights = cloud_region_weights(climate) * smoothstep(0.0, 1.0, rainStrength);
     float bias = clamp(
         0.32 * (climate.x - 0.5) - 0.10 * (climate.y - 0.43),
@@ -41,7 +39,7 @@ vec2 clouds_local_weather_field(vec2 pos) {
     low = low * (1.0 - weights.x - weights.y) + regional_deck;
     low.xy = clamp01(low.xy);
 #endif
-    pos += camera_world_xz() * CLOUDS_SCALE + drift;
+    pos += drift;
     float stratus = low.z;
     float development = low.w;
     float convective = clouds_params.convection.x;
@@ -163,19 +161,46 @@ vec2 clouds_local_weather_field(vec2 pos) {
     return vec2(clamp01(coverage), clamp01(convection));
 }
 
-vec2 project_clouds_coverage_map(vec2 pos) {
-    vec2 map_uv = pos * rcp(0.5 * clouds_coverage_map_scale);
-    map_uv /= clouds_coverage_map_distortion * length(map_uv)
-        + (1.0 - clouds_coverage_map_distortion);
-    return map_uv * 0.5 + 0.5;
+vec2 clouds_local_weather_field(vec2 pos) {
+    return clouds_world_weather_field(camera_world_xz() * CLOUDS_SCALE + pos);
 }
 
 vec2 render_clouds_coverage_map(vec2 uv) {
-    vec2 pos = uv * 2.0 - 1.0;
-    pos *= (1.0 - clouds_coverage_map_distortion)
-        / max(1.0 - length(pos) * clouds_coverage_map_distortion, 0.001);
-    pos *= 0.5 * clouds_coverage_map_scale;
-    return clouds_local_weather_field(pos);
+    ivec2 tile = ivec2(uv * 2.0);
+    float pitch = coverage_pitch[tile.x + 2 * tile.y];
+    // Snap before adding wind. Walking moves whole texels through the cache
+    // without changing the weather sampled at their world positions.
+    vec2 origin = floor(camera_world_xz() * CLOUDS_SCALE / pitch) * pitch;
+    vec2 pos = (fract(uv * 2.0) - 0.5) * (256.0 * pitch);
+    return clouds_world_weather_field(origin + pos);
 }
+
+#ifdef CLOUDS_USE_LOCAL_COVERAGE_MAP
+vec2 sample_coverage_level(vec2 pos, int level) {
+    float pitch = coverage_pitch[level];
+    vec2 center = vec2(ivec2(level & 1, level >> 1)) * 0.5 + 0.25;
+    vec2 offset = mod(camera_world_xz() * CLOUDS_SCALE, pitch);
+    vec2 uv = center + (pos + offset) / (512.0 * pitch);
+    return textureLod(colortex8, uv, 0.0).zw;
+}
+
+vec2 sample_clouds_coverage_map(vec2 pos) {
+    // Crossfade before the edge, leaving room for snapping by one cell
+    // and the bilinear footprint. Never filter across adjacent tiles.
+    float radius = max(abs(pos.x), abs(pos.y));
+    const vec4 ends = 126.0 * coverage_pitch;
+    const vec4 starts = 96.0 * coverage_pitch;
+    if (radius > starts.w) {
+        vec2 weather = clouds_local_weather_field(pos);
+        if (radius >= ends.w) return weather;
+        return mix(sample_coverage_level(pos, 3), weather, smoothstep(starts.w, ends.w, radius));
+    }
+    int level = radius < ends.x ? 0 : radius < ends.y ? 1 : radius < ends.z ? 2 : 3;
+    vec2 column = sample_coverage_level(pos, level);
+    if (radius <= starts[level]) return column;
+    float weight = smoothstep(starts[level], ends[level], radius);
+    return mix(column, sample_coverage_level(pos, level + 1), weight);
+}
+#endif
 
 #endif // INCLUDE_SKY_CLOUDS_COVERAGE_MAP
