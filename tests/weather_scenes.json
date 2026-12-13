@@ -1,0 +1,16 @@
+[
+  {"name": "reference", "title": "Automatic · day 8", "time": 193000},
+  {"name": "clear", "title": "Dry air · day 123", "time": 2953000},
+  {"name": "cirrus", "title": "High ice · day 74", "time": 1777000},
+  {"name": "cirrocumulus", "title": "Ice patches · day 116", "time": 2785000},
+  {"name": "cumulus", "title": "Light wind · day 92", "time": 2209000},
+  {"name": "streets", "title": "Windy air · day 90", "time": 2161000},
+  {"name": "stratocumulus", "title": "Broken deck · day 17", "time": 409000},
+  {"name": "stratus", "title": "Cool and humid · day 12", "time": 289000},
+  {"name": "congestus", "title": "Warm front · day 117", "time": 2809000},
+  {"name": "natural-front", "title": "Automatic · day 26", "time": 625000},
+  {"name": "evening", "title": "Low sun · day 26", "time": 635650},
+  {"name": "rain", "title": "Precipitation in the current biome", "time": 193000, "weather": "rain"},
+  {"name": "thunder", "title": "Thunder in the current biome", "time": 193000, "weather": "thunder"},
+  {"name": "clearing", "title": "After rain", "time": 193000, "weather": "clear"}
+]

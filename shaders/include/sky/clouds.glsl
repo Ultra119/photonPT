@@ -23,7 +23,7 @@ CloudsResult draw_clouds(
         distance_to_terrain,
         dither
     );
-    if (result.transmittance < 1e-3 && r < clouds_params.geometry.x
+    if (result.transmittance < 1e-3 && r < troposphere_bottom()
         && length(air_viewer_pos + ray_dir * result.apparent_distance)
             < clouds_cirrus_radius) {
         return result;

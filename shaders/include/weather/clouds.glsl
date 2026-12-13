@@ -1,158 +1,177 @@
 #if !defined INCLUDE_WEATHER_CLOUDS
 #define INCLUDE_WEATHER_CLOUDS
 
+#include "/include/sky/clouds/base.glsl"
 #include "/include/sky/clouds/constants.glsl"
 #include "/include/sky/clouds/parameters.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/weather/core.glsl"
+#include "/include/weather/profiles.glsl"
 
-// Smooth slow synoptic wave driven by world_age so dramatic fronts and
-// cumulonimbus anvils arrive naturally (~15-20% of dry weather) and then give
-// way to calm fair-weather cumulus, layered decks, or clear skies.
-float clouds_synoptic_front(Weather weather) {
+#ifdef IS_IRIS
+uniform float thunderStrength;
+#endif
+
+CloudProfile blend_profiles(CloudProfile a, CloudProfile b, float weight) {
+    return CloudProfile(
+        mix(a.low, b.low, weight),
+        mix(a.body, b.body, weight),
+        mix(a.towers, b.towers, weight),
+        mix(a.high, b.high, weight)
+    );
+}
+
+float clouds_synoptic_front(Weather weather, float age) {
 #ifdef RANDOM_WEATHER_VARIATION
-    const float front_speed = 0.19 * golden_ratio * rcp(600.0);
-    float wave = noise_1d(world_age * front_speed + 19.37);
-    float secondary = noise_1d(world_age * front_speed * 2.13 + 71.11);
-    return clamp01(0.72 * wave + 0.28 * secondary);
+    const float speed = 0.19 * golden_ratio * rcp(600.0);
+    float wave = noise_1d(age * speed + 19.37);
+    float secondary = noise_1d(age * speed * 2.13 + 71.11);
+    return 0.72 * wave + 0.28 * secondary;
 #else
     return clamp01(0.45 + 0.35 * (weather.temperature - 0.5)
-                   + 0.35 * (weather.humidity - 0.5));
+                   + 0.35 * (weather.background_humidity - 0.5));
 #endif
 }
 
-float clouds_stratus_blend(Weather weather) {
-    float cool = dampen(linear_step(0.48, 0.96, 1.0 - weather.temperature));
-    float calm = dampen(1.0 - 0.85 * weather.wind);
-    float rain_sheet = smoothstep(0.25, 0.85, rainStrength);
-    return clamp01(max(cool * calm, 0.72 * rain_sheet));
+float clouds_thunder_strength() {
+#ifdef IS_IRIS
+    return clamp01(thunderStrength);
+#else
+    return 0.0;
+#endif
 }
 
-vec2 clouds_low_coverage(Weather weather, float stratus_blend) {
-    float temp_w = 1.0 - 0.16 * linear_step(0.62, 1.0, weather.temperature);
-    float humid_w = 0.34 * weather.humidity + 0.56 * sqr(weather.humidity);
-    float stratus_sheet = sqr(stratus_blend);
-    vec2 local_var = vec2(-0.12, 0.95) * (0.10 + 0.10 * weather.wind);
+float weather_blend(vec2 edges, float value) {
+    return smoothstep(edges.x, edges.y, value);
+}
 
-    vec2 cov = clamp01(
-        temp_w * humid_w + local_var + 0.34 * stratus_sheet
-        + 0.22 * rainStrength
+CloudProfile dry_cloud_profile(Weather weather, float mixing, float wave) {
+    float humidity = weather.background_humidity;
+    float warmth = weather_blend(warm_range, weather.temperature);
+    float moisture = weather_blend(moist_range, humidity);
+    float breeze = smoothstep(0.42, 0.90, weather.wind);
+
+    // Ice can arrive ahead of the low deck, and can linger above gaps in it.
+    // Its moisture cycle is independent of the surface humidity cycle.
+#ifdef RANDOM_WEATHER_VARIATION
+    float upper = noise_1d(world_age * upper_moisture_speed + 31.43);
+#else
+    float upper = humidity;
+#endif
+    float ice_cover = smoothstep(0.12, 0.78, 0.72 * upper + 0.28 * wave);
+    CloudProfile ice = blend_profiles(
+        profile_cirrus, profile_cirrocumulus,
+        smoothstep(0.34, 0.84, 0.62 * breeze + 0.38 * mixing)
     );
-    return cov * CLOUDS_VOLUMETRIC_COVERAGE;
+    CloudProfile sky = blend_profiles(profile_clear, ice, ice_cover);
+
+    // A shallow inversion favours flat fair-weather puffs. Mixing lifts
+    // the cap, while cool, calm and moist air closes the gaps in the deck.
+    float stable = (1.0 - warmth) * (1.0 - 0.65 * breeze);
+    float growth = humidity + 0.10 * (mixing - 0.5) + 0.08 * (warmth - 0.5);
+    float puffs = weather_blend(fair_cloud_range, growth);
+    sky = blend_profiles(sky, profile_humilis, puffs);
+    sky = blend_profiles(sky, profile_cumulus, weather_blend(inversion_range, growth));
+    float deck = weather_blend(broken_deck_range, humidity + 0.12 * stable);
+    sky = blend_profiles(sky, profile_stratocumulus, deck);
+    float sheet = weather_blend(overcast_range, humidity + 0.16 * stable);
+    sky = blend_profiles(sky, profile_stratus, sheet * (0.35 + 0.65 * stable));
+    sky.high.xy = mix(sky.high.xy, ice.high.xy * ice_cover, 0.76 * (1.0 - sky.low.z));
+
+    // Only warm, moist fronts can mature into deep convection.
+    wave += front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
+    float front = weather_blend(front_range, wave) * warmth * moisture
+        * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
+    CloudProfile storms = blend_profiles(
+        profile_congestus, profile_cumulonimbus, weather_blend(storm_range, wave)
+    );
+    sky = blend_profiles(sky, storms, front);
+    return sky;
 }
 
-float clouds_base_radius(Weather weather) {
-    return planet_radius + clouds_base_altitude(weather, rainStrength);
-}
+CloudProfile get_cloud_profile(Weather weather, float mixing) {
+    float wave = clouds_synoptic_front(weather, world_age);
+    CloudProfile dry = dry_cloud_profile(weather, mixing, wave);
+    float clearing = weather_blend(clearing_range, wetness);
+    dry = blend_profiles(dry, profile_clearing, clearing);
 
-float clouds_cirrus_amount(Weather weather) {
-    float temp_w = 0.60
-        - 0.38 * sqr(linear_step(0.50, 0.90, weather.temperature))
-        + 0.38 * (1.0 - linear_step(0.0, 0.20, weather.temperature));
-    float humid_w = 1.0 - 0.45 * linear_step(0.50, 0.78, weather.humidity);
-    // Clear high-altitude planar cirrus out during rain/thunderstorms so deep
-    // sky and volumetric storm anvils read cleanly without noisy upper bands.
-    float dry_sky = 1.0 - smoothstep(0.15, 0.75, rainStrength);
+    // The first showers break through a patchy deck. Persistent rain
+    // favours nimbostratus. A thunder signal can grow cores within it.
+    float steady = smoothstep(0.25, 0.95, 0.56 * rainStrength + 0.28 * wetness + 0.16 * wave);
+    CloudProfile storm = blend_profiles(profile_showers, profile_rain, steady);
+    storm = blend_profiles(
+        storm, profile_thunder, weather_blend(thunder_range, clouds_thunder_strength())
+    );
 
-    return clamp01(0.52 * temp_w * humid_w) * dry_sky * CLOUDS_CIRRUS_COVERAGE;
-}
-
-float clouds_cirrocumulus_amount(Weather weather) {
-    float temp_w = 1.0 - 0.30 * linear_step(0.50, 1.0, weather.temperature);
-    float humid_w = 0.50 + 0.50 * linear_step(0.40, 1.0, weather.humidity);
-    float wind_w = pow1d5(weather.wind);
-    float dry_sky = 1.0 - smoothstep(0.10, 0.65, rainStrength);
-
-    return 0.78 * dampen(temp_w * humid_w * wind_w) * dry_sky
-        * CLOUDS_CIRROCUMULUS_COVERAGE;
+    // Iris smooths the two precipitation weights independently at biome
+    // boundaries. Use the remainder for regions without local precipitation.
+    float snow = clamp01(biome_may_snow);
+    float rain = clamp01(biome_may_rain);
+    CloudProfile local = blend_profiles(storm, profile_snow, snow / max(rain + snow, eps));
+    local = blend_profiles(profile_arid, local, clamp01(rain + snow));
+    return blend_profiles(dry, local, smoothstep(0.0, 1.0, rainStrength));
 }
 
 float clouds_noctilucent_amount() {
     float intensity = hash1(fract(float(worldDay) * golden_ratio));
-    intensity = linear_step(CLOUDS_NOCTILUCENT_RARITY, 1.0, intensity);
-
-    return dampen(intensity) * CLOUDS_NOCTILUCENT_INTENSITY;
+    float level = max0(intensity - CLOUDS_NOCTILUCENT_RARITY)
+        / max(1.0 - CLOUDS_NOCTILUCENT_RARITY, eps);
+    return dampen(level) * CLOUDS_NOCTILUCENT_INTENSITY;
 }
 
 CloudsParameters get_clouds_parameters(Weather weather) {
     CloudsParameters params;
+#ifdef RANDOM_WEATHER_VARIATION
+    float mixing = noise_1d(world_age * mixing_speed + 113.17);
+#else
+    float mixing = 0.5;
+#endif
+    CloudProfile profile = get_cloud_profile(weather, mixing);
+    vec2 low_cov = clamp01(profile.low.xy * CLOUDS_VOLUMETRIC_COVERAGE);
+    float stratus = profile.low.z;
+    float development = profile.low.w;
+    float base_radius = planet_radius + clouds_base_altitude(weather, rainStrength);
+    float base_depth = clouds_volumetric_thickness * profile.body.x;
 
-    float front_wave = clouds_synoptic_front(weather);
-    float stratus = clouds_stratus_blend(weather);
-    vec2 low_cov = clouds_low_coverage(weather, stratus);
-    float base_radius = clouds_base_radius(weather);
-    float base_depth = clouds_volumetric_thickness
-        * mix(0.72, 1.08, smoothstep(0.30, 0.72, low_cov.y));
-
-    // Broken-sky convective freedom (high in fair/front skies, zero in solid stratus)
-    float development = (1.0 - stratus)
-        * (1.0 - smoothstep(0.54, 0.78, low_cov.x));
-
-    // Dramatic convective fronts, towering cumulus congestus & cumulonimbus anvils:
-    // - Dry weather smoothly cycles between calm fair-weather cumulus and
-    //   towering convective fronts (~35% active at default frequency=1.0).
-    // - Rain/storms spawn embedded thunderheads bursting up through the deck.
-    float freq = CLOUDS_FRONT_FREQUENCY;
-    float freq_shift = (freq - 1.0) * 0.28;
-    float front_gate = smoothstep(
-        0.38 - freq_shift, 0.78 - 0.45 * freq_shift,
-        front_wave + 0.20 * wetness
-    );
-    float air_instability = smoothstep(0.22, 0.72, weather.temperature)
-        * smoothstep(0.22, 0.58, weather.humidity);
-    float open_deck = 1.0 - smoothstep(0.62, 0.92, dot(low_cov, vec2(0.6, 0.4)));
-    float dry_convective = mix(0.20 * air_instability, 1.0, front_gate)
-        * (0.45 + 0.55 * air_instability)
-        * open_deck;
-    float storm_convective = 0.85 * smoothstep(0.15, 0.85, rainStrength)
-        * (0.55 + 0.45 * front_wave);
-    float convective = clamp01(
-        max(dry_convective, storm_convective) * smoothstep(0.0, 0.25, freq)
-    );
-    float anvil = clamp01(smoothstep(0.35, 0.82, convective));
-
-    // Mesoscale front contrast: sweeps open blue corridors alongside dense ridges
-    float front_contrast = development * mix(0.35, 0.90, front_gate);
+    float convective = profile.towers.x;
+    float anvil = profile.towers.y;
+    float threshold = profile.towers.z;
     float wind_shear = (0.14 + 0.12 * anvil) * sqr(weather.wind);
 
-    // Single unified tropospheric shell bounded to active cloud tops with
-    // headroom so neither cumulus peaks nor anvil caps ever clip against the
-    // outer spherical shell boundary.
+    // A single conservative bound for camera, sky map and shadow marches.
     float tower_height = CLOUDS_ANVIL_HEIGHT * convective;
     float peak_base = base_depth * mix(1.85 + 0.95 * development, 1.08, stratus);
-    float max_depth = peak_base * 1.06 + tower_height * (1.06 + 0.08 * anvil);
+    float max_depth = peak_base * 1.06 + tower_height * (1.06 + 0.08 * anvil)
+        + 2.0 * clouds_base_relief;
 
     params.geometry = vec4(base_radius, base_depth, tower_height, max_depth);
     params.low_shape = vec4(low_cov, stratus, development);
-    params.convection = vec4(convective, anvil, front_contrast, wind_shear);
-    params.mid_layer = vec4(0.0);
+    params.convection = vec4(convective, anvil, profile.body.z, wind_shear);
+    float streets = smoothstep(0.28, 0.82, weather.wind) * development;
+    float open_cells = max(mixing, wetness) * (1.0 - rainStrength) * (1.0 - stratus);
+    params.organization = vec4(threshold, threshold + tower_threshold_width, streets, open_cells);
 
-    // Optical & detail parameters:
-    // Real cloud droplets are nearly conservative scatterers even in storms
-    // (omega ~ 0.96-0.99); overly low albedo (<0.9) turns thick undersides
-    // into pitch-black smoke under multi-scattering.
-    float extinction = mix(0.072, 0.044, stratus) * CLOUDS_VOLUMETRIC_DENSITY;
+    float extinction = mix(0.072, 0.044, stratus) * profile.body.y
+        * CLOUDS_VOLUMETRIC_DENSITY;
     float scattering = extinction * mix(1.0, 0.965, rainStrength);
     float wind_torn = linear_step(0.62, 0.90, weather.wind) * (1.0 - stratus);
-    float macro_detail = mix(0.36 * (1.0 + 0.35 * wind_torn), 0.18, sqr(stratus))
-        * CLOUDS_VOLUMETRIC_DETAIL_STRENGTH;
-    float micro_detail = mix(0.36 * (1.0 + 0.40 * wind_torn), 0.22, stratus)
-        * CLOUDS_VOLUMETRIC_DETAIL_STRENGTH;
-    params.optics = vec4(extinction, scattering, macro_detail, micro_detail);
+    float detail = profile.body.w * CLOUDS_VOLUMETRIC_DETAIL_STRENGTH;
+    float macro_detail = mix(0.36 * (1.0 + 0.35 * wind_torn), 0.18, sqr(stratus));
+    float micro_detail = mix(0.36 * (1.0 + 0.40 * wind_torn), 0.22, stratus);
+    params.optics = vec4(extinction, scattering, macro_detail * detail, micro_detail * detail);
 
-    // High-altitude planar clouds & crepuscular rays
-    float cirrus_amt = clouds_cirrus_amount(weather);
-    float cc_amt = clouds_cirrocumulus_amount(weather);
-    float nlc_amt = clouds_noctilucent_amount();
-    float rays_amt = dampen(clamp01(2.0 * weather.humidity))
+    float rays = dampen(clamp01(2.0 * weather.humidity))
         * linear_step(
-            0.38,
-            0.68,
+            0.38, 0.68,
             (1.0 + 0.22 * sqr(stratus)) * dot(low_cov, vec2(0.66, 0.34))
                 + 0.20 * convective
         );
-    params.high_and_rays = vec4(cirrus_amt, cc_amt, nlc_amt, rays_amt);
-
+    params.high_and_rays = vec4(
+        profile.high.x * CLOUDS_CIRRUS_COVERAGE,
+        profile.high.y * CLOUDS_CIRROCUMULUS_COVERAGE,
+        profile.high.z * clouds_noctilucent_amount(),
+        rays
+    );
     return params;
 }
 

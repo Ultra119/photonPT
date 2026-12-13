@@ -83,7 +83,7 @@ vec2 render_cloud_shadow_map(vec2 uv) {
 
 #ifdef CLOUDS_VOLUMETRIC
     if (clouds_params.low_shape.y > eps) {
-        float bottom = clouds_params.geometry.x;
+        float bottom = troposphere_bottom();
         float depth = troposphere_max_depth();
         float first = intersect_sphere(origin, light_dir, bottom).y;
         float last = intersect_sphere(origin, light_dir, bottom + depth).y;

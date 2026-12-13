@@ -23,7 +23,7 @@ flat in vec3 light_color;
 #if defined WORLD_OVERWORLD
 flat in vec3 sun_color;
 flat in vec3 moon_color;
-flat in vec3 sky_color;
+vec3 sky_color;
 
 flat in mat2x4 aurora_data;
 
@@ -110,6 +110,7 @@ uniform float time_sunset;
 uniform float time_midnight;
 
 uniform float biome_cave;
+uniform float biome_may_rain;
 uniform float biome_may_snow;
 
 // ------------
@@ -147,6 +148,12 @@ vec3 cloud_weather() {
     return vec3(round(1024.0 * vec2(rainStrength, wetness)), float(isEyeInWater));
 }
 
+// Thunder can grow inside steady rain. Crossing a snow line can also
+// change the deck with an unchanged world clock and rain intensity.
+vec3 cloud_deck_state() {
+    return round(256.0 * vec3(clouds_params.low_shape.yz, clouds_params.convection.x));
+}
+
 vec3 air_fog_ambient_color() {
     // Use the same cloud-transmitted sun/moon and diffuse sky mixture as the
     // horizon. The stock rain/zenith color alone leaves local fog deep blue
@@ -166,6 +173,7 @@ vec3 air_fog_ambient_color() {
 
 void main() {
 #if defined WORLD_OVERWORLD
+    sky_color = ambient_color;
     aurora_amount = aurora_data[0].w;
     aurora_colors = mat2x3(aurora_data[0].xyz, aurora_data[1].xyz);
     rainbow_amount = aurora_data[1].w;
@@ -180,7 +188,9 @@ void main() {
             case sky_clock_row: {
                 vec3 last = texelFetch(colortex4, texel, 0).xyz;
                 vec3 weather = texelFetch(colortex4, texel + ivec2(0, 1), 0).xyz;
+                vec3 deck = texelFetch(colortex4, texel + ivec2(0, 2), 0).xyz;
                 bool still = last.xy == cloud_clock() && weather == cloud_weather()
+                    && deck == cloud_deck_state()
                     && camera_delta() == vec3(0.0)
                     && gbufferModelView == gbufferPreviousModelView
                     && gbufferProjection == gbufferPreviousProjection
@@ -191,6 +201,9 @@ void main() {
             }
             case sky_clock_row + 1:
                 sky_map = cloud_weather();
+                break;
+            case sky_clock_row + 2:
+                sky_map = cloud_deck_state();
                 break;
 #endif
             case 101:

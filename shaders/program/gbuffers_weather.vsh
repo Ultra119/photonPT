@@ -34,14 +34,17 @@ uniform vec2 taa_offset;
 uniform vec2 view_pixel_size;
 
 #if defined WORLD_OVERWORLD && defined CLOUDS_VOLUMETRIC
+uniform sampler2D noisetex;
 uniform float world_age;
 uniform float time_sunrise;
 uniform float time_midnight;
 uniform float biome_temperature;
 uniform float biome_humidity;
+uniform float biome_may_rain;
 uniform float wetness;
 uniform float rainStrength;
 
+#include "/include/sky/clouds/base.glsl"
 #include "/include/weather/core.glsl"
 #endif
 
@@ -57,8 +60,9 @@ void main() {
 
 #if defined WORLD_OVERWORLD && defined CLOUDS_VOLUMETRIC
     world_y = world_pos.y;
-    cloud_base_y = SEA_LEVEL
-        + clouds_base_altitude(get_weather(), rainStrength) * rcp(CLOUDS_SCALE);
+    float base = clouds_base_altitude(get_weather(), rainStrength)
+        + clouds_base_field(noisetex, world_pos.xz, world_age, rainStrength * biome_may_rain).x;
+    cloud_base_y = SEA_LEVEL + base * rcp(CLOUDS_SCALE);
 #endif
 
 #ifdef SLANTED_RAIN

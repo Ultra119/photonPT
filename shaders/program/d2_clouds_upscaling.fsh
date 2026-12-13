@@ -77,6 +77,7 @@ uniform bool world_age_changed;
 
 #include "/include/lighting/rt/rtgi_opaque_depth.glsl"
 #include "/include/misc/lod_mod_support.glsl"
+#include "/include/sky/clouds/base.glsl"
 #include "/include/sky/projection.glsl"
 #include "/include/utility/bicubic.glsl"
 #include "/include/utility/checkerboard.glsl"
@@ -156,12 +157,8 @@ vec4 sample_valid_clouds_smooth(
 vec3 reproject_clouds(vec2 uv, float distance_to_cloud, bool volumetric_front) {
     const float planet_radius = 6371e3;
     const float clouds_cirrus_radius = planet_radius + CLOUDS_CIRRUS_ALTITUDE;
-    const float clouds_volumetric_wind_angle = CLOUDS_VOLUMETRIC_WIND_ANGLE * degree;
     const float clouds_cirrus_wind_angle = CLOUDS_CIRRUS_WIND_ANGLE * degree;
-    const vec3 clouds_volumetric_velocity = CLOUDS_VOLUMETRIC_WIND_SPEED
-        * vec3(cos(clouds_volumetric_wind_angle),
-               0.0,
-               sin(clouds_volumetric_wind_angle));
+    const vec3 clouds_volumetric_velocity = vec3(clouds_wind.x, 0.0, clouds_wind.y);
     const vec3 clouds_cirrus_velocity = CLOUDS_CIRRUS_WIND_SPEED
         * vec3(cos(clouds_cirrus_wind_angle),
                0.0,

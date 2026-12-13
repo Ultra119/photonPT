@@ -8,6 +8,7 @@ uniform float day_factor;
 
 struct Weather {
     float temperature; // [0, 1]
+    float background_humidity; // air mass before local precipitation
     float humidity; // [0, 1]
     float wind; // [0, 1]
 };
@@ -47,7 +48,7 @@ float weather_temperature() {
     return clamp01(temperature);
 }
 
-float weather_humidity() {
+float weather_background_humidity() {
     const float humidity_variation_speed
         = 0.37 * golden_ratio * rcp(600.0) * WEATHER_HUMIDITY_VARIATION_SPEED;
     const float random_humidity_min = 0.2;
@@ -69,10 +70,6 @@ float weather_humidity() {
 #ifdef BIOME_WEATHER_VARIATION
     humidity *= 1.0 + (biome_humidity + 0.2) * biome_humidity_influence;
 #endif
-
-    // Weather-based variation
-
-    humidity += wetness;
 
     // User adjustment
 
@@ -112,7 +109,10 @@ Weather get_weather() {
     Weather weather;
 
     weather.temperature = weather_temperature();
-    weather.humidity = weather_humidity();
+    weather.background_humidity = weather_background_humidity();
+    // Wet surfaces affect the local fog and condensation level. Keep the
+    // background air mass available while the ground dries after a shower.
+    weather.humidity = clamp01(weather.background_humidity + wetness);
     weather.wind = weather_wind();
 
     return weather;

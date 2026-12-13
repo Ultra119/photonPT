@@ -19,10 +19,8 @@ flat out vec3 light_color;
 #if defined WORLD_OVERWORLD
 flat out vec3 sun_color;
 flat out vec3 moon_color;
-flat out vec3 sky_color;
 
-// literally saves 2 locations, enough to make macOS work
-// adding literally anything else here will break it again. beward.
+// Keep sky-map varyings compact. The sky and ambient colours are identical.
 flat out mat2x4 aurora_data;
 
 #include "/include/sky/clouds/parameters.glsl"
@@ -127,7 +125,7 @@ vec3 get_ambient_color(float overcast) {
         moon_dir,
         false
     );
-    sky_color = (tau * 1.15) * mix(sky_zenith, sky_mid, 0.35);
+    vec3 sky_color = (tau * 1.15) * mix(sky_zenith, sky_mid, 0.35);
     sky_color = mix(
         sky_color,
         apply_overcast_sky_color(sky_color, tau * get_weather_color(), overcast),
@@ -166,7 +164,6 @@ void main() {
     // Aurora clouds influence
     vec3 aurora_lighting
         = mix(aurora_colors[0], aurora_colors[1], 0.25) * aurora_amount;
-    sky_color += AURORA_CLOUD_LIGHTING * aurora_lighting;
     ambient_color += AURORA_CLOUD_LIGHTING * aurora_lighting;
 #else
     light_color = get_light_color();

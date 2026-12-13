@@ -656,6 +656,13 @@ def main() -> int:
         else:
             errors.append(f"unexpected duplicate key: {key} ({count})")
 
+    weather_menu = re.search(r"^screen\.weather\s*=([^\n]*)", properties, re.MULTILINE)
+    for opt in ("CLOUDS_FRONT_FREQUENCY",):
+        if not weather_menu or opt not in weather_menu[1].split():
+            errors.append(f"missing from screen.weather: {opt}")
+        if f"option.{opt}.comment" not in lang:
+            errors.append(f"missing weather control description: {opt}")
+
     for opt in RTGI_SCREEN_OPTIONS:
         if opt not in screen_line:
             errors.append(f"missing from screen.raytracing: {opt}")

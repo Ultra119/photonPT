@@ -16,3 +16,5 @@ Utilities for measuring live GPU power draw, clocks, VRAM growth across shader r
   ```
 
 For full automated multi-pose MCP ablation sweeps, see [`tools/viewfinder_benchmark.py`](../tools/viewfinder_benchmark.py).
+
+For dynamic cloud captures without shader reloads, see the [weather scenes and photo references](../docs/testing/weather.md).

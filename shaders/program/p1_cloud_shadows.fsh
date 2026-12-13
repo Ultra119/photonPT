@@ -84,6 +84,7 @@ uniform float time_sunset;
 uniform float time_midnight;
 
 uniform float biome_cave;
+uniform float biome_may_rain;
 uniform float biome_may_snow;
 
 const vec3 sun_color = vec3(0.0);
