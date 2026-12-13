@@ -80,17 +80,16 @@ float clouds_scattering_orders(
 ) {
     float a2 = albedo * albedo;
     // Sharp near-surface single/low-order scattering (sculpts bright sunlit
-    // tops, crisp silver lining, and cauliflower micro-shadows)
-    float oct0 = 1.25 * exp(-optical_depth) * phase.x * powder;
-    float oct1 = 0.72 * exp(-0.48 * optical_depth) * phase.y * mix(1.0, powder, 0.55);
-    float top_albedo = 0.38 * exp(-0.85 * optical_depth) * isotropic_phase * powder;
-    // Conservative diffusive radiative transport through liquid water droplets
-    // (Eddington two-stream ~ 1 / (1 + 0.11 * tau)): fair-weather cumulus cores
-    // stay luminous airy blue-grey instead of collapsing to black smoke, while
-    // 5+ km storm cores still darken naturally.
-    float oct2 = 0.28 * exp(-0.14 * optical_depth) * phase.z;
-    float diffuse = 0.44 * exp(-(1.0 - albedo) * optical_depth)
-        / (1.0 + 0.11 * optical_depth) * isotropic_phase;
+    // tops, crisp silver lining, and directional cauliflower lobe contrast)
+    float oct0 = 1.48 * exp(-optical_depth) * phase.x * powder;
+    float oct1 = 0.78 * exp(-0.50 * optical_depth) * phase.y * mix(1.0, powder, 0.50);
+    float top_albedo = 0.42 * exp(-0.92 * optical_depth) * isotropic_phase * powder;
+    // Luminous liquid-water multi-scattering: keeps shadowed cloud interiors
+    // clean and airy instead of dark charcoal soot while preserving strong
+    // sunlit-vs-shadow separation across every cauliflower dome.
+    float oct2 = 0.25 * exp(-0.16 * optical_depth) * phase.z;
+    float diffuse = 0.34 * exp(-(1.0 - albedo) * optical_depth)
+        / (1.0 + 0.16 * optical_depth) * isotropic_phase;
     return albedo * (oct0 + albedo * (oct1 + top_albedo + a2 * (oct2 + diffuse)));
 }
 

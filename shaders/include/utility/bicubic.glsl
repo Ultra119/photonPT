@@ -116,25 +116,25 @@ vec4 catmull_rom_filter(sampler2D sampler, vec2 coord, out float confidence) {
 
     vec4 result = vec4(0.0);
     result
-        += texture(sampler, vec2(tex_pos_0.x, tex_pos_0.y), 0.0) * w0.x * w0.y;
-    result += texture(sampler, vec2(tex_pos_12.x, tex_pos_0.y), 0.0) * w12.x
+        += textureLod(sampler, vec2(tex_pos_0.x, tex_pos_0.y), 0.0) * w0.x * w0.y;
+    result += textureLod(sampler, vec2(tex_pos_12.x, tex_pos_0.y), 0.0) * w12.x
         * w0.y;
     result
-        += texture(sampler, vec2(tex_pos_3.x, tex_pos_0.y), 0.0) * w3.x * w0.y;
+        += textureLod(sampler, vec2(tex_pos_3.x, tex_pos_0.y), 0.0) * w3.x * w0.y;
 
-    result += texture(sampler, vec2(tex_pos_0.x, tex_pos_12.y), 0.0) * w0.x
+    result += textureLod(sampler, vec2(tex_pos_0.x, tex_pos_12.y), 0.0) * w0.x
         * w12.y;
-    result += texture(sampler, vec2(tex_pos_12.x, tex_pos_12.y), 0.0) * w12.x
+    result += textureLod(sampler, vec2(tex_pos_12.x, tex_pos_12.y), 0.0) * w12.x
         * w12.y;
-    result += texture(sampler, vec2(tex_pos_3.x, tex_pos_12.y), 0.0) * w3.x
+    result += textureLod(sampler, vec2(tex_pos_3.x, tex_pos_12.y), 0.0) * w3.x
         * w12.y;
 
     result
-        += texture(sampler, vec2(tex_pos_0.x, tex_pos_3.y), 0.0) * w0.x * w3.y;
-    result += texture(sampler, vec2(tex_pos_12.x, tex_pos_3.y), 0.0) * w12.x
+        += textureLod(sampler, vec2(tex_pos_0.x, tex_pos_3.y), 0.0) * w0.x * w3.y;
+    result += textureLod(sampler, vec2(tex_pos_12.x, tex_pos_3.y), 0.0) * w12.x
         * w3.y;
     result
-        += texture(sampler, vec2(tex_pos_3.x, tex_pos_3.y), 0.0) * w3.x * w3.y;
+        += textureLod(sampler, vec2(tex_pos_3.x, tex_pos_3.y), 0.0) * w3.x * w3.y;
 
     // Calculate confidence-of-quality factor using UE method (maximum weight)
     confidence = max_of(vec4(w0.x, w1.x, w2.x, w3.x))
@@ -172,7 +172,7 @@ vec4 catmull_rom_filter_fast(
 
     vec2 w12 = w1 + w2;
     vec2 tc12 = view_pixel_size * (center_position + w2 / w12);
-    vec4 center_color = texture(sampler, vec2(tc12.x, tc12.y));
+    vec4 center_color = textureLod(sampler, vec2(tc12.x, tc12.y), 0.0);
 
     vec2 tc0 = view_pixel_size * (center_position - 1.0);
     vec2 tc3 = view_pixel_size * (center_position + 2.0);
@@ -183,10 +183,10 @@ vec4 catmull_rom_filter_fast(
     float l3 = w3.x * w12.y;
     float l4 = w12.x * w3.y;
 
-    vec4 color = texture(sampler, vec2(tc12.x, tc0.y)) * l0
-        + texture(sampler, vec2(tc0.x, tc12.y)) * l1 + center_color * l2
-        + texture(sampler, vec2(tc3.x, tc12.y)) * l3
-        + texture(sampler, vec2(tc12.x, tc3.y)) * l4;
+    vec4 color = textureLod(sampler, vec2(tc12.x, tc0.y), 0.0) * l0
+        + textureLod(sampler, vec2(tc0.x, tc12.y), 0.0) * l1 + center_color * l2
+        + textureLod(sampler, vec2(tc3.x, tc12.y), 0.0) * l3
+        + textureLod(sampler, vec2(tc12.x, tc3.y), 0.0) * l4;
 
     return color / (l0 + l1 + l2 + l3 + l4);
 }

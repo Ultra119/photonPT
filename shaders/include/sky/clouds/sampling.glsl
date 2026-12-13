@@ -7,10 +7,20 @@ vec4 read_clouds_and_aurora(vec2 uv, out float apparent_distance) {
     // Soften clouds for new pixels
     float pixel_age
         = texelFetch(colortex12, ivec2(uv * view_res * taau_render_scale), 0).y;
-    // One new ray per checkerboard tile. Match the reconstruction
-    // footprint to that spacing even once the history has converged.
-    const float filter_lod = 0.33 * log2(float(CLOUDS_TEMPORAL_UPSCALING));
-    float ld = mix(filter_lod, 2.0, dampen(max0(1.0 - 0.1 * pixel_age)));
+    // Soften freshly disoccluded tiles while the checkerboard fills in; keep a
+    // light footprint match while moving to suppress checkerboard stipple, then
+    // settle to full native mip 0 once stationary Fibonacci accumulation kicks in.
+    const float checkerboard_frames
+        = float(CLOUDS_TEMPORAL_UPSCALING * CLOUDS_TEMPORAL_UPSCALING);
+    const float moving_lod = 0.22 * log2(float(CLOUDS_TEMPORAL_UPSCALING));
+    float settle = clamp01(pixel_age / max(checkerboard_frames * 2.0, 4.0));
+    float still_settle = smoothstep(
+        float(CLOUDS_ACCUMULATION_LIMIT),
+        float(CLOUDS_ACCUMULATION_LIMIT) + 6.0,
+        pixel_age
+    );
+    float target_lod = mix(moving_lod, 0.0, still_settle);
+    float ld = mix(1.6, target_lod, dampen(settle));
 
     apparent_distance
         = min_of(textureGather(colortex12, uv * taau_render_scale, 0));

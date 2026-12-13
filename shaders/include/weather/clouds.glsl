@@ -42,11 +42,7 @@ vec2 clouds_low_coverage(Weather weather, float stratus_blend) {
 }
 
 float clouds_base_radius(Weather weather) {
-    // Lifting condensation level lowers in humid/rainy air and rises in dry heat.
-    float humidity = smoothstep(0.22, 0.96, weather.humidity);
-    float level = mix(1.22, 0.78, humidity)
-        + 0.08 * (weather.temperature - 0.5) - 0.12 * rainStrength;
-    return planet_radius + CLOUDS_VOLUMETRIC_ALTITUDE * level;
+    return planet_radius + clouds_base_altitude(weather, rainStrength);
 }
 
 float clouds_cirrus_amount(Weather weather) {

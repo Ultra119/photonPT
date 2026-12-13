@@ -223,8 +223,8 @@ void sample_cloud_neighborhood(
     if (count > 0.5) {
         vec4 mean = m1 / count;
         vec4 sigma = sqrt(max0(m2 / count - mean * mean));
-        box_min = max(vmin, mean - 1.65 * sigma);
-        box_max = min(vmax, mean + 1.65 * sigma);
+        box_min = max(vmin, mean - 1.85 * sigma);
+        box_max = min(vmax, mean + 1.85 * sigma);
     } else {
         box_min = vec4(0.0);
         box_max = vec4(1e6);
@@ -326,9 +326,16 @@ void main() {
 
     // A stationary view has an exact one-to-one history. Even a very
     // small reprojection error would repeatedly diffuse the cloud edges.
+    // Reproject with this pixel's own smoothly interpolated apparent_distance
+    // (NOT the 4x4 dilated closest_distance used for terrain occlusion) so
+    // foreground parallax never leaks across cloud silhouettes and wobbles
+    // edges/thin clouds during camera motion.
     bool still = !world_age_changed && sky_is_stationary(colortex4);
+    float reproject_dist = apparent_distance < 60000.0
+        ? max(apparent_distance, near)
+        : 60000.0;
     vec2 previous_uv = still ? uv : reproject_clouds(
-        uv, max(closest_distance, near), current_data.x < 0.0
+        uv, reproject_dist, current_data.x < 0.0
     ).xy;
 
 #ifdef TAAU
@@ -347,7 +354,7 @@ void main() {
         0.5
     ));
     vec3 history_data = still ? texelFetch(colortex12, dst_texel, 0).xyz
-        : texture(colortex12, previous_uv_clamped * taau_render_scale).xyz;
+        : textureLod(colortex12, previous_uv_clamped * taau_render_scale, 0.0).xyz;
 
     // Depth at the previous position (colortex14 shares the TAAU-scaled AO lattice)
     float history_depth = 1.0
@@ -433,8 +440,9 @@ void main() {
         history = mix(history, clamped_history, clamp_strength);
 
         if (fresh) {
-            // Fast response on fresh pixel updates when moving
-            float move_decay = mix(0.84, 0.55, smoothstep(0.5, 6.0, pixel_shift));
+            // Keep moving cloud edges & thin wisps temporally steady without
+            // trailing ghosting on fast turns.
+            float move_decay = mix(0.90, 0.70, smoothstep(1.0, 10.0, pixel_shift));
             history_weight = min(history_weight, move_decay);
         } else {
             // Keep reprojected history sharp; only blend fallback on whip-pans

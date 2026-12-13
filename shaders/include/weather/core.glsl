@@ -118,4 +118,12 @@ Weather get_weather() {
     return weather;
 }
 
+float clouds_base_altitude(Weather weather, float rain) {
+    // Lifting condensation level lowers in humid/rainy air and rises in dry heat.
+    float humidity = smoothstep(0.22, 0.96, weather.humidity);
+    float level = mix(1.22, 0.78, humidity)
+        + 0.08 * (weather.temperature - 0.5) - 0.12 * rain;
+    return CLOUDS_VOLUMETRIC_ALTITUDE * level;
+}
+
 #endif // INCLUDE_WEATHER_CORE

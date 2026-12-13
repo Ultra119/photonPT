@@ -14,6 +14,10 @@
 out vec2 uv;
 
 flat out vec4 tint;
+#if defined WORLD_OVERWORLD && defined CLOUDS_VOLUMETRIC
+out float world_y;
+flat out float cloud_base_y;
+#endif
 
 // ------------
 //   Uniforms
@@ -29,6 +33,18 @@ uniform int frameCounter;
 uniform vec2 taa_offset;
 uniform vec2 view_pixel_size;
 
+#if defined WORLD_OVERWORLD && defined CLOUDS_VOLUMETRIC
+uniform float world_age;
+uniform float time_sunrise;
+uniform float time_midnight;
+uniform float biome_temperature;
+uniform float biome_humidity;
+uniform float wetness;
+uniform float rainStrength;
+
+#include "/include/weather/core.glsl"
+#endif
+
 void main() {
     uv = mat2(gl_TextureMatrix[0]) * gl_MultiTexCoord0.xy
         + gl_TextureMatrix[0][3].xy;
@@ -36,15 +52,20 @@ void main() {
     tint = gl_Color;
 
     vec3 view_pos = transform(gl_ModelViewMatrix, gl_Vertex.xyz);
+    vec3 scene_pos = transform(gbufferModelViewInverse, view_pos);
+    vec3 world_pos = scene_pos + cameraPosition;
+
+#if defined WORLD_OVERWORLD && defined CLOUDS_VOLUMETRIC
+    world_y = world_pos.y;
+    cloud_base_y = SEA_LEVEL
+        + clouds_base_altitude(get_weather(), rainStrength) * rcp(CLOUDS_SCALE);
+#endif
 
 #ifdef SLANTED_RAIN
     const float rain_tilt_amount = 0.25;
     const float rain_tilt_angle = 30.0 * degree;
     const vec2 rain_tilt_offset
         = rain_tilt_amount * vec2(cos(rain_tilt_angle), sin(rain_tilt_angle));
-
-    vec3 scene_pos = transform(gbufferModelViewInverse, view_pos);
-    vec3 world_pos = scene_pos + cameraPosition;
 
     float tilt_wave = 0.7 + 0.3 * sin(dot(world_pos, vec3(5.0)));
     scene_pos.xz -= rain_tilt_offset * tilt_wave * scene_pos.y;

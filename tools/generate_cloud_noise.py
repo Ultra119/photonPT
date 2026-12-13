@@ -2,14 +2,14 @@
 
 Outputs:
   shaders/image/cloud_shape.dat   (128x128x128 RGBA8, 8.0 MiB)
-    R: Pure 5-octave 3D Perlin FBM (cohesive organic thermal body, zero blobs)
-    G: Inverted Worley FBM medium domes (periods 8, 16, 32)
-    B: Inverted Worley FBM fine domes (periods 16, 32, 64)
-    A: Ultra-fine fractal cauliflower detail (periods 32, 64 + Perlin)
+    R: Cohesive Perlin-Worley macro convective body (rounded buoyant turrets)
+    G: Hemispherical inverted Worley FBM large domes (periods 6, 12, 24)
+    B: Hemispherical inverted Worley FBM medium florets (periods 12, 24, 48)
+    A: Hemispherical inverted Worley FBM tight popcorn (periods 24, 48)
 
   shaders/image/cloud_detail.dat  (64x64x64 RGBA8, 1.0 MiB)
     RGB: Divergence-free 3D curl noise packed into [0, 1] (0.5 + 0.5 * curl)
-    A:   High-frequency inverted Worley FBM (periods 8, 16, 32)
+    A:   High-frequency hemispherical Worley FBM (periods 6, 12, 24)
 """
 
 from pathlib import Path
@@ -113,9 +113,10 @@ def periodic_worley_3d(size: int, period: int, rng: np.random.Generator) -> np.n
                 d2 = ddz * ddz + ddy * ddy + ddx * ddx
                 np.minimum(min_d2, d2, out=min_d2)
 
-    # Smooth inverted Worley billow: 1 at center, 0 at cell boundaries
-    d = np.sqrt(np.clip(min_d2, 0.0, 1.0))
-    return np.clip(1.0 - d, 0.0, 1.0).astype(np.float32)
+    # Hemispherical inverted Worley billow (1 - k*d^2): broad plump convex
+    # cauliflower domes with flat tangent at apex and sharp pinched clefts
+    # where adjacent domes meet (unlike pointy linear 1 - d cones).
+    return np.clip(1.0 - 1.25 * min_d2, 0.0, 1.0).astype(np.float32)
 
 
 def worley_fbm_3d(
@@ -138,24 +139,31 @@ def generate_shape_volume(size: int = 128, seed: int = 20261213) -> np.ndarray:
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
 
-    # Channel R: Pure cohesive 5-octave 3D Perlin FBM (organic turbulent mass,
-    # zero detached Worley sphere blobs at cloud silhouettes).
+    # Channel R: Cohesive Perlin-Worley macro convective body.
+    # Eroding cohesive Perlin FBM by hemispherical Worley domes sculpts massive
+    # rounded convective turrets and deep canyons while keeping zero detached
+    # floating spheres in clear air.
     perlin_lo = periodic_perlin_fbm_3d(
-        size, (4, 8, 16, 32, 64), (0.48, 0.26, 0.14, 0.08, 0.04), rng
+        size, (4, 8, 16, 32), (0.50, 0.28, 0.14, 0.08), rng
     )
-    r = normalize_percentile(perlin_lo, 0.4, 99.6)
+    perlin_n = normalize_percentile(perlin_lo, 0.4, 99.6)
 
-    # High-frequency Worley octaves (NO coarse period-4 cotton balls!)
+    w4 = periodic_worley_3d(size, 4, rng)
+    w6 = periodic_worley_3d(size, 6, rng)
     w8 = periodic_worley_3d(size, 8, rng)
+    w12 = periodic_worley_3d(size, 12, rng)
     w16 = periodic_worley_3d(size, 16, rng)
-    w32 = periodic_worley_3d(size, 32, rng)
-    w64 = periodic_worley_3d(size, 64, rng)
-    p32 = normalize_percentile(periodic_perlin_fbm_3d(size, (16, 32, 64), (0.45, 0.35, 0.20), rng))
+    w24 = periodic_worley_3d(size, 24, rng)
+    w48 = periodic_worley_3d(size, 48, rng)
 
-    # G, B, A: Nested fractal cauliflower octaves for crisp surface florets
-    g = normalize_percentile(0.55 * w8 + 0.30 * w16 + 0.15 * w32)
-    b = normalize_percentile(0.55 * w16 + 0.30 * w32 + 0.15 * w64)
-    a = normalize_percentile(0.50 * w32 + 0.30 * w64 + 0.20 * p32)
+    w_macro = normalize_percentile(0.56 * w4 + 0.30 * w8 + 0.14 * w16, 0.3, 99.7)
+    r = normalize_percentile(perlin_n - 0.46 * (1.0 - w_macro), 0.5, 99.5)
+
+    # G, B, A: Nested hemispherical cauliflower octaves (max period 48 on 128^3
+    # keeps >=2.67 texels/cell so trilinear filtering preserves razor-crisp domes)
+    g = normalize_percentile(0.58 * w6 + 0.28 * w12 + 0.14 * w24, 0.2, 99.8)
+    b = normalize_percentile(0.56 * w12 + 0.30 * w24 + 0.14 * w48, 0.2, 99.8)
+    a = normalize_percentile(0.60 * w24 + 0.40 * w48, 0.2, 99.8)
 
     vol = np.stack([r, g, b, a], axis=-1)
     dt = time.perf_counter() - t0
@@ -192,9 +200,10 @@ def generate_detail_volume(size: int = 64, seed: int = 20261214) -> np.ndarray:
     scale = np.percentile(np.abs(curl), 99.6)
     curl_packed = np.clip(0.5 + 0.5 * (curl / max(scale, 1e-6)), 0.0, 1.0).astype(np.float32)
 
-    # Channel A: High-frequency inverted Worley FBM for crisp boiling florets
-    fine_worley = worley_fbm_3d(size, (8, 16, 32), (0.55, 0.30, 0.15), rng)
-    fine_worley = normalize_percentile(fine_worley)
+    # Channel A: High-frequency hemispherical Worley FBM (periods 6, 12, 24 on
+    # 64^3 keep >=2.67 texels/cell for crisp boiling cauliflower florets)
+    fine_worley = worley_fbm_3d(size, (6, 12, 24), (0.56, 0.30, 0.14), rng)
+    fine_worley = normalize_percentile(fine_worley, 0.2, 99.8)
 
     vol = np.concatenate([curl_packed, fine_worley[..., None]], axis=-1)
     dt = time.perf_counter() - t0

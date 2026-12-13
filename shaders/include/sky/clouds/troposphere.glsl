@@ -175,10 +175,10 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
     float base = height / base_depth;
     if (column.x > eps && height < depth) {
         h_low = height / depth;
-        float crown = smoothstep(0.14 + 0.14 * max(development, tower_breakout), 1.0, h_low);
-        // Sculpted cumulus crowns tapering smoothly to rounded summits
-        float core_cov = mix(column.x, max(column.x, 0.62 * tower_breakout), tower_breakout);
-        float cu = core_cov * (1.0 - 0.68 * sqr(crown)) - 0.10 * sqr(crown);
+        float crown = smoothstep(0.26 + 0.18 * max(development, tower_breakout), 1.0, h_low);
+        // Sculpted muscular cumulus walls rising into stacked rounded summits
+        float core_cov = mix(column.x, max(column.x, 0.68 * tower_breakout), tower_breakout);
+        float cu = core_cov * (1.0 - 0.64 * sqr(crown)) - 0.12 * sqr(crown) * crown;
         float st = column.x * dampen(
             clamp01(1.6 * h_low) * smoothstep(0.0, 0.12, h_low)
             * linear_step(0.0, 0.6, 1.0 - 0.8 * h_low)
@@ -207,35 +207,37 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
     );
 
     float h = mix(h_low, 0.82, anvil_dom);
-    float macro_scale = (0.00018 / CLOUDS_VOLUMETRIC_SIZE)
+    float macro_scale = (0.00020 / CLOUDS_VOLUMETRIC_SIZE)
         * mix(1.0, 0.82, anvil_dom);
     vec3 anvil_stretch = mix(vec3(1.0), vec3(0.62, 1.45, 0.62), anvil_dom);
     vec3 shape_coord = (world_pos * anvil_stretch) * macro_scale
-        + vec3(0.08 * wind_off * macro_scale, 0.0).xzy;
+        + vec3(0.02 * wind_off * macro_scale, 0.0).xzy;
     vec4 shape_sample = textureLod(SAMPLER_CLOUD_SHAPE, shape_coord, 0.0);
 
-    float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.35 * local_sheet);
+    float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.28 * local_sheet);
     float body_erosion = (1.0 - perlin_body)
-        * mix(0.62, 0.24, local_sheet)
-        * mix(1.0, 0.82, anvil_dom);
+        * mix(0.70, 0.26, local_sheet)
+        * mix(1.0, 0.80, anvil_dom);
+    // Keep bold 3D convective turrets carving even in high-coverage walls
+    float macro_mask = mix(0.42, 1.0, 1.0 - base_density);
     float density = clamp01(
-        (base_density - body_erosion * (1.0 - base_density))
-        / max(1.0 - body_erosion * 0.55, 0.25)
+        (base_density - body_erosion * macro_mask)
+        / max(1.0 - body_erosion * 0.52, 0.25)
     );
     if (density <= 0.0) {
         return 0.0;
     }
 
-    float cauliflower = dot(shape_sample.gba, vec3(0.54, 0.32, 0.14));
+    float cauliflower = dot(shape_sample.gba, vec3(0.52, 0.32, 0.16));
     float floret_erosion = 1.0 - cauliflower;
     float carve_w = clamp(
-        clouds_params.optics.w * mix(0.75, 1.08, smoothstep(0.04, 0.45, h)),
+        clouds_params.optics.w * mix(1.05, 1.52, smoothstep(0.04, 0.42, h)),
         0.0,
-        0.46
-    ) * (1.0 - 0.32 * local_sheet) * mix(1.0, 0.48, anvil_dom);
+        0.64
+    ) * (1.0 - 0.40 * local_sheet) * mix(1.0, 0.45, anvil_dom);
     float skin_mask = max(
-        pow(clamp01(1.0 - density), 0.90),
-        0.42 * (1.0 - smoothstep(0.02, 0.28, base))
+        mix(0.28, 1.0, pow(clamp01(1.0 - density), 0.72)),
+        0.44 * (1.0 - smoothstep(0.02, 0.26, base))
     );
     density = clamp01(density - carve_w * floret_erosion * skin_mask);
     if (density <= 0.0) {
@@ -243,14 +245,14 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
     }
 
     float edge_sharp = mix(
-        mix(3.6, 8.2, smoothstep(0.03, 0.55, h)),
-        mix(2.6, 5.2, h),
+        mix(5.2, 9.6, smoothstep(0.03, 0.45, h)),
+        mix(2.6, 5.0, h),
         local_sheet
     );
-    edge_sharp = mix(edge_sharp, 0.45, anvil_dom);
-    // Gentle edge lift in shadow marches: resolves crisp cauliflower lobes
-    // without tripling interior optical depth and crushing cloud undersides.
-    density = lift(clamp01(density), edge_sharp * 0.28 * smoothstep(0.0, 0.16, density));
+    edge_sharp = mix(edge_sharp, 0.50, anvil_dom);
+    // Keep shadow density C1-smooth near zero (no hard cutoff cliff) so 4-step
+    // light marches and ground cloud shadows stay rock-solid on thin edges.
+    density = lift(clamp01(density), edge_sharp * 0.26 * smoothstep(0.0, 0.14, density));
 
     float base_billow = base - 0.10 * floret_erosion * (1.0 - 0.45 * local_sheet);
     float water = 0.12 + 0.88 * smoothstep(0.02, 0.48, base_billow);
@@ -264,21 +266,28 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
 }
 
 // Full unified tropospheric density field for primary rays (1x shape + 1x detail
-// + 1x close-range micro-cauliflower fetch within ~14 km).
+// + gated close-range micro-cauliflower & directional lobe slope taps).
+// All macro/medium shaping & condensation thresholds are strictly world-space
+// invariant (independent of camera distance) so moving around clouds never
+// deforms or waves their 3D surface.
 float clouds_troposphere_density(
     vec3 pos,
     float height,
     float detail_weight,
     float close_weight,
+    bool compute_micro_slope,
+    vec3 detail_light_dir,
     out float out_height_frac,
     out float out_anvil_frac,
     out float out_col_top,
-    out float out_crevice
+    out float out_crevice,
+    out float out_micro_shadow
 ) {
     out_height_frac = 0.5;
     out_anvil_frac = 0.0;
     out_col_top = height;
     out_crevice = 0.0;
+    out_micro_shadow = 0.0;
 
     if (height <= 0.0 || height >= troposphere_max_depth()) {
         return 0.0;
@@ -308,9 +317,9 @@ float clouds_troposphere_density(
     float base = height / base_depth;
     if (column.x > eps && height < depth) {
         h_low = height / depth;
-        float crown = smoothstep(0.14 + 0.14 * max(development, tower_breakout), 1.0, h_low);
-        float core_cov = mix(column.x, max(column.x, 0.62 * tower_breakout), tower_breakout);
-        float cu = core_cov * (1.0 - 0.68 * sqr(crown)) - 0.10 * sqr(crown);
+        float crown = smoothstep(0.26 + 0.18 * max(development, tower_breakout), 1.0, h_low);
+        float core_cov = mix(column.x, max(column.x, 0.68 * tower_breakout), tower_breakout);
+        float cu = core_cov * (1.0 - 0.64 * sqr(crown)) - 0.12 * sqr(crown) * crown;
         float st = column.x * dampen(
             clamp01(1.6 * h_low) * smoothstep(0.0, 0.12, h_low)
             * linear_step(0.0, 0.6, 1.0 - 0.8 * h_low)
@@ -347,30 +356,33 @@ float clouds_troposphere_density(
     float h = mix(h_low, 0.82, anvil_dom);
     out_height_frac = clamp01(h);
 
-    // 3. 3D Curl + High-frequency Fine Worley fetch (64^3 RGBA8)
+    // 3. 3D Curl + High-frequency Hemispherical Fine Worley fetch (64^3 RGBA8)
     //    Keep extra advection small so temporal reprojection never smears close florets.
     vec3 curl = vec3(0.0);
     float fine_worley = 0.5;
     float micro_worley = 0.5;
+    vec3 detail_pos = vec3(0.0);
     if (detail_weight > 0.01) {
-        float detail_scale = 0.00095 / CLOUDS_VOLUMETRIC_SIZE;
-        vec3 detail_pos = (world_pos + vec3(0.04 * wind_off, 0.0).xzy) * detail_scale;
+        float detail_scale = 0.00110 / CLOUDS_VOLUMETRIC_SIZE;
+        detail_pos = (world_pos + vec3(0.04 * wind_off, 0.0).xzy) * detail_scale;
         detail_pos = (2.0 / 3.0) * dot(detail_pos, vec3(1.0)) - detail_pos;
         vec4 curl_detail = textureLod(SAMPLER_CLOUD_DETAIL, detail_pos, 0.0);
         curl = curl_detail.rgb * 2.0 - 1.0;
         fine_worley = curl_detail.a;
 
         if (close_weight > 0.01) {
-            vec3 micro_pos = detail_pos * 2.65 + curl * 0.035;
+            vec3 micro_pos = detail_pos * 2.75 + curl * 0.018;
             micro_worley = textureLod(SAMPLER_CLOUD_DETAIL, micro_pos, 0.0).a;
         }
     }
 
-    // 4. Cohesive 3D Perlin FBM body (shape.r) + horizontally streaked anvil ice
-    float macro_scale = (0.00018 / CLOUDS_VOLUMETRIC_SIZE)
+    // 4. Cohesive 3D Perlin-Worley convective body (shape.r) + anvil ice
+    //    Keep curl subtle on cumulus crowns so boiling domes stay taut & convex.
+    float macro_scale = (0.00020 / CLOUDS_VOLUMETRIC_SIZE)
         * mix(1.0, 0.82, anvil_dom);
-    float curl_warp = mix(0.018, 0.036, smoothstep(0.04, 0.75, h))
-        * (1.0 - 0.35 * local_sheet) * detail_weight;
+    float curl_warp = mix(0.015, 0.008, smoothstep(0.05, 0.45, h))
+        * mix(1.0, 1.45, max(local_sheet, anvil_dom))
+        * detail_weight;
     vec3 anvil_stretch = mix(vec3(1.0), vec3(0.62, 1.45, 0.62), anvil_dom);
     vec3 shape_coord = (world_pos * anvil_stretch) * macro_scale
         + vec3(0.02 * wind_off * macro_scale, 0.0).xzy
@@ -380,58 +392,89 @@ float clouds_troposphere_density(
 
     float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.25 * local_sheet);
     float body_erosion = (1.0 - perlin_body)
-        * mix(0.62, 0.32, local_sheet)
-        * mix(0.86, 1.0, detail_weight)
-        * mix(1.0, 0.82, anvil_dom);
+        * mix(0.70, 0.30, local_sheet)
+        * mix(0.88, 1.0, detail_weight)
+        * mix(1.0, 0.80, anvil_dom);
 
+    // Keep bold 3D convective turrets carving even in high-coverage walls
+    float macro_mask = mix(0.42, 1.0, 1.0 - base_density);
     float density = clamp01(
-        (base_density - body_erosion * (1.0 - base_density))
-        / max(1.0 - body_erosion * 0.55, 0.25)
+        (base_density - body_erosion * macro_mask)
+        / max(1.0 - body_erosion * 0.52, 0.25)
     );
     if (density <= 0.0) {
         return 0.0;
     }
 
-    // 5. Cohesive multi-scale cauliflower Worley carving:
-    //    - Outer silhouette uses cohesive medium Worley domes so thin cloud rims
-    //      never shatter into detached floating micro-crumbs/confetti.
-    //    - High-frequency fine/micro Worley sculpts crisp billow detail & micro-
-    //      shadows directly onto the cohesive cloud body.
-    float body_cohesion = smoothstep(0.08, 0.38, density);
-    float cauliflower = dot(shape_sample.gba, vec3(0.54, 0.32, 0.14));
-    float high_worley = mix(fine_worley, 0.65 * fine_worley + 0.35 * micro_worley, close_weight);
-    float high_weight = (0.14 + 0.30 * body_cohesion) * detail_weight;
-    float floret_field = mix(cauliflower, high_worley, high_weight);
+    // 5. Cohesive multi-scale hemispherical cauliflower Worley carving:
+    //    All thresholds and carving weights are world-space invariant so clouds
+    //    stay rock-solid when the camera moves.
+    float body_cohesion = smoothstep(0.05, 0.30, density);
+    float macro_billow = dot(shape_sample.gba, vec3(0.52, 0.32, 0.16));
+    float fine_billow = mix(
+        fine_worley,
+        0.55 * fine_worley + 0.45 * micro_worley,
+        close_weight
+    );
+    float high_weight = (0.24 + 0.38 * body_cohesion) * detail_weight;
+    float floret_field = mix(macro_billow, fine_billow, high_weight);
     float floret_erosion = 1.0 - floret_field;
     float carve_w = clamp(
-        clouds_params.optics.w * mix(0.78, 1.12, smoothstep(0.04, 0.45, h)),
+        clouds_params.optics.w * mix(1.08, 1.56, smoothstep(0.04, 0.42, h)),
         0.0,
-        0.48
-    ) * (1.0 - 0.32 * local_sheet) * mix(1.0, 0.48, anvil_dom);
+        0.66
+    ) * (1.0 - 0.40 * local_sheet) * mix(1.0, 0.45, anvil_dom);
     float skin_mask = max(
-        pow(clamp01(1.0 - density), 0.90),
-        0.45 * (1.0 - smoothstep(0.02, 0.28, base))
+        mix(0.32, 1.0, pow(clamp01(1.0 - density), 0.72)),
+        0.44 * (1.0 - smoothstep(0.02, 0.26, base))
     );
     density = clamp01(density - carve_w * floret_erosion * skin_mask);
     if (density <= 0.0) {
         return 0.0;
     }
-    // Concave micro-crease depth between Worley cauliflower domes (keeps rich
-    // micro-shadows & billow outlines on the cohesive cloud surface).
-    float micro_crevice = 1.0 - mix(cauliflower, high_worley, 0.48 * detail_weight);
-    out_crevice = clamp01(micro_crevice * (0.28 + 0.72 * skin_mask))
-        * (1.0 - 0.35 * local_sheet) * (1.0 - anvil_dom);
+    // Smooth C1 condensation toe: suppresses wispy fog halos without creating
+    // a hard step-function cliff that wobbles on thin close clouds during motion.
+    float toe_blend = max(local_sheet, anvil_dom);
+    density *= mix(smoothstep(0.0, 0.075, density), 1.0, toe_blend);
 
-    // 6. Taut crisp dome outlines & sculpted 3D condensation base
-    //    Ramp edge_sharp smoothly from 0 at wispy halo edges so stray low-density
-    //    wisps never get inflated into hard detached specks.
+    // Pinched concave clefts between hemispherical Worley domes (convex dome
+    // crests stay clean & bright while pinched valleys pick up deep relief).
+    float fine_cleft = 1.0 - mix(macro_billow, fine_billow, 0.64 * detail_weight);
+    float cleft_sharp = smoothstep(0.18, 0.84, fine_cleft);
+    out_crevice = clamp01(cleft_sharp * (0.36 + 0.64 * skin_mask))
+        * (1.0 - 0.40 * local_sheet) * (1.0 - anvil_dom);
+
+    // Directional sub-step micro-lobe slope toward the light (L1-cached 64^3
+    // detail taps): gated to visible surface samples so buried interior steps
+    // pay zero extra fetches.
+    if (compute_micro_slope) {
+        float fine_sun = textureLod(
+            SAMPLER_CLOUD_DETAIL,
+            detail_pos + detail_light_dir * 0.044,
+            0.0
+        ).a;
+        float slope = fine_sun - fine_worley;
+        if (close_weight > 0.01) {
+            float micro_sun = textureLod(
+                SAMPLER_CLOUD_DETAIL,
+                detail_pos * 2.75 + curl * 0.018 + detail_light_dir * 0.046,
+                0.0
+            ).a;
+            slope = mix(slope, 0.54 * slope + 0.46 * (micro_sun - micro_worley), close_weight);
+        }
+        out_micro_shadow = clamp(slope, -0.38, 0.62) * (0.44 + 0.56 * skin_mask)
+            * detail_weight * (1.0 - 0.45 * local_sheet) * (1.0 - anvil_dom);
+    }
+
+    // 6. Taut crisp condensation boundary & sculpted 3D base (anti-aliased at
+    //    long distance where step length widens beyond floret scale)
     float edge_sharp = mix(
-        mix(4.2, 8.6, smoothstep(0.03, 0.55, h)),
-        mix(2.8, 5.4, h),
+        mix(5.0, 9.4, smoothstep(0.03, 0.45, h)) * mix(0.42, 1.0, detail_weight),
+        mix(2.6, 5.0, h),
         local_sheet
     );
-    edge_sharp = mix(edge_sharp, 0.45, anvil_dom);
-    density = lift(clamp01(density), edge_sharp * smoothstep(0.0, 0.16, density));
+    edge_sharp = mix(edge_sharp, 0.50, anvil_dom);
+    density = lift(clamp01(density), edge_sharp * smoothstep(0.0, 0.14, density));
 
     float base_billow = base - 0.11 * floret_erosion * (1.0 - 0.45 * local_sheet);
     float water = 0.12 + 0.88 * smoothstep(0.02, 0.48, base_billow);
@@ -446,14 +489,14 @@ float clouds_troposphere_density(
     return density * water * mix(low_vfade, 1.0, anvil_dom) * shell_fade;
 }
 
-// Fast local optical depth march toward light or sky; also reports a smoothed
-// tail density from the outer steps so overhead tail extinction only applies
-// inside buried cloud without single-sample jitter grain.
+// Fast local optical depth march toward light or sky; reports a smoothed tail
+// density from outer steps so overhead tail extinction only applies inside
+// buried cloud without single-sample jitter grain.
 float clouds_troposphere_optical_depth(
     vec3 ray_origin,
     vec3 ray_dir,
     float dither,
-    const uint step_count,
+    uint step_count,
     float base_span,
     out float tail_density
 ) {
@@ -522,23 +565,29 @@ CloudsResult draw_troposphere_clouds(
         float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_Z),
         zenith_t
     );
-    steps *= 1.0 + 0.58 * expansion;
+    steps *= (1.0 + 0.58 * expansion) * 1.25;
 #ifdef PROGRAM_DEFERRED0
-    steps *= 0.45;
+    steps *= 0.38;
 #endif
     uint max_iters = max(1u, uint(ceil(steps)));
 
+    // Smooth monotonic C-infinity exponential step schedule:
+    // Resolves close cauliflower surfaces crisply while keeping distant steps
+    // fine enough to prevent stipple grain on far turrets and strictly
+    // guaranteeing every ray reaches ray_length (zero backtrack waves or
+    // cloud-edge starvation over terrain).
     float span = dists.x == 0.0
         ? max_ray_length / (1.0 + 18.0 * y2)
         : ray_length;
     float near_scale = dists.x == 0.0
-        ? 250.0
-        : clamp(0.12 * dists.x + 420.0, 460.0, 6000.0);
+        ? 170.0
+        : clamp(0.10 * dists.x + 340.0, 380.0, 5600.0);
     float step_ratio = exp2(log2(1.0 + span / near_scale) / max(steps, 1.0));
     float base_step = near_scale * (step_ratio - 1.0);
 
     bool moonlit = sun_dir.y < -0.04;
     vec3 to_light = moonlit ? moon_dir : sun_dir;
+    vec3 detail_light_dir = (2.0 / 3.0) * dot(to_light, vec3(1.0)) - to_light;
     float cosine = dot(ray_dir, to_light);
     vec3 phase = vec3(
         clouds_phase_single(cosine),
@@ -594,13 +643,17 @@ CloudsResult draw_troposphere_clouds(
 #ifdef PROGRAM_DEFERRED0
         const float detail_weight = 0.0;
         const float close_weight = 0.0;
+        const bool compute_micro_slope = false;
 #else
-        float detail_weight = 1.0 - smoothstep(2.6e4, 4.4e4, total_dist);
-        float close_weight = 1.0 - smoothstep(5.0e3, 1.5e4, total_dist);
+        float detail_weight = 1.0 - smoothstep(1.2e4, 3.0e4, total_dist);
+        float close_weight = 1.0 - smoothstep(5.0e3, 1.4e4, total_dist);
+        bool compute_micro_slope = detail_weight > 0.01 && transmittance > 0.20;
 #endif
-        float h_frac, anvil_frac, col_top, crevice;
+        float h_frac, anvil_frac, col_top, crevice, micro_shadow;
         float density = clouds_troposphere_density(
-            pos, height, detail_weight, close_weight, h_frac, anvil_frac, col_top, crevice
+            pos, height, detail_weight, close_weight,
+            compute_micro_slope, detail_light_dir,
+            h_frac, anvil_frac, col_top, crevice, micro_shadow
         );
 
         if (density < eps) {
@@ -617,45 +670,57 @@ CloudsResult draw_troposphere_clouds(
         const vec2 jitter = vec2(0.5);
         const uint light_steps = 3u;
 #else
-        vec2 jitter = vec2(0.5) + 0.34 * (
+        vec2 jitter = vec2(0.5) + 0.20 * (
             fract(vec2(dither, 1.0 - dither) + float(i) * vec2(0.618034, 0.414214)) - 0.5
         );
-        const uint light_steps = uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS);
+        uint light_steps = transmittance > 0.25
+            ? uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS)
+            : min(uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS), 2u);
 #endif
 
-        // Tight direct-sun self-shadowing (~30 m initial step growing 2.85x to
-        // ~1.1 km + buried overhead tail) + sub-step cauliflower crease occlusion
-        // carves crisp micro-shadows and sharp billow outlines across every fold.
-        float light_span = 0.10 * clouds_params.geometry.y;
+        // Tight direct-sun self-shadowing + directional sub-step cauliflower
+        // lobe slope carves crisp sunlit ridges and deep shadowed folds.
+        float light_span = clamp(
+            0.012 * total_dist + 0.085 * clouds_params.geometry.y,
+            0.085 * clouds_params.geometry.y,
+            0.22 * clouds_params.geometry.y
+        );
         float light_end_density;
         float light_depth = clouds_troposphere_optical_depth(
             pos, to_light, jitter.x, light_steps, light_span, light_end_density
         );
         float overhead_rem = max0(col_top - height - 700.0);
-        light_depth += 0.28 * light_end_density * overhead_rem / max(to_light.y, 0.35);
-        float light_tau = extinction * light_depth + 0.42 * crevice * detail_weight;
+        light_depth += 0.30 * light_end_density * overhead_rem / max(to_light.y, 0.35);
+        float raw_light_tau = extinction * light_depth;
+        float sun_lit_mask = exp(-0.45 * raw_light_tau);
+        float micro_tau = 1.95 * max0(micro_shadow)
+            + 1.05 * min(micro_shadow, 0.0) * sun_lit_mask;
+        float light_tau = max0(raw_light_tau + 0.44 * crevice * detail_weight + micro_tau);
 
-        // Sharp crest-vs-valley sky occlusion: open sunlit crests & exposed
-        // vertical walls receive clean atmospheric blue skylight while deep
-        // troughs, creases, and thick storm bases stay deeply occluded.
-        float col_above = min(max0(col_top - height), 420.0);
-        float sky_tau = extinction * density * col_above * 0.28 + 0.38 * crevice * detail_weight;
-        float sky_probe_occ = 0.30 * density;
+        // Luminous sky-hemisphere occlusion: open sunlit crests & exposed
+        // vertical tower walls receive clean atmospheric blue skylight (never
+        // collapsing to charcoal smoke under overhanging domes) while pinched
+        // cauliflower clefts and thick storm bases keep sculpted cool depth.
+        float col_above = min(max0(col_top - height), 280.0);
+        float sky_tau = extinction * density * col_above * 0.20 + 0.36 * crevice * detail_weight;
+        float sky_probe_occ = 0.24 * density;
 #ifndef PROGRAM_DEFERRED0
         float amb_blend = (1.0 - smoothstep(2.2e4, 3.8e4, total_dist))
-            * float(CLOUDS_VOLUMETRIC_AMBIENT_STEPS > 0);
+            * float(CLOUDS_VOLUMETRIC_AMBIENT_STEPS > 0)
+            * float(transmittance > 0.25);
         if (amb_blend > 0.01) {
-            float probe_dz = 0.22 * clouds_params.geometry.y * (0.65 + 0.35 * jitter.y);
+            float probe_dz = 0.16 * clouds_params.geometry.y * (0.65 + 0.35 * jitter.y);
             float sky_probe = clouds_troposphere_density_fast(
                 pos + vec3(0.0, probe_dz, 0.0),
                 height + probe_dz
             );
-            float probed_tau = extinction * (0.50 * sky_probe + 0.08 * density) * col_above
-                + 0.38 * crevice * detail_weight;
+            float probed_tau = extinction * (0.24 * sky_probe + 0.06 * density) * col_above
+                + 0.36 * crevice * detail_weight;
             sky_tau = mix(sky_tau, probed_tau, amb_blend);
             sky_probe_occ = mix(sky_probe_occ, sky_probe, amb_blend);
         }
 #endif
+        sky_tau = min(sky_tau, 3.2);
 
         // Macro cloud-on-cloud shadowing (10-40 km shadows cast by TALLER
         // upstream towers/anvils onto lower clouds).
@@ -679,43 +744,46 @@ CloudsResult draw_troposphere_clouds(
         }
 #endif
 
-        // Crisp powder relief on cauliflower creases & sunlit billow rims
-        float local_powder = 1.0 - 0.62 * exp(-2.8 * density * extinction * 140.0);
-        local_powder *= 1.0 - 0.36 * crevice * detail_weight;
-        float powder = mix(local_powder, 1.0, smoothstep(-0.15, 0.65, cosine));
-        powder = mix(powder, 1.0, 0.30 * clouds_params.low_shape.z);
+        // Physical Beer-Powder relief (Schneider / Nubis): sculpts plump
+        // backlit-away domes and darkens concave folds without muting forward
+        // silver-lining rims.
+        float optical_powder = 1.0 - 0.48 * exp(-2.2 * max(light_tau, 0.08));
+        float local_powder = mix(0.74, 1.0, optical_powder)
+            * (1.0 - 0.26 * crevice * detail_weight);
+        float powder = mix(local_powder, 1.0, smoothstep(-0.10, 0.60, cosine));
+        powder = mix(powder, 1.0, 0.35 * clouds_params.low_shape.z);
 
-        float ground_tau = extinction * 0.26 * density * height
-            + 0.35 * crevice * detail_weight;
+        float ground_tau = extinction * 0.24 * density * height
+            + 0.34 * crevice * detail_weight;
         vec3 optical_depth = vec3(light_tau, sky_tau, ground_tau);
         vec2 source = clouds_scattering_source(
             optical_depth, phase, albedo, bounce, powder
         );
 
         // Physical sky-hemisphere illumination:
-        // - Isolated fair-weather cumulus in open blue sky receive rich ambient
-        //   sky-blue light from all 360 deg of surrounding sky even on undersides.
-        // - Thick deep storm bases stay deeply occluded in moody slate-blue.
-        float deep_storm = smoothstep(2200.0, 4800.0, col_top);
+        // Vertical cumulus walls face half an open blue sky hemisphere even
+        // beneath overhanging turrets, so keep lateral sky-blue fill luminous
+        // on exposed walls while deepening pinched clefts and storm undersides.
+        float deep_storm = smoothstep(2800.0, 5800.0, col_top);
         float base_occlusion = mix(
-            mix(0.86, 0.50, max(deep_storm, 0.75 * rainStrength)),
+            mix(0.90, 0.68, max(deep_storm, 0.55 * rainStrength)),
             1.0,
-            smoothstep(0.0, 0.45, h_frac)
+            smoothstep(0.0, 0.38, h_frac)
         );
-        float side_tau = 0.055 * clouds_params.geometry.y * density * extinction;
+        float side_tau = 0.042 * clouds_params.geometry.y * density * extinction;
         float side_sky = clouds_scattering_orders(
             side_tau, vec3(isotropic_phase), albedo, 1.0
         );
-        float vertical_sky_open = mix(
-            mix(0.45, 0.12, max(deep_storm, rainStrength)),
+        float wall_sky_open = mix(
+            mix(0.62, 0.42, max(deep_storm * 0.65, 0.60 * rainStrength)),
             1.0,
-            smoothstep(0.05, 0.55, h_frac)
+            smoothstep(0.04, 0.42, h_frac)
         );
-        float sky_exposure = vertical_sky_open
-            * mix(1.0, 0.48, smoothstep(0.06, 0.50, sky_probe_occ))
-            * (1.0 - 0.42 * crevice * detail_weight);
-        float lateral_fill = mix(0.32, 0.54, open_sky) * sky_exposure
-            * mix(1.0, 0.65, rainStrength);
+        float sky_exposure = wall_sky_open
+            * mix(1.0, 0.72, smoothstep(0.08, 0.55, sky_probe_occ))
+            * (1.0 - 0.36 * crevice * detail_weight);
+        float lateral_fill = mix(0.46, 0.66, open_sky) * sky_exposure
+            * mix(1.0, 0.82, rainStrength);
         source.y = source.y * base_occlusion
             + lateral_fill * max0(side_sky - source.y * base_occlusion);
 
@@ -743,7 +811,7 @@ CloudsResult draw_troposphere_clouds(
     scattering_direct = mix(scattering_direct, vec3(dir_luma), 0.45 * daylight);
 
     // Full atmospheric Rayleigh sky-light fill on shaded cloud faces
-    float sky_fill_boost = mix(1.48, 1.15, rainStrength);
+    float sky_fill_boost = mix(1.66, 1.35, rainStrength);
     vec3 cloud_hit_pos = air_viewer_pos + ray_dir * distance_to_cloud;
     vec3 radiance = clouds_aerial_perspective(
         scattering_direct + scattering_sky * sky_color * sky_fill_boost,

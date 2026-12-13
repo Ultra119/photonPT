@@ -24,29 +24,49 @@ vec3 sign_non_zero(vec3 v) {
     );
 }
 
-// from https://ebruneton.github.io/precomputed_atmospheric_scattering/
+// Precision-preserving sphere intersection (Eric Haines / Ray Tracing Gems +
+// Citardauq root formula): avoids catastrophic R^2 - R^2 and -b + sqrt(disc)
+// cancellation at planetary radii (~6.37e6 m).
 vec2 intersect_sphere(float mu, float r, float sphere_radius) {
-    float discriminant = r * r * (mu * mu - 1.0) + sqr(sphere_radius);
+    float perp = r * sqrt(max0(1.0 - mu * mu));
+    float discriminant = (sphere_radius - perp) * (sphere_radius + perp);
 
     if (discriminant < 0.0) {
         return vec2(-1.0);
     }
 
-    discriminant = sqrt(discriminant);
-    return -r * mu + vec2(-discriminant, discriminant);
+    float b = r * mu;
+    float s = sqrt(discriminant);
+    float q = b >= 0.0 ? (-b - s) : (-b + s);
+    if (abs(q) < eps) {
+        return vec2(-s, s);
+    }
+    float c = (r - sphere_radius) * (r + sphere_radius);
+    float t0 = q;
+    float t1 = c / q;
+    return t0 < t1 ? vec2(t0, t1) : vec2(t1, t0);
 }
 
 vec2 intersect_sphere(vec3 ray_origin, vec3 ray_dir, float sphere_radius) {
     float b = dot(ray_origin, ray_dir);
-    float discriminant
-        = sqr(b) - dot(ray_origin, ray_origin) + sqr(sphere_radius);
+    vec3 closest = ray_origin - b * ray_dir;
+    float c_len = length(closest);
+    float discriminant = (sphere_radius - c_len) * (sphere_radius + c_len);
 
     if (discriminant < 0.0) {
         return vec2(-1.0);
     }
 
-    discriminant = sqrt(discriminant);
-    return -b + vec2(-discriminant, discriminant);
+    float s = sqrt(discriminant);
+    float q = b >= 0.0 ? (-b - s) : (-b + s);
+    if (abs(q) < eps) {
+        return vec2(-s, s);
+    }
+    float r_o = length(ray_origin);
+    float c = (r_o - sphere_radius) * (r_o + sphere_radius);
+    float t0 = q;
+    float t1 = c / q;
+    return t0 < t1 ? vec2(t0, t1) : vec2(t1, t0);
 }
 
 vec2 intersect_spherical_shell(
