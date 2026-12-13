@@ -34,10 +34,11 @@ flat in CloudsParameters clouds_params;
 //   Uniforms
 // ------------
 
-uniform sampler3D colortex6; // 3D bubbly worley noise
-#define SAMPLER_WORLEY_BUBBLY colortex6
-uniform sampler3D colortex7; // 3D swirley worley noise
-#define SAMPLER_WORLEY_SWIRLEY colortex7
+uniform sampler3D colortex6; // 3D cloud shape (Perlin-Worley + 3 Worley octaves)
+#define SAMPLER_CLOUD_SHAPE colortex6
+uniform sampler3D colortex7; // 3D cloud detail (3D curl + fine Worley)
+#define SAMPLER_CLOUD_DETAIL colortex7
+uniform sampler3D stbn_tex; // 64^3 Spatiotemporal Blue Noise
 
 uniform sampler2D colortex8; // cloud shadow map
 
@@ -106,7 +107,7 @@ uniform float biome_humidity;
 #define ATMOSPHERE_SCATTERING_LUT depthtex0
 #define MIE_PHASE_CLAMP
 
-#ifdef CLOUDS_CUMULUS_PRECOMPUTE_LOCAL_COVERAGE
+#ifdef CLOUDS_VOLUMETRIC_PRECOMPUTE_LOCAL_COVERAGE
 #define CLOUDS_USE_LOCAL_COVERAGE_MAP
 #endif
 
@@ -164,7 +165,7 @@ void main() {
     ivec2 checkerboard_pos = CLOUDS_TEMPORAL_UPSCALING * texel
         + clouds_checkerboard_offsets[frameCounter % checkerboard_area];
 
-    vec2 new_uv = vec2(checkerboard_pos) / vec2(view_res)
+    vec2 new_uv = (vec2(checkerboard_pos) + 0.5) / vec2(view_res)
         * rcp(float(taau_render_scale));
 
     // Get maximum depth from area covered by this fragment
@@ -220,8 +221,11 @@ void main() {
         /* use_klein_nishina_phase */ false
     );
 
-    float dither = texelFetch(noisetex, ivec2(checkerboard_pos & 511), 0).b;
-    dither = r1(frameCounter / checkerboard_area, dither);
+    // Spatial blue-noise seed from STBN + golden-ratio R1 sequence along the
+    // checkerboard cycle so stationary Fibonacci accumulation cancels grain
+    // at O(1/N) instead of leaving frozen Monte Carlo stipple.
+    float blue_seed = texelFetch(stbn_tex, ivec3(checkerboard_pos & 63, 0), 0).r;
+    float dither = r1(frameCounter / checkerboard_area, blue_seed);
 
     CloudsResult result = draw_clouds(
         ray_origin,
@@ -233,11 +237,13 @@ void main() {
 
     clouds.xyz = result.scattering.xyz;
     clouds.w = result.transmittance;
-    clouds_data.x = min(result.apparent_distance * rcp(CLOUDS_SCALE), 60000.0);
+    // Carry the volumetric vs cirrus wind group in the sign bit of distance.
+    float distance_blocks = result.apparent_distance * rcp(CLOUDS_SCALE);
+    clouds_data.x = min(distance_blocks, 60000.0) * (result.volumetric_front ? -1.0 : 1.0);
     // Mark fully terrain-occluded tiles with negative y so d2_clouds_upscaling
     // never blends transparent (0,0,0,1) skipped tiles into nearby leaf/sky holes.
     bool terrain_occluded = (distance_to_terrain >= 0.0)
-        && (result.apparent_distance >= 9.9e4);
+        && (result.apparent_distance >= clouds_not_hit.apparent_distance);
     clouds_data.y = terrain_occluded ? -1.0 : max0(result.scattering.w);
 
     // Crepuscular rays
@@ -250,7 +256,9 @@ void main() {
         dither
     );
     clouds *= crepuscular_rays.w;
-    clouds.rgb += crepuscular_rays.xyz;
+    // When looking down from the cloud deck the shafts are behind it.
+    clouds.rgb += crepuscular_rays.xyz
+        * (ray_origin.y >= clouds_params.geometry.x ? result.transmittance : 1.0);
 #endif
 
     // Aurora

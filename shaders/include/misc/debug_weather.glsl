@@ -97,7 +97,7 @@ void debug_weather(inout vec3 color) {
          _d)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.cumulus_congestus_blend);
+    print_float(clouds_params.convection.x);
     print_line();
     print(
         (_L,
@@ -122,7 +122,7 @@ void debug_weather(inout vec3 color) {
          _n)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.l0_coverage.x);
+    print_float(clouds_params.low_shape.x);
     print_line();
     print(
         (_L,
@@ -147,7 +147,7 @@ void debug_weather(inout vec3 color) {
          _x)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.l0_coverage.y);
+    print_float(clouds_params.low_shape.y);
     print_line();
     print(
         (_L,
@@ -181,7 +181,7 @@ void debug_weather(inout vec3 color) {
          _d)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.l0_cumulus_stratus_blend);
+    print_float(clouds_params.low_shape.z);
     print_line();
     print(
         (_L,
@@ -206,7 +206,7 @@ void debug_weather(inout vec3 color) {
          _n)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.l1_coverage.x);
+    print_float(clouds_params.mid_layer.x);
     print_line();
     print(
         (_L,
@@ -231,7 +231,7 @@ void debug_weather(inout vec3 color) {
          _x)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.l1_coverage.y);
+    print_float(clouds_params.mid_layer.y);
     print_line();
     print(
         (_L,
@@ -265,11 +265,11 @@ void debug_weather(inout vec3 color) {
          _d)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.l1_cumulus_stratus_blend);
+    print_float(clouds_params.mid_layer.z);
     print_line();
     print((_C, _i, _r, _r, _u, _s, _space, _a, _m, _o, _u, _n, _t));
     text.char_pos.x = number_col;
-    print_float(clouds_params.cirrus_amount);
+    print_float(clouds_params.high_and_rays.x);
     print_line();
     print(
         (_C,
@@ -293,7 +293,7 @@ void debug_weather(inout vec3 color) {
          _t)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.cirrocumulus_amount);
+    print_float(clouds_params.high_and_rays.y);
     print_line();
     print(
         (_N,
@@ -316,7 +316,7 @@ void debug_weather(inout vec3 color) {
          _t)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.noctilucent_amount);
+    print_float(clouds_params.high_and_rays.z);
     print_line();
     print(
         (_C,
@@ -344,7 +344,7 @@ void debug_weather(inout vec3 color) {
          _t)
     );
     text.char_pos.x = number_col;
-    print_float(clouds_params.crepuscular_rays_amount);
+    print_float(clouds_params.high_and_rays.w);
     print_line();
     end_text(color);
 }

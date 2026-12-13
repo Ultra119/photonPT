@@ -11,14 +11,17 @@ vec4 draw_crepuscular_rays(
     bool is_terrain,
     float dither
 ) {
+#ifndef CLOUD_SHADOWS
+    return vec4(0.0, 0.0, 0.0, 1.0);
+#else
     const uint step_count_horizon = CREPUSCULAR_RAYS_STEPS_HORIZON;
     const uint step_count_zenith = CREPUSCULAR_RAYS_STEPS_ZENITH;
     const float max_ray_length = 4096.0 / (CLOUDS_SCALE / 10.0);
-    // Allow volume to extend indefinitely into planet
-    const float volume_inner_radius = 1.0;
-    const float volume_outer_radius
-        = clouds_cumulus_radius + clouds_cumulus_thickness * 0.5;
-    vec3 extinction_coeff = 2.0 * dampen(clouds_params.crepuscular_rays_amount)
+    // Shafts live in clear air below the cloud base. Never integrate
+    // through the planet or in front of the observer's own cloud.
+    const float volume_inner_radius = planet_radius - 100.0;
+    float volume_outer_radius = clouds_params.geometry.x;
+    vec3 extinction_coeff = 2.0 * dampen(clouds_params.high_and_rays.w)
         * (50.0 * air_rayleigh_coefficient + 400.0 * air_mie_coefficient)
         * (CLOUDS_SCALE / 10.0);
 
@@ -32,7 +35,7 @@ vec4 draw_crepuscular_rays(
 
     // Calculate ray start and ray end
 
-    float r = planet_radius + eyeAltitude * CLOUDS_SCALE;
+    float r = planet_radius + (eyeAltitude - SEA_LEVEL) * CLOUDS_SCALE;
     vec2 dists = intersect_spherical_shell(
                      ray_direction_world.y,
                      r,
@@ -40,21 +43,7 @@ vec4 draw_crepuscular_rays(
                      volume_outer_radius
                  )
         * rcp(CLOUDS_SCALE);
-    bool planet_intersected
-        = intersect_sphere(
-              ray_direction_world.y,
-              r,
-              min(r - 10.0, planet_radius)
-          )
-              .y
-        >= 0.0;
-
-    if (
-        dists.y < 0.0 // volume not intersected
-                      //|| planet_intersected && r < clouds_cumulus_radius //
-                      // planet blocking clouds
-        || is_terrain // terrain blocking clouds
-    ) {
+    if (dists.y <= dists.x || is_terrain) {
         return vec4(vec3(0.0), 1.0);
     }
 
@@ -68,9 +57,9 @@ vec4 draw_crepuscular_rays(
         = shadowModelView[3].xyz + ray_direction_shadow * dists.x;
     vec3 ray_step_shadow = ray_direction_shadow * step_length;
 
-    vec3 ray_origin_world
-        = vec3(0.0, planet_radius, 0.0) + ray_direction_world * dists.x;
-    vec3 ray_step_planet = ray_direction_world * step_length;
+    vec3 ray_origin_world = vec3(0.0, r, 0.0)
+        + ray_direction_world * (dists.x * CLOUDS_SCALE);
+    vec3 ray_step_planet = ray_direction_world * (step_length * CLOUDS_SCALE);
 
     // Raymarching loop
 
@@ -89,15 +78,9 @@ vec4 draw_crepuscular_rays(
 
         float d = step_length * (float(i) + dither);
 
-        float cloud_shadow = dot(
-            texture(
-                cloud_shadow_map,
-                shadow_view_to_cloud_shadow_space(ray_position_shadow)
-
-            )
-                .xy,
-            vec2(0.5)
-        );
+        float cloud_shadow = texture(
+            cloud_shadow_map, shadow_view_to_cloud_shadow_space(ray_position_shadow)
+        ).x;
         float a = linear_step(
             sqr(planet_radius - underground_light_fade_distance),
             sqr(planet_radius),
@@ -105,7 +88,7 @@ vec4 draw_crepuscular_rays(
         );
         float b = 1.0 - exp2(-0.002 * d);
 
-        scattering += cube(cloud_shadow) * transmittance * a * b;
+        scattering += cloud_shadow * transmittance * a * b;
         transmittance *= step_transmittance;
     }
 
@@ -130,12 +113,13 @@ vec4 draw_crepuscular_rays(
         + 0.5 * henyey_greenstein_phase(LoV, -0.2); // backwards lobe
 
     scattering *= scattering_coeff * step_transmitted_fraction * light_color
-        * step_length * clouds_params.crepuscular_rays_amount;
+        * step_length * clouds_params.high_and_rays.w;
     scattering *= (6.0 * CREPUSCULAR_RAYS_INTENSITY) * phase;
     transmittance
-        = mix(vec3(1.0), transmittance, clouds_params.crepuscular_rays_amount);
+        = mix(vec3(1.0), transmittance, clouds_params.high_and_rays.w);
 
     return vec4(scattering, 1.0);
+#endif
 }
 
 #endif // INCLUDE_SKY_CREPUSCULAR_RAYS

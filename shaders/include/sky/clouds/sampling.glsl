@@ -7,7 +7,10 @@ vec4 read_clouds_and_aurora(vec2 uv, out float apparent_distance) {
     // Soften clouds for new pixels
     float pixel_age
         = texelFetch(colortex12, ivec2(uv * view_res * taau_render_scale), 0).y;
-    float ld = 2.0 * dampen(max0(1.0 - 0.1 * pixel_age));
+    // One new ray per checkerboard tile. Match the reconstruction
+    // footprint to that spacing even once the history has converged.
+    const float filter_lod = 0.33 * log2(float(CLOUDS_TEMPORAL_UPSCALING));
+    float ld = mix(filter_lod, 2.0, dampen(max0(1.0 - 0.1 * pixel_age)));
 
     apparent_distance
         = min_of(textureGather(colortex12, uv * taau_render_scale, 0));

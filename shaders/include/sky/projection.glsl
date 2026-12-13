@@ -8,6 +8,17 @@
 const ivec2 sky_map_res = ivec2(191, 108);
 const vec2 sky_map_pixel_size = rcp(vec2(sky_map_res));
 
+// The final column is reserved for frame data. The clock row stores
+// elapsed seconds with identical camera, projection, time and weather.
+const int sky_clock_row = 4;
+bool sky_is_stationary(sampler2D sky_map) {
+#if defined WORLD_OVERWORLD
+    return texelFetch(sky_map, ivec2(sky_map_res.x, sky_clock_row), 0).z > 0.125;
+#else
+    return false;
+#endif
+}
+
 vec2 project_sky(vec3 direction) {
     float azimuth_angle = pi;
     if (direction.z != 0.0) {

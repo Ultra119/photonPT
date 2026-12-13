@@ -151,6 +151,20 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
     }
 #endif
     bool sky = receiver.kind == taa_sky;
+#if defined WORLD_OVERWORLD
+    // A stationary sky uses the same unjittered display ray. Repeatedly
+    // reprojecting and filtering it can diffuse high-contrast cloud edges.
+    if (sky && gbufferModelView == gbufferPreviousModelView
+        && gbufferProjection == gbufferPreviousProjection) {
+        ivec2 pixel = ivec2(gl_FragCoord.xy);
+        uint guide = floatBitsToUint(texelFetch(colortex15, pixel, 0).g);
+        vec4 prev = texelFetch(colortex5, pixel, 0);
+        if ((guide & 7u) == taa_sky && rtgi_finite(prev) && prev.a >= 1.0) {
+            previous_uv = display_uv;
+            return TaaHistory(max0(prev.rgb), pixel == ivec2(0) ? 1.0 : prev.a, 1.0);
+        }
+    }
+#endif
     vec3 previous_view = sky
         ? mat3(gbufferPreviousModelView) * (mat3(gbufferModelViewInverse) * receiver.view_pos)
         : transform(gbufferPreviousModelView,

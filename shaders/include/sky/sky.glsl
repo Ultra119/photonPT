@@ -140,6 +140,32 @@ vec3 draw_galaxy(vec3 ray_dir, out float galaxy_luminance) {
 }
 #endif
 
+// The far terrain fades into this same atmosphere. Clouds are composited
+// separately along the actual view ray, once on each side of the border.
+vec3 sky_with_horizon_haze(vec3 ray_dir, vec3 atmosphere, float overcast) {
+    float viewer_cloud_alt = CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL);
+    float below_clouds = 1.0 - smoothstep(
+        CLOUDS_VOLUMETRIC_ALTITUDE * 0.70,
+        CLOUDS_VOLUMETRIC_ALTITUDE * 1.15,
+        viewer_cloud_alt
+    );
+    float overcast_haze = clamp01(
+        max(0.85 * smoothstep(0.45, 0.90, overcast), rainStrength)
+    ) * below_clouds;
+    float horizon_gap = 1.0 - smoothstep(0.0, 0.10, max0(ray_dir.y));
+#if defined PROGRAM_DEFERRED0
+    vec3 overcast_horizon
+        = overcast_horizon_mist(ambient_color, sun_color, moon_color, ray_dir);
+#else
+    vec3 overcast_horizon = texelFetch(colortex4, ivec2(191, 3), 0).rgb;
+#endif
+    return mix(
+        atmosphere,
+        overcast_horizon,
+        overcast_haze * horizon_gap * mix(1.0, 0.9, time_sunrise + time_sunset)
+    );
+}
+
 vec3 draw_sky(
     vec3 ray_dir,
     vec3 atmosphere,
@@ -187,24 +213,12 @@ vec3 draw_sky(
 
     // Atmosphere
 
-    float overcast_haze = clamp01(
-        max(0.85 * smoothstep(0.45, 0.90, overcast), rainStrength)
-    );
-    float horizon_gap = 1.0 - smoothstep(0.0, 0.10, max0(ray_dir.y));
-#if defined PROGRAM_DEFERRED0
-    vec3 overcast_horizon
-        = overcast_horizon_mist(ambient_color, sun_color, moon_color, ray_dir);
-#else
-    vec3 overcast_horizon = texelFetch(colortex4, ivec2(191, 3), 0).rgb;
-#endif
-    atmosphere = mix(
-        atmosphere,
-        overcast_horizon,
-        overcast_haze * horizon_gap * mix(1.0, 0.9, time_sunrise + time_sunset)
-    );
+    atmosphere = sky_with_horizon_haze(ray_dir, atmosphere, overcast);
 
-    sky *= atmosphere_transmittance(ray_dir.y, planet_radius)
-        * (1.0 - rainStrength);
+    sky *= atmosphere_transmittance(ray_dir.y, planet_radius);
+#ifndef CLOUDS_VOLUMETRIC
+    sky *= 1.0 - rainStrength;
+#endif
     sky += atmosphere;
 
     // Clouds, aurora, crepuscular rays
@@ -250,7 +264,9 @@ vec4 get_clouds_and_aurora(
 
     // Clouds
 
-    const vec3 air_viewer_pos = vec3(0.0, planet_radius, 0.0);
+    vec3 air_viewer_pos = vec3(
+        0.0, planet_radius + (eyeAltitude - SEA_LEVEL) * CLOUDS_SCALE, 0.0
+    );
     CloudsResult result
         = draw_clouds(air_viewer_pos, ray_dir, clear_sky, -1.0, dither);
 
@@ -275,7 +291,8 @@ vec4 get_clouds_and_aurora(
     vec4 crepuscular_rays
         = draw_crepuscular_rays(colortex8, ray_dir, false, 0.5);
     clouds_and_aurora *= crepuscular_rays.w;
-    clouds_and_aurora.rgb += crepuscular_rays.xyz;
+    clouds_and_aurora.rgb += crepuscular_rays.xyz
+        * (air_viewer_pos.y >= clouds_params.geometry.x ? result.transmittance : 1.0);
 #endif
 
     return clouds_and_aurora;

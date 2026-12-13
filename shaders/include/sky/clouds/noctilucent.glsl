@@ -36,7 +36,7 @@ float clouds_noctilucent_density(vec2 coord, vec3 ray_dir) {
 
     density += 2.0 * pow8(max0(highlight));
 
-    return sqr(max0(density)) * clouds_params.noctilucent_amount;
+    return sqr(max0(density)) * clouds_params.high_and_rays.z;
 }
 
 vec4 draw_noctilucent_clouds(
@@ -50,7 +50,7 @@ vec4 draw_noctilucent_clouds(
 
     float visibility = pulse(sun_dir.y, -0.10, 0.1);
 
-    if (visibility < eps || clouds_params.noctilucent_amount < eps) {
+    if (visibility < eps || clouds_params.high_and_rays.z < eps) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
 

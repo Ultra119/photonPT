@@ -20,99 +20,78 @@ float clouds_cirrus_density(vec2 coord, float altitude_fraction) {
 
     // Cirrus
 
-    float density_cirrus = 0.7
-            * texture(
-                  noisetex,
-                  (0.000001 / CLOUDS_CIRRUS_SIZE) * coord
-                      + (0.004 * CLOUDS_CIRRUS_CURL_STRENGTH) * curl
-            )
-                  .x
-        + 0.3
-            * texture(
-                  noisetex,
-                  (0.000008 / CLOUDS_CIRRUS_SIZE) * coord
-                      + (0.008 * CLOUDS_CIRRUS_CURL_STRENGTH) * curl
-            )
-                  .x;
-    density_cirrus
-        = linear_step(0.7 - clouds_params.cirrus_amount, 1.0, density_cirrus);
+    float density_cirrus = 0.0;
+    if (clouds_params.high_and_rays.x > eps) {
+        density_cirrus = 0.7
+                * texture(
+                      noisetex,
+                      (0.000001 / CLOUDS_CIRRUS_SIZE) * coord
+                          + (0.004 * CLOUDS_CIRRUS_CURL_STRENGTH) * curl
+                )
+                      .x
+            + 0.3
+                * texture(
+                      noisetex,
+                      (0.000008 / CLOUDS_CIRRUS_SIZE) * coord
+                          + (0.008 * CLOUDS_CIRRUS_CURL_STRENGTH) * curl
+                )
+                      .x;
+        density_cirrus
+            = linear_step(0.7 - clouds_params.high_and_rays.x, 1.0, density_cirrus);
 
-    vec2 detail_coord = coord;
+        vec2 detail_coord = coord;
 
-    float detail_amplitude = 0.2;
-    float detail_frequency = 0.00002;
-    float curl_strength = 0.1 * CLOUDS_CIRRUS_CURL_STRENGTH;
+        float detail_amplitude = 0.2;
+        float detail_frequency = 0.00002;
+        float curl_strength = 0.1 * CLOUDS_CIRRUS_CURL_STRENGTH;
 
-    for (int i = 0; i < 4; ++i) {
-        float detail
-            = texture(
-                  noisetex,
-                  detail_coord * detail_frequency + curl * curl_strength
-            )
-                  .x;
+        for (int i = 0; i < 4; ++i) {
+            float detail
+                = texture(
+                      noisetex,
+                      detail_coord * detail_frequency + curl * curl_strength
+                )
+                      .x;
 
-        density_cirrus -= detail * detail_amplitude;
+            density_cirrus -= detail * detail_amplitude;
 
-        detail_amplitude *= 0.6;
-        detail_frequency *= 2.0;
-        curl_strength *= 4.0;
+            detail_amplitude *= 0.6;
+            detail_frequency *= 2.0;
+            curl_strength *= 4.0;
 
-        detail_coord += 0.3 * wind_velocity * world_age;
+            detail_coord += 0.3 * wind_velocity * world_age;
+        }
+
+        density_cirrus = mix(1.0, 0.75, day_factor) * cube(max0(density_cirrus))
+            * sqr(height_shaping) * smoothstep(0.0, 0.08, clouds_params.high_and_rays.x)
+            * CLOUDS_CIRRUS_DENSITY;
     }
 
-    density_cirrus = mix(1.0, 0.75, day_factor) * cube(max0(density_cirrus))
-        * sqr(height_shaping) * CLOUDS_CIRRUS_DENSITY;
+    // Cirrocumulus. Stretch ice patches along the wind, then use each
+    // scale to bend the next. The coarse field leaves clear sky between
+    // patches even when individual filaments are optically thick.
+    vec2 p = coord / CLOUDS_CIRROCUMULUS_SIZE;
+    vec3 ice = textureLod(noisetex, 0.0000026 * p + 0.25, 0.0).xyw;
+    float coverage = linear_step(0.245, 0.415, clouds_params.high_and_rays.y * ice.z);
+    if (coverage <= 0.0) {
+        return density_cirrus;
+    }
 
-    // Cirrocumulus
-
-    float coverage = texture(
-                         noisetex,
-                         (0.0000026 / CLOUDS_CIRROCUMULUS_SIZE) * coord + 0.25
-    )
-                         .w;
-    coverage = 5.0
-        * linear_step(0.25, 0.9, clouds_params.cirrocumulus_amount * coverage);
-
-    float density_cirrocumulus
-        = dampen(texture(
-                     noisetex,
-                     (0.000025 * rcp(CLOUDS_CIRROCUMULUS_SIZE)) * coord
-                         + (0.033 * CLOUDS_CIRROCUMULUS_CURL_STRENGTH) * curl
-        )
-                     .w);
-    density_cirrocumulus
-        = linear_step(1.0 - coverage, 1.0, density_cirrocumulus);
-
-    vec2 curl_cc = curl2D(0.001 * coord);
-
-    density_cirrocumulus
-        -= sqr(texture(
-                   noisetex,
-                   coord * 0.00005
-                       + (0.003 * CLOUDS_CIRROCUMULUS_CURL_STRENGTH) * curl_cc
-           )
-                   .y)
-        * (CLOUDS_CIRROCUMULUS_DETAIL_STRENGTH * 1.0);
-    density_cirrocumulus
-        -= sqr(texture(
-                   noisetex,
-                   coord * 0.0002
-                       + (0.007 * CLOUDS_CIRROCUMULUS_CURL_STRENGTH) * curl_cc
-           )
-                   .y)
-        * (CLOUDS_CIRROCUMULUS_DETAIL_STRENGTH * 0.5);
-    density_cirrocumulus
-        -= sqr(texture(
-                   noisetex,
-                   coord * 0.0008
-                       + (0.03 * CLOUDS_CIRROCUMULUS_CURL_STRENGTH) * curl_cc
-           )
-                   .y)
-        * (CLOUDS_CIRROCUMULUS_DETAIL_STRENGTH * 0.1);
-
-    density_cirrocumulus = max0(density_cirrocumulus);
-
-    density_cirrocumulus = 0.25 * pow4(max0(density_cirrocumulus))
+    const vec2 along = vec2(cos(wind_angle), sin(wind_angle));
+    vec2 trail = p - 0.61 * along * dot(p, along);
+    vec2 flow = (0.11 * (ice.xy - vec2(0.5, 0.43)) + 0.026 * curl)
+        * CLOUDS_CIRROCUMULUS_CURL_STRENGTH;
+    vec3 band = textureLod(noisetex, 0.000022 * trail + flow, 0.0).xyw;
+    vec2 bend = flow * 2.7 + 0.075 * CLOUDS_CIRROCUMULUS_CURL_STRENGTH
+        * (band.xy - vec2(0.5, 0.43));
+    vec3 tufts = textureLod(noisetex, 0.000079 * trail + bend, 0.0).xyw;
+    float fine = textureLod(noisetex, 0.00019 * trail + 2.1 * bend, 0.0).y;
+    float body = coverage * 0.66 - 0.28 + 0.85 * (band.x - 0.5)
+        + 0.70 * (band.z - 0.535);
+    float texture_detail = 0.64 * (tufts.z - 0.535) + 0.39 * (tufts.y - 0.43)
+        + 0.21 * (fine - 0.43);
+    float ice_content = max0(body + CLOUDS_CIRROCUMULUS_DETAIL_STRENGTH * texture_detail);
+    float density_cirrocumulus = 0.055 * coverage * sqr(ice_content)
         * height_shaping * CLOUDS_CIRROCUMULUS_DENSITY;
 
     return density_cirrus + density_cirrocumulus;
@@ -191,7 +170,7 @@ vec2 clouds_cirrus_scattering(
            + 0.5
                * max0(
                    smoothstep(0.0, 0.15, abs(sun_dir.y))
-                   - smoothstep(0.5, 0.7, clouds_params.cirrus_amount)
+                   - smoothstep(0.5, 0.7, clouds_params.high_and_rays.x)
                ));
 
     for (uint i = 0u; i < 4u; ++i) {
@@ -224,8 +203,8 @@ CloudsResult draw_cirrus_clouds(
     float dither
 ) {
     // Early exit if coverage is 0
-    if (clouds_params.cirrus_amount < eps
-        && clouds_params.cirrocumulus_amount < eps) {
+    if (clouds_params.high_and_rays.x < eps
+        && clouds_params.high_and_rays.y < eps) {
         return clouds_not_hit;
     }
 
@@ -309,7 +288,8 @@ CloudsResult draw_cirrus_clouds(
     return CloudsResult(
         vec4(clouds_scattering, scattering.y),
         view_transmittance,
-        distance_to_sphere
+        distance_to_sphere,
+        false
     );
 }
 

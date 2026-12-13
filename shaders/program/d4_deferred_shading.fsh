@@ -264,6 +264,17 @@ void main() {
     if (is_sky) {
 #if defined WORLD_OVERWORLD
         vec3 sky_dir = direction_world;
+#ifdef TAA
+        // Match the stable cloud ray, retaining subpixel sampling at the
+        // sun and moon discs and for the underwater refraction boundary.
+        if (isEyeInWater == 0 && sky_is_stationary(colortex4)
+            && dot(sky_dir, sun_dir) < cos(sun_angular_radius + 0.01)
+            && dot(sky_dir, moon_dir) < cos(moon_angular_radius + 0.01)) {
+            vec3 ray = rtgi_unproject(gl_FragCoord.xy, 0.5, full_size,
+                                      vec2(0.0), gbufferProjectionInverse);
+            sky_dir = normalize(mat3(gbufferModelViewInverse) * ray);
+        }
+#endif
 #ifdef SNELLS_WINDOW
         if (isEyeInWater == 1 && direction_world.y > 0.0) {
             // Refract underwater sky rays across the water->air interface so
@@ -579,28 +590,10 @@ void main() {
                 sun_dir,
                 moon_color,
                 moon_dir,
-                /* use_klein_nishina_phase */ false
+                /* use_klein_nishina_phase */ true
             );
-            // Sample the wrapped 96-segment unfogged horizon strip in colortex4
-            // column 191 (rows 4..100) with 1 hardware-filtered fetch so
-            // BORDER_FOG avoids double-fogging without extra VGPR pressure.
-            float az = (direction_world.z != 0.0)
-                ? atan(direction_world.x, -direction_world.z)
-                : ((direction_world.x != 0.0) ? sign(direction_world.x) * half_pi : 0.0);
-            float v_horizon = (4.5 + fract(az * rcp(tau) + 0.5) * 96.0) * rcp(108.0);
-            vec3 horizon_color
-                = textureLod(colortex4, vec2(191.5 * rcp(192.0), v_horizon), 0.0).rgb;
-
-            float horizon_factor
-                = linear_step(0.1, 1.0, exp(-75.0 * sqr(sun_dir.y + 0.0496)));
-            horizon_factor = clamp01(horizon_factor + step(0.01, rainStrength));
-            horizon_factor = max(
-                horizon_factor,
-                dampen(linear_step(0.15, 0.05, direction_world.y))
-            );
-
             vec3 border_fog_color
-                = mix(atmosphere, horizon_color, sqr(horizon_factor))
+                = sky_with_horizon_haze(direction_world, atmosphere, sky_overcast)
                 * (1.0 - biome_cave);
 #else
             vec3 border_fog_color

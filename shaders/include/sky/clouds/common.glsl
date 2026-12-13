@@ -18,9 +18,10 @@ struct CloudsResult {
     vec4 scattering; // w = ambient scattering, for lightning flashes
     float transmittance;
     float apparent_distance;
+    bool volumetric_front;
 };
 
-const CloudsResult clouds_not_hit = CloudsResult(vec4(0.0), 1.0, 1e5);
+const CloudsResult clouds_not_hit = CloudsResult(vec4(0.0), 1.0, 1e6, false);
 
 // ----
 
@@ -44,8 +45,7 @@ vec2 perlin_gradient(vec2 coord) {
 
     return vec2(
         g0 + u.x * (g1 - g0) + u.y * (g2 - g0) + u.x * u.y * (g0 - g1 - g2 + g3)
-        + // d/dx
-        du * (u.yx * (v0 - v1 - v2 + v3) + vec2(v1, v2) - v0) // d/dy
+        + du * (u.yx * (v0 - v1 - v2 + v3) + vec2(v1, v2) - v0)
     );
 }
 
@@ -54,53 +54,71 @@ vec2 curl2D(vec2 coord) {
     return vec2(gradient.y, -gradient.x);
 }
 
-float clouds_phase_single(float cos_theta) { // Single scattering phase function
-    float forwards_a = klein_nishina_phase(
-        cos_theta,
-        2600.0
-    ); // this gives a nice glow very close to the sun
-    float forwards_b = henyey_greenstein_phase(cos_theta, 0.8);
-
-    return 0.8
-        * max(forwards_a,
-              forwards_b) // forwards lobe (max'ing them is completely
-                          // nonsensical but it looks nice)
-        + 0.2 * henyey_greenstein_phase(cos_theta, -0.2); // backwards lobe
+// Normalized Mie-inspired phase mixture: broad forward lobe, crisp solar
+// silver-lining diffraction peak, and gentle backscatter.
+float clouds_phase_single(float cos_theta) {
+    return 0.72 * henyey_greenstein_phase(cos_theta, 0.74)
+        + 0.05 * henyey_greenstein_phase(cos_theta, 0.92)
+        + 0.23 * henyey_greenstein_phase(cos_theta, -0.22);
 }
 
-float clouds_phase_multi(
-    float cos_theta,
-    vec3 g
-) { // Multiple scattering phase function
-    return 0.65 * henyey_greenstein_phase(cos_theta, g.x) // forwards lobe
-        + 0.10 * henyey_greenstein_phase(cos_theta, g.y) // forwards peak
-        + 0.25 * henyey_greenstein_phase(cos_theta, -g.z); // backwards lobe
+float clouds_phase_multi(float cos_theta, vec3 g) {
+    return 0.65 * henyey_greenstein_phase(cos_theta, g.x)
+        + 0.10 * henyey_greenstein_phase(cos_theta, g.y)
+        + 0.25 * henyey_greenstein_phase(cos_theta, -g.z);
 }
 
-float clouds_powder_effect(float density, float cos_theta) {
-    float powder = pi * density / (density + 0.15);
-    powder = mix(powder, 1.0, 0.8 * sqr(cos_theta * 0.5 + 0.5));
+// Energy-conserving multi-octave scattering (Wrenninge / Nubis style):
+// Crisp bright sunlit slopes and silver lining with luminous multi-scattered
+// interiors so fair-weather cumulus stay bright white while deep storm bases
+// naturally darken into cool slate-blue.
+float clouds_scattering_orders(
+    float optical_depth,
+    vec3 phase,
+    float albedo,
+    float powder
+) {
+    float a2 = albedo * albedo;
+    // Sharp near-surface single/low-order scattering (sculpts bright sunlit
+    // tops, crisp silver lining, and cauliflower micro-shadows)
+    float oct0 = 1.25 * exp(-optical_depth) * phase.x * powder;
+    float oct1 = 0.72 * exp(-0.48 * optical_depth) * phase.y * mix(1.0, powder, 0.55);
+    float top_albedo = 0.38 * exp(-0.85 * optical_depth) * isotropic_phase * powder;
+    // Conservative diffusive radiative transport through liquid water droplets
+    // (Eddington two-stream ~ 1 / (1 + 0.11 * tau)): fair-weather cumulus cores
+    // stay luminous airy blue-grey instead of collapsing to black smoke, while
+    // 5+ km storm cores still darken naturally.
+    float oct2 = 0.28 * exp(-0.14 * optical_depth) * phase.z;
+    float diffuse = 0.44 * exp(-(1.0 - albedo) * optical_depth)
+        / (1.0 + 0.11 * optical_depth) * isotropic_phase;
+    return albedo * (oct0 + albedo * (oct1 + top_albedo + a2 * (oct2 + diffuse)));
+}
 
-    return powder;
+// Returns vec2(direct_sun_and_ground_bounce, sky_ambient)
+vec2 clouds_scattering_source(
+    vec3 optical_depth,
+    vec3 phase,
+    float albedo,
+    float ground_bounce,
+    float powder
+) {
+    vec3 iso = vec3(isotropic_phase);
+    float sun = clouds_scattering_orders(optical_depth.x, phase, albedo, powder);
+    float sky = clouds_scattering_orders(optical_depth.y, iso, albedo, 1.0);
+    float ground = clouds_scattering_orders(optical_depth.z, iso, albedo, 1.0);
+    return vec2(sun + ground_bounce * ground, sky);
 }
 
 float clouds_overcast_factor() {
+    // Pure single-layer volumetric overcast (no separate flat mid-layer pancake)
     float l0_cover = 0.0;
-#ifdef CLOUDS_CUMULUS
+#ifdef CLOUDS_VOLUMETRIC
     l0_cover = clamp01(
-        dot(clouds_params.l0_coverage, vec2(0.55, 0.45))
-        * (1.0 + 0.30 * clouds_params.l0_cumulus_stratus_blend)
+        dot(clouds_params.low_shape.xy, vec2(0.55, 0.45))
+        * (1.0 + 0.30 * clouds_params.low_shape.z)
     );
 #endif
-    float l1_cover = 0.0;
-#ifdef CLOUDS_ALTOCUMULUS
-    l1_cover = clamp01(
-        dot(clouds_params.l1_coverage, vec2(0.55, 0.45))
-        * (1.0 + 0.25 * clouds_params.l1_cumulus_stratus_blend)
-    );
-#endif
-    float combined_cover = 1.0 - (1.0 - l0_cover) * (1.0 - 0.65 * l1_cover);
-    float dry_overcast = smoothstep(0.50, 0.90, combined_cover);
+    float dry_overcast = smoothstep(0.50, 0.90, l0_cover);
     return clamp01(max(dry_overcast * 0.85, rainStrength));
 }
 
@@ -121,7 +139,7 @@ vec3 overcast_horizon_mist(
     vec3 cloud_direct = sunlight_color
         * atmosphere_transmittance(
             max(active_light_dir.y, 0.02),
-            planet_radius + CLOUDS_CUMULUS_ALTITUDE
+            clouds_params.geometry.x
         );
     cloud_direct = atmosphere_post_processing(cloud_direct) * active_light_col;
 
@@ -149,29 +167,31 @@ vec3 clouds_aerial_perspective(
     vec3 ray_dir,
     vec3 clear_sky
 ) {
-    vec3 air_transmittance;
-
-    ray_end = mix(ray_origin, ray_end, 2.0);
-
-    if (length_squared(ray_origin) < length_squared(ray_end)) {
-        vec3 trans_0 = atmosphere_transmittance(ray_origin, ray_dir);
-        vec3 trans_1 = atmosphere_transmittance(ray_end, ray_dir);
-
-        air_transmittance = clamp01(trans_0 / trans_1);
-    } else {
-        vec3 trans_0 = atmosphere_transmittance(ray_origin, -ray_dir);
-        vec3 trans_1 = atmosphere_transmittance(ray_end, -ray_dir);
-
-        air_transmittance = clamp01(trans_1 / trans_0);
+    vec3 segment = ray_end - ray_origin;
+    float distance_to_entry = length(segment);
+    if (distance_to_entry < 1.0) {
+        return clouds_scattering;
     }
 
-    // Blend distant clouds toward overcast horizon mist during both rain and
-    // heavy dry overcast so the cloud deck merges smoothly into the horizon
-    // without a blue or dark clear-sky band.
+    bool outward = dot(ray_dir, ray_origin + ray_end) >= 0.0;
+    vec3 start = outward ? ray_origin : ray_end;
+    vec3 end = outward ? ray_end : ray_origin;
+    vec3 dir = outward ? ray_dir : -ray_dir;
+    vec3 t_start = atmosphere_transmittance(start, dir);
+    vec3 t_end = atmosphere_transmittance(end, dir);
+    vec3 air_transmittance = clamp01(t_start / max(t_end, vec3(1e-20)));
+
     float overcast = clouds_overcast_factor();
-    float overcast_haze = clamp01(
-        max(0.85 * smoothstep(0.45, 0.90, overcast), rainStrength)
+    // Above the cloud base the intervening air is clear Rayleigh atmosphere,
+    // not under-cloud rain mist.
+    float below_clouds = 1.0 - smoothstep(
+        clouds_params.geometry.x - 150.0,
+        clouds_params.geometry.x + 250.0,
+        length(ray_origin)
     );
+    float overcast_haze = clamp01(
+        max(0.55 * smoothstep(0.55, 0.95, overcast), rainStrength)
+    ) * below_clouds;
     vec3 overcast_mist
         = overcast_horizon_mist(sky_color, sun_color, moon_color, ray_dir);
     clear_sky = mix(
@@ -200,7 +220,8 @@ CloudsResult blend_layers(CloudsResult old, CloudsResult new) {
     return CloudsResult(
         scattering_in_front + transmittance_in_front * scattering_behind,
         old.transmittance * new.transmittance,
-        min(old.apparent_distance, new.apparent_distance)
+        min(old.apparent_distance, new.apparent_distance),
+        new_in_front ? new.volumetric_front : old.volumetric_front
     );
 }
 

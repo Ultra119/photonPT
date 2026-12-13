@@ -55,10 +55,13 @@ mat2x3 raymarch_air_fog(
     vec3 shadow_dir = mat3(shadowModelView) * world_dir;
     shadow_dir = diagonal(shadowProjection).xyz * shadow_dir;
 
+    float safe_vy = abs(world_dir.y) > 1e-6
+        ? world_dir.y
+        : (world_dir.y < 0.0 ? -1e-6 : 1e-6);
     float distance_to_lower_plane
-        = (air_fog_volume_bottom - eyeAltitude) / world_dir.y;
+        = (air_fog_volume_bottom - eyeAltitude) / safe_vy;
     float distance_to_upper_plane
-        = (air_fog_volume_top - eyeAltitude) / world_dir.y;
+        = (air_fog_volume_top - eyeAltitude) / safe_vy;
     float distance_to_volume_start, distance_to_volume_end;
 
     if (eyeAltitude < air_fog_volume_bottom) {
@@ -76,7 +79,7 @@ mat2x3 raymarch_air_fog(
         // Above volume
         distance_to_volume_start = distance_to_upper_plane;
         distance_to_volume_end
-            = world_dir.y < 0.0 ? distance_to_upper_plane : -1.0;
+            = world_dir.y < 0.0 ? distance_to_lower_plane : -1.0;
     }
 
 #ifdef LOD_MOD_ACTIVE
@@ -85,12 +88,14 @@ mat2x3 raymarch_air_fog(
     float fog_end = far;
 #endif
 
-    if (distance_to_volume_end < 0.0) {
+    float max_dist = sky ? fog_end : min(ray_length, fog_end);
+    distance_to_volume_start = max0(distance_to_volume_start);
+    distance_to_volume_end = min(distance_to_volume_end, max_dist);
+    if (distance_to_volume_end <= distance_to_volume_start) {
         return mat2x3(vec3(0.0), vec3(1.0));
     }
 
-    ray_length = sky ? distance_to_volume_end : ray_length;
-    ray_length = clamp(ray_length - distance_to_volume_start, 0.0, fog_end);
+    ray_length = distance_to_volume_end - distance_to_volume_start;
 
     uint step_count = uint(
         float(air_fog_min_step_count) + air_fog_step_count_growth * ray_length

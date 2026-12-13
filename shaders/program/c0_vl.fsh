@@ -110,6 +110,7 @@ uniform float time_midnight;
 
 #include "/include/fog/water_fog_vl.glsl"
 #include "/include/misc/lod_mod_support.glsl"
+#include "/include/sky/projection.glsl"
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/random.glsl"
 #include "/include/utility/space_conversion.glsl"
@@ -166,10 +167,12 @@ void main() {
 
     float skylight = unpack_unorm_2x8(gbuffer_data_0.w).y;
 
+    bool still_sky = depth0 == 1.0 && isEyeInWater == 0
+        && sky_is_stationary(colortex4);
     vec3 view_pos = screen_to_view_space(
         projection_matrix_inverse,
         vec3(uv, depth0),
-        true
+        !still_sky
     );
     vec3 scene_pos = view_to_scene_space(view_pos);
     vec3 world_pos = scene_pos + cameraPosition;
@@ -183,7 +186,9 @@ void main() {
     vec3 world_back_pos = scene_back_pos + cameraPosition;
 
     float dither = texelFetch(noisetex, fog_texel & 511, 0).b;
-    dither = r1(frameCounter, dither);
+    // Keep spatial blue noise for shafts, but stop rotating the sample
+    // through the fog in front of an otherwise stationary sky.
+    dither = still_sky ? dither : r1(frameCounter, dither);
 
     vec3 world_start_pos = gbufferModelViewInverse[3].xyz + cameraPosition;
     vec3 world_end_pos = world_pos;

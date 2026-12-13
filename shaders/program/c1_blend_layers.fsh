@@ -124,6 +124,7 @@ uniform float time_midnight;
 #include "/include/misc/lightning_flash.glsl"
 #include "/include/misc/lod_mod_support.glsl"
 #include "/include/misc/material_masks.glsl"
+#include "/include/sky/projection.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/fast_math.glsl"
@@ -145,6 +146,33 @@ uniform mat4 shadowModelViewInverse;
 #include "/include/misc/distant_water.glsl"
 #endif
 
+#if defined WORLD_OVERWORLD
+// Split the existing air integral at the effective cloud depth. Estimate
+// only the extinction in front, preserving the sampled light shafts. Light
+// from farther fog crosses the cloud, whereas cloud light traverses only
+// the near part of the fog. No inverse of cloud transmission is needed.
+vec3 blend_air_and_cloud(
+    vec3 scene, vec3 fog_light, vec3 fog_transmission,
+    vec4 cloud, float cloud_distance, vec3 direction
+) {
+    vec3 result = scene * fog_transmission + fog_light;
+#ifdef LOD_MOD_ACTIVE
+    float fog_range = float(lod_render_distance);
+#else
+    float fog_range = far;
+#endif
+    if (cloud.a < 1.0 && cloud_distance < fog_range && isEyeInWater == 0) {
+        vec2 mass = air_fog_analytic_airmass(cameraPosition, direction, cloud_distance);
+        vec3 front = exp(-fog_params.rayleigh_scattering_coeff * mass.x
+                         -fog_params.mie_extinction_coeff * mass.y);
+        vec3 difference = max0(front - fog_transmission);
+        vec3 behind = difference / max(1.0 - fog_transmission, eps);
+        result += cloud.rgb * difference - (1.0 - cloud.a) * behind * fog_light;
+    }
+    return result;
+}
+#endif
+
 vec3 apply_glass_filter(vec3 background_color, vec4 glass_filter_data) {
     if (glass_filter_data.a <= 0.5) {
         return background_color;
@@ -159,6 +187,7 @@ vec3 blend_layers_with_fog(
     vec4 glass_filter_data,
     vec3 front_position_world,
     vec3 back_position_world,
+    float foreground_transmittance,
     bool is_translucent,
     bool is_water_surface,
     bool is_sky,
@@ -196,7 +225,8 @@ vec3 blend_layers_with_fog(
             behind_fog_shadow
         );
 
-        background_color = background_color * analytic_fog[1] + analytic_fog[0];
+        background_color = background_color * analytic_fog[1]
+            + foreground_transmittance * analytic_fog[0];
     }
 #endif
 
@@ -282,9 +312,11 @@ void main() {
 
     vec3 front_position_screen
         = vec3(uv, front_is_lod_terrain ? front_depth_lod : front_depth);
+    bool still_sky = is_sky && !is_translucent && !is_translucent_lod
+        && isEyeInWater == 0 && sky_is_stationary(colortex4);
     vec3 front_position_view = screen_to_view_space(
         front_position_screen,
-        true,
+        !still_sky,
         front_is_lod_terrain
     );
     vec3 front_position_scene = view_to_scene_space(front_position_view);
@@ -293,7 +325,7 @@ void main() {
     vec3 back_position_screen
         = vec3(uv, back_is_lod_terrain ? back_depth_lod : back_depth);
     vec3 back_position_view
-        = screen_to_view_space(back_position_screen, true, back_is_lod_terrain);
+        = screen_to_view_space(back_position_screen, !still_sky, back_is_lod_terrain);
     vec3 back_position_world
         = view_to_scene_space(back_position_view) + cameraPosition;
 
@@ -375,6 +407,19 @@ void main() {
     vec2 refracted_fb_uv
         = clamp(refracted_uv * taau_render_scale, fb_min, fb_max);
     fragment_color = texture(colortex0, refracted_fb_uv).rgb;
+    // Deferred shading already integrated clouds over the opaque surface.
+    // Keep its background premultiplied by cloud transmission, separating
+    // only the foreground source while blending water, glass and fog.
+    vec4 foreground = vec4(0.0, 0.0, 0.0, 1.0);
+#if defined WORLD_OVERWORLD
+    float cloud_distance;
+    vec4 cloud = read_clouds_and_aurora(refracted_uv, cloud_distance);
+    if (cloud_distance < view_distance && !front_is_hand && !back_is_hand) {
+        foreground = cloud;
+        fragment_color -= foreground.rgb;
+        translucent_color.rgb *= foreground.a;
+    }
+#endif
     vec3 original_color = fragment_color;
 
     // Draw LoD water
@@ -460,8 +505,8 @@ void main() {
                     water_transmittance
                 );
 
-                fragment_color
-                    = fragment_color * water_transmittance + water_color;
+                fragment_color = fragment_color * water_transmittance
+                    + foreground.a * water_color;
             }
 
             back_position_world = lod_behind_translucent
@@ -479,6 +524,7 @@ void main() {
         glass_filter_data,
         front_position_world,
         back_position_world,
+        foreground.a,
         is_translucent,
         is_water_surface,
         is_sky,
@@ -496,27 +542,21 @@ void main() {
     );
 #endif
 
-    // Blend clouds in front of translucents
-
-#if defined WORLD_OVERWORLD
-    float clouds_apparent_distance;
-    vec4 clouds_and_aurora
-        = read_clouds_and_aurora(refracted_uv, clouds_apparent_distance);
-
-    if (is_translucent || is_translucent_lod) {
-        if (clouds_apparent_distance < view_distance) {
-            fragment_color
-                = fragment_color * clouds_and_aurora.w + clouds_and_aurora.xyz;
-        }
-    }
-#endif
+    fragment_color += foreground.rgb;
 
     // Blend fog
 
 #if defined VL
     // Volumetric fog
 
+#if defined WORLD_OVERWORLD
+    fragment_color = blend_air_and_cloud(
+        fragment_color, fog_scattering, fog_transmittance,
+        foreground, cloud_distance, direction_world
+    );
+#else
     fragment_color = fragment_color * fog_transmittance + fog_scattering;
+#endif
 
 #ifdef BLOOMY_FOG
     bloomy_fog
@@ -589,8 +629,10 @@ void main() {
             analytic_fog_shadow
         );
 
-        fragment_color *= analytic_fog[1];
-        fragment_color += analytic_fog[0];
+        fragment_color = blend_air_and_cloud(
+            fragment_color, analytic_fog[0], analytic_fog[1],
+            foreground, cloud_distance, direction_world
+        );
 
 #ifdef BLOOMY_FOG
         bloomy_fog
