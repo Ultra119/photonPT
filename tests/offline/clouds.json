@@ -1,0 +1,11 @@
+[
+  {"name": "clear", "time": 2953000, "weather": "clear", "camera": [0, 96, 0, 100, -32]},
+  {"name": "rain", "time": 193000, "weather": "rain", "camera": [0, 96, 0, 100, -32]},
+  {"name": "thunder", "time": 193000, "weather": "thunder", "camera": [0, 96, 0, 100, -32]},
+  {"name": "shelf", "time": 1537000, "weather": "thunder", "camera": [0, 75, 0, -105, -32]},
+  {"name": "base", "time": 53400, "weather": "thunder", "camera": [0, 175, 0, 100, -12]},
+  {"name": "edge", "time": 629400, "weather": "thunder", "camera": [0, 175, 0, 100, -12]},
+  {"name": "tops", "time": 197400, "weather": "thunder", "camera": [0, 500, 0, 100, -4]},
+  {"name": "ridge", "time": 1541400, "weather": "thunder", "camera": [0, 500, 0, 100, -4]},
+  {"name": "inside", "time": 629400, "weather": "thunder", "camera": [0, 500, 0, 100, -4]}
+]

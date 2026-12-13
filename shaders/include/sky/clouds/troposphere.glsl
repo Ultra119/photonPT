@@ -27,10 +27,29 @@ float troposphere_bottom() {
 
 // Keep the root of each updraft close to its feeder bank. Upper lobes
 // bend downwind progressively instead of leaning the entire column.
-vec2 troposphere_shear(float height) {
+vec2 troposphere_shear(vec2 pos, float height) {
+    float storm = clouds_storm_weight();
     float bend = smoothstep(0.20, 0.92, height / troposphere_max_depth());
-    float shear = clouds_params.convection.w * mix(1.0, 0.20 + 0.57 * bend, clouds_storm_weight());
-    return clouds_wind * (shear * height / 25.0);
+    float shear = clouds_params.convection.w * mix(1.0, 0.20 + 0.57 * bend, storm);
+    vec2 offset = clouds_wind * (shear * height / 25.0);
+    float depth = clouds_params.geometry.y;
+    if (storm > 0.0 && height > depth) {
+        // Sample successive heights through different parts of the moving
+        // bank. Neighbouring plumes share a root but billow independently.
+        vec2 air = pos + camera_world_xz() * CLOUDS_SCALE + clouds_wind * world_age;
+        vec2 uv = (air * 0.000006 + height * vec2(0.000011, -0.000009)) / CLOUDS_VOLUMETRIC_SIZE;
+        vec2 lobe = textureLod(noisetex, uv, 0.0).xy - vec2(0.50, 0.43);
+        offset += lobe * (storm * thunder_lobe_drift * depth * smoothstep(depth, 2.1 * depth, height));
+    }
+    return offset;
+}
+
+// Never scale the absolute wind/world offset by a per-sample density.
+// Otherwise even a tiny change in ice fraction can jump entire noise tiles.
+vec3 troposphere_shape_coord(vec3 world_pos, vec2 wind_off) {
+    vec3 p = world_pos + vec3(0.02 * wind_off, 0.0).xzy;
+    p.y += 0.28 * clouds_params.convection.y * max0(p.y - 2.0 * clouds_params.geometry.y);
+    return p * (0.00020 / CLOUDS_VOLUMETRIC_SIZE);
 }
 
 vec2 troposphere_column(vec2 pos) {
@@ -123,13 +142,13 @@ float troposphere_anvil_envelope(
 }
 
 // Fast broad-phase check (ZERO 3D texture fetches) for skipping empty air.
-bool troposphere_is_empty(vec3 pos, float height) {
+bool troposphere_is_empty(vec3 pos, float height, out vec2 shear, out vec2 col) {
     if (height <= 0.0 || height >= troposphere_max_depth()) {
         return true;
     }
 
-    vec2 shear = troposphere_shear(height);
-    vec2 col = troposphere_column(pos.xz + shear);
+    shear = troposphere_shear(pos.xz, height);
+    col = troposphere_column(pos.xz + shear);
     float anvil_strength = clouds_params.convection.y;
 
     if (anvil_strength > 0.04 && clouds_params.geometry.z > 300.0) {
@@ -227,7 +246,7 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
     float sheet = clouds_params.low_shape.z;
     float development = clouds_params.low_shape.w;
     float convective = clouds_params.convection.x;
-    vec2 shear = troposphere_shear(height);
+    vec2 shear = troposphere_shear(pos.xz, height);
     vec2 column = troposphere_column(pos.xz + shear);
     float tower = clouds_tower_profile(column.y);
     float rise = mix(0.65, troposphere_peak_scale(), column.y);
@@ -261,11 +280,7 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
     vec3 world_pos = vec3(world_xz.x, height, world_xz.y);
 
     float h = mix(h_low, 0.82, anvil_dom);
-    float macro_scale = (0.00020 / CLOUDS_VOLUMETRIC_SIZE)
-        * mix(1.0, 0.82, anvil_dom);
-    vec3 anvil_stretch = mix(vec3(1.0), vec3(0.62, 1.45, 0.62), anvil_dom);
-    vec3 shape_coord = (world_pos * anvil_stretch) * macro_scale
-        + vec3(0.02 * wind_off * macro_scale, 0.0).xzy;
+    vec3 shape_coord = troposphere_shape_coord(world_pos, wind_off);
     vec4 shape_sample = textureLod(SAMPLER_CLOUD_SHAPE, shape_coord, 0.0);
 
     float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.28 * local_sheet);
@@ -327,6 +342,8 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
 float clouds_troposphere_density(
     vec3 pos,
     float height,
+    vec2 shear,
+    vec2 column,
     float detail_weight,
     float close_weight,
     bool compute_micro_slope,
@@ -345,17 +362,11 @@ float clouds_troposphere_density(
     out_crevice = 0.0;
     out_micro_shadow = 0.0;
 
-    if (height <= 0.0 || height >= troposphere_max_depth()) {
-        return 0.0;
-    }
-
     float base_depth = clouds_params.geometry.y;
     float tower_height = clouds_params.geometry.z;
     float sheet = clouds_params.low_shape.z;
     float development = clouds_params.low_shape.w;
     float convective = clouds_params.convection.x;
-    vec2 shear = troposphere_shear(height);
-    vec2 column = troposphere_column(pos.xz + shear);
     float tower = clouds_tower_profile(column.y);
     float rise = mix(0.65, troposphere_peak_scale(), column.y);
     rise *= 1.0 - 0.18 * development * (1.0 - smoothstep(0.10, 0.55, column.x));
@@ -418,15 +429,10 @@ float clouds_troposphere_density(
 
     // 4. Cohesive 3D Perlin-Worley convective body (shape.r) + anvil ice
     //    Keep curl subtle on cumulus crowns so boiling domes stay taut & convex.
-    float macro_scale = (0.00020 / CLOUDS_VOLUMETRIC_SIZE)
-        * mix(1.0, 0.82, anvil_dom);
     float curl_warp = mix(0.015, 0.008, smoothstep(0.05, 0.45, h))
         * mix(1.0, 1.45, max(local_sheet, anvil_dom))
         * detail_weight;
-    vec3 anvil_stretch = mix(vec3(1.0), vec3(0.62, 1.45, 0.62), anvil_dom);
-    vec3 shape_coord = (world_pos * anvil_stretch) * macro_scale
-        + vec3(0.02 * wind_off * macro_scale, 0.0).xzy
-        + curl * curl_warp;
+    vec3 shape_coord = troposphere_shape_coord(world_pos, wind_off) + curl * curl_warp;
 
     vec4 shape_sample = textureLod(SAMPLER_CLOUD_SHAPE, shape_coord, 0.0);
 
@@ -675,7 +681,8 @@ CloudsResult draw_troposphere_clouds(
 
         vec3 pos = local_origin + ray_dir * t;
         float height = troposphere_height(pos);
-        if (troposphere_is_empty(pos, height)) {
+        vec2 shear, column;
+        if (troposphere_is_empty(pos, height, shear, column)) {
             continue;
         }
 
@@ -691,7 +698,7 @@ CloudsResult draw_troposphere_clouds(
 #endif
         float h_frac, above_base, anvil_frac, col_top, crevice, micro_shadow;
         float density = clouds_troposphere_density(
-            pos, height, detail_weight, close_weight,
+            pos, height, shear, column, detail_weight, close_weight,
             compute_micro_slope, detail_light_dir,
             h_frac, above_base, anvil_frac, col_top, crevice, micro_shadow
         );

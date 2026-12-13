@@ -1,0 +1,60 @@
+// Appended to the pack's resolved cloud lighting, coverage and shadow stages.
+// The cache uses the same channel layout and RGBA8 quantization as colortex8.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer Output { vec4 pixels[]; };
+uniform int stage_id, samples;
+uniform ivec2 resolution;
+uniform ivec2 reference_camera;
+uniform float half_width, exposure;
+uniform vec3 forward, right, up;
+
+void main() {
+    setup_clouds();
+    int i = int(gl_GlobalInvocationID.x);
+    if (stage_id == 4) {
+        // Fixed world points. Use the test input to construct the ray offset
+        // independently of the shader's camera origin reconstruction.
+        ivec2 point = (ivec2(i % 128, i / 128) - 64) * 128;
+        vec2 rel = vec2(point - reference_camera) * CLOUDS_SCALE;
+        vec2 column = clouds_local_weather_field(rel);
+        vec2 xz = camera_world_xz() + rel / CLOUDS_SCALE;
+        vec4 base = clouds_base_field(noisetex, xz, world_age, rainStrength);
+        pixels[i] = vec4(column, base.x / max(clouds_base_relief, 0.001), base.w);
+        return;
+    }
+    if (stage_id < 3) {
+        ivec2 xy = ivec2(i % 512, i / 512);
+        vec2 uv = (vec2(xy) + 0.5) / 512.0;
+        if (stage_id == 0) {
+            pixels[i] = vec4(1.0, 0.0, render_clouds_coverage_map(uv));
+        }
+    #ifdef CLOUD_SHADOWS
+        if (stage_id == 1) {
+            pixels[i] = vec4(render_cloud_shadow_map(uv), texelFetch(colortex8, xy, 0).zw);
+        }
+        if (stage_id == 2) pixels[i] = filter_shadow(uv, xy);
+    #else
+        if (stage_id > 0) pixels[i] = texelFetch(colortex8, xy, 0);
+    #endif
+        return;
+    }
+
+    if (i >= resolution.x * resolution.y) return;
+    vec2 xy = vec2(i % resolution.x, i / resolution.x);
+    vec2 pos = (2.0 * xy + 1.0 - vec2(resolution)) * (half_width / float(resolution.x));
+    vec3 dir = normalize(forward + pos.x * right - pos.y * up);
+    vec3 eye = vec3(0.0, planet_radius + CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL), 0.0);
+    vec3 sky = atmosphere_scattering(dir, sun_color, sun_dir, moon_color, moon_dir, false);
+    float offset = fract(sin(dot(xy, vec2(15.2, 7.3))) * 24583.0);
+    vec4 color = vec4(0.0);
+    for (int j = 0; j < samples; ++j) {
+        float dither = (float(j) + offset) / float(samples);
+        CloudsResult c = draw_clouds(eye, dir, sky, -1.0, dither);
+        color += vec4(c.scattering.rgb + sky * c.transmittance, 1.0 - c.transmittance);
+    }
+    color /= float(samples);
+    // Fixed display transform for comparing runs, with opacity left linear.
+    vec3 v = max(vec3(0.0), (color.rgb * rec2020_to_rec709) * exposure);
+    v = clamp01(v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14));
+    pixels[i] = vec4(pow(v, vec3(1.0 / 2.2)), color.a);
+}

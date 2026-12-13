@@ -102,6 +102,8 @@ const float thunder_bank_strength = 0.64;
 const float thunder_bank_drift = 0.46;
 const float thunder_shoulder_strength = 0.76;
 const float thunder_base_shelter = 0.84;
+// Horizontal displacement of upper lobes, in fractions of the deck depth.
+const float thunder_lobe_drift = 0.68;
 
 // Smooth thresholds for automatic weather. A front needs both a passing
 // pressure wave and warm, humid air. Wet ground alone cannot trigger one.

@@ -36,6 +36,13 @@ In the catalogue, `rain_scud_strength` and `thunder_scud_strength` control the
 fragments below the deck. `thunder_shelf_strength` controls the leading edge
 of the storm and `thunder_inflow_thinning` opens up the air ahead of it.
 
+For thunder, `thunder_bank_strength` fills gaps beneath a broad front and
+`thunder_bank_drift` controls how fast this bank crosses the map relative to
+individual billows. `thunder_shoulder_strength` groups rising plumes and
+`thunder_lobe_drift` offsets their upper lobes in units of cloud thickness.
+`thunder_base_shelter` reduces sky illumination and ground bounce in the
+shadow of the storm. These controls leave the vanilla weather timer intact.
+
 ## Visual references
 
 Use the plate numbers printed in the [WMO International Cloud Atlas, volume II](https://cloudatlas.wmo.int/docs/wmo_407_en-v2.pdf).
@@ -51,6 +58,10 @@ Compare the distribution and relative heights across the sky.
 | Strong convection | [WMO plates 155–159](https://cloudatlas.wmo.int/docs/wmo_407_en-v2.pdf#page=159) | One or a few dominant towers among ordinary cumulus. Check anvil attachment and shadow alignment. |
 
 ## Repeatable captures
+
+For sky-only comparisons without a running game, use the [offline runner](offline.md).
+Check `tops`, `ridge` and `inside` for detached caps and repeated silhouettes,
+`base` and `edge` for bright undersides, then `shelf` and `thunder` from the ground.
 
 [Scene definitions](../../tests/weather_scenes.json) are Minecraft world ticks
 and optional vanilla weather commands. They are external test data.
