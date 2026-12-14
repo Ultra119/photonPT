@@ -205,7 +205,7 @@ vec3 clouds_aerial_perspective(
     } else
 #endif
     {
-#if defined PROGRAM_DEFERRED1
+#if defined PROGRAM_DEFERRED1 && defined ATMOSPHERE_SCATTERING_LUT
         // Evaluate clear-sky airlight only on cloud hits so d1_clouds does not
         // hold a vec3 clear_sky live across the volumetric raymarch.
         aerial_sky = atmosphere_scattering(

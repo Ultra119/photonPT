@@ -586,7 +586,13 @@ float clouds_troposphere_optical_depth(
         prev_d = last_d;
         last_d = d;
         ray_origin += ray_dir * step_length;
+#if !defined PROGRAM_DEFERRED0 && CLOUDS_VOLUMETRIC_LIGHTING_STEPS == 3
+        // Match the 4-step solar march span (~7.3x light_span) on 3-step presets
+        // so low/medium keep the same shadow depth at low sun and under storms.
+        step_length *= 4.10;
+#else
         step_length *= 2.65;
+#endif
     }
     tail_density = 0.45 * prev_d + 0.55 * last_d;
     return depth;

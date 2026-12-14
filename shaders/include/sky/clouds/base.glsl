@@ -27,10 +27,14 @@ vec2 cloud_region_weights(vec2 climate) {
 }
 
 // The narrow lip magnifies even a single 8-bit step into a visible stripe.
-// Gather once and interpolate in float before shaping the front.
+// Center the gather on the exact 2x2 texel quad so hardware fixed-point UV
+// snapping never disagrees with fract(tc) and creates 1-pixel seams.
 float clouds_gust_field(sampler2D noise_tex, vec2 uv) {
-    vec2 f = fract(uv * vec2(textureSize(noise_tex, 0)) - 0.5);
-    vec4 gust = textureGather(noise_tex, uv, 0);
+    vec2 size = vec2(textureSize(noise_tex, 0));
+    vec2 tc = uv * size - 0.5;
+    vec2 cell = floor(tc);
+    vec2 f = tc - cell;
+    vec4 gust = textureGather(noise_tex, (cell + 1.0) / size, 0);
     vec2 rows = mix(gust.wx, gust.zy, f.x);
     return mix(rows.x, rows.y, f.y);
 }
