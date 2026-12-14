@@ -555,7 +555,7 @@ float clouds_troposphere_density(
     float fine_cleft = 1.0 - mix(macro_billow, fine_billow, 0.64 * detail_weight);
     float cleft_sharp = smoothstep(0.18, 0.84, fine_cleft);
     out_crevice = clamp01(cleft_sharp * (0.36 + 0.64 * skin_mask))
-        * (1.0 - 0.54 * surf_sm) * base_quiet * (1.0 - anvil_dom);
+        * (1.0 - 0.42 * surf_sm) * base_quiet * (1.0 - anvil_dom);
 
     // Directional sub-step micro-lobe slope toward the light (L1-cached 64^3
     // detail taps): gated to visible surface samples so buried interior steps
@@ -575,8 +575,8 @@ float clouds_troposphere_density(
             ).a;
             slope = mix(slope, mix(slope, micro_sun - micro_worley, micro_mix), close_weight);
         }
-        out_micro_shadow = clamp(slope, -0.38, 0.62) * (0.44 + 0.56 * skin_mask)
-            * detail_weight * (1.0 - 0.62 * surf_sm) * base_quiet * (1.0 - anvil_dom);
+        out_micro_shadow = clamp(slope, -0.52, 0.56) * (0.48 + 0.52 * skin_mask)
+            * detail_weight * (1.0 - 0.42 * surf_sm) * base_quiet * (1.0 - anvil_dom);
     }
 
     // 6. Taut crisp condensation boundary & sculpted 3D base (anti-aliased at
@@ -899,15 +899,17 @@ CloudsResult draw_troposphere_clouds(
         );
         float overhead_rem = max0(col_top - height - 700.0);
         light_depth += 0.30 * light_end_density * overhead_rem / max(to_light.y, 0.35);
-        // World-space local self-extinction of the sunlit entry skin (keeps
-        // highlights rich and warm without blowing out to flat white now that
-        // surface refinement resolves the true outer boundary).
-        float raw_light_tau = extinction * (light_depth + 16.0 * density);
-        float sun_lit_mask = exp(-0.45 * raw_light_tau);
+        // World-space local self-extinction of the sunlit entry skin: thin
+        // margins let sunlight bleed brightly through their rim while dense
+        // billows keep crisp shadow contrast.
+        float thin_margin = 1.0 - smoothstep(0.06, 0.48, density);
+        float raw_light_tau = extinction * (light_depth + 14.0 * density);
+        raw_light_tau *= mix(1.0, 0.52, thin_margin * smoothstep(0.15, 0.75, transmittance));
+        float sun_lit_mask = exp(-0.42 * raw_light_tau);
         float surface_detail = detail_weight * (0.30 + 0.70 * transmittance);
-        float micro_tau = 1.05 * max0(micro_shadow)
-            + 0.65 * min(micro_shadow, 0.0) * sun_lit_mask;
-        float light_tau = max0(raw_light_tau + 0.22 * crevice * surface_detail + micro_tau);
+        float micro_tau = 0.95 * max0(micro_shadow)
+            + 1.35 * min(micro_shadow, 0.0) * mix(0.35, 1.0, sun_lit_mask);
+        float light_tau = max0(raw_light_tau + 0.28 * crevice * surface_detail + micro_tau);
 
         // Luminous sky-hemisphere occlusion: open sunlit crests & exposed
         // vertical tower walls receive clean atmospheric blue skylight (never
@@ -934,14 +936,15 @@ CloudsResult draw_troposphere_clouds(
 #endif
         // Near the cloud base, local density and the short vertical probe can
         // sit inside the low-density condensation ramp or scud gap. Enforce a
-        // physical floor from the overlying cloud column so sky_tau stays
-        // monotonic at the base without darkening the belly or sunlit crests.
+        // physical floor from the overlying cloud column while keeping thin
+        // creases and margins luminous so overcast decks retain sculpted contrast.
         float form_solid = unpack_cloud_morph(clouds_params.optics.y).y;
         float deck_cover = smoothstep(0.18, 0.72, column.x);
         float deck_above = max0(col_top - height - mix(280.0, 190.0, form_solid));
         float deck_sky_tau = extinction * deck_above * deck_cover
-            * mix(0.015, 0.025, max(max(rainStrength, clouds_params.low_shape.z), 0.65 * form_solid));
-        sky_tau = min(max(sky_tau, deck_sky_tau + 0.20 * crevice * surface_detail), 3.2);
+            * mix(0.015, 0.025, max(max(rainStrength, clouds_params.low_shape.z), 0.65 * form_solid))
+            * mix(0.38, 1.0, smoothstep(0.04, 0.32, density));
+        sky_tau = min(max(sky_tau, deck_sky_tau + 0.24 * crevice * surface_detail), 3.2);
         sky_probe_occ = max(
             sky_probe_occ,
             0.32 * deck_cover * smoothstep(0.0, 920.0, deck_above)

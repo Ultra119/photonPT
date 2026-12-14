@@ -57,8 +57,8 @@ vec2 curl2D(vec2 coord) {
 // Normalized Mie-inspired phase mixture: broad forward lobe, crisp solar
 // silver-lining diffraction peak, and gentle backscatter.
 float clouds_phase_single(float cos_theta) {
-    return 0.72 * henyey_greenstein_phase(cos_theta, 0.74)
-        + 0.05 * henyey_greenstein_phase(cos_theta, 0.92)
+    return 0.68 * henyey_greenstein_phase(cos_theta, 0.74)
+        + 0.09 * henyey_greenstein_phase(cos_theta, 0.92)
         + 0.23 * henyey_greenstein_phase(cos_theta, -0.22);
 }
 
