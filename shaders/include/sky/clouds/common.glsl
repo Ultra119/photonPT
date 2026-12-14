@@ -180,7 +180,7 @@ vec3 clouds_aerial_perspective(
         exp(-air_extinction_coefficients * airmass.xyx)
     );
 
-    vec3 aerial_sky = clear_sky;
+    vec3 aerial_sky;
 #if defined ATMOSPHERE_SCATTERING_LUT
     // The background sky LUT is precomputed at sea level, where low-altitude
     // Mie haze (H = 1.25 km) and long sea-level horizon paths produce a warm
@@ -202,8 +202,24 @@ vec3 clouds_aerial_perspective(
             mie_alt,
             mu_lift
         );
-    }
+    } else
 #endif
+    {
+#if defined PROGRAM_DEFERRED1
+        // Evaluate clear-sky airlight only on cloud hits so d1_clouds does not
+        // hold a vec3 clear_sky live across the volumetric raymarch.
+        aerial_sky = atmosphere_scattering(
+            ray_dir,
+            sun_color,
+            sun_dir,
+            moon_color,
+            moon_dir,
+            /* use_klein_nishina_phase */ false
+        );
+#else
+        aerial_sky = clear_sky;
+#endif
+    }
 
     float overcast = clouds_overcast_factor();
     // Above the cloud base the intervening air is clear Rayleigh atmosphere,

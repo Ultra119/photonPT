@@ -35,20 +35,32 @@ float clouds_gust_field(sampler2D noise_tex, vec2 uv) {
     return mix(rows.x, rows.y, f.y);
 }
 
-// x: base displacement in metres, y: gust-front coordinate, z: ragged
-// scud, w: rain shaping in this column. Snow retains a quieter underside.
-vec4 clouds_base_field(sampler2D noise_tex, vec2 world_xz, float age, float rain) {
-    vec2 p = (world_xz * CLOUDS_SCALE + clouds_wind * age) / CLOUDS_VOLUMETRIC_SIZE;
+// Stationary regional moisture shift and local rain weight. At ~3.25 km per
+// texel, this varies slowly enough to evaluate once per solar optical-depth march.
+vec2 clouds_base_region(sampler2D noise_tex, vec2 world_xz, float age, float rain) {
 #ifdef BIOME_WEATHER_VARIATION
     vec2 air = cloud_region(noise_tex, world_xz);
     vec2 weights = cloud_region_weights(air);
     rain *= max(0.0, 1.0 - weights.x - weights.y);
     float moisture = 0.5 + 0.76 * (air.x - 0.5) - 0.24 * (air.y - 0.43);
 #else
+    vec2 p = (world_xz * CLOUDS_SCALE + clouds_wind * age) / CLOUDS_VOLUMETRIC_SIZE;
     vec2 air = textureLod(noise_tex, p * 0.00000048 + 0.37, 0.0).xy;
     float moisture = dot(air, vec2(0.64, 0.36));
 #endif
     float shift = 1.0 - 2.0 * smoothstep(0.28, 0.67, moisture);
+    return vec2(shift, rain);
+}
+
+vec4 clouds_base_field_from_region(
+    sampler2D noise_tex,
+    vec2 world_xz,
+    float age,
+    vec2 region,
+    bool smooth_gust
+) {
+    float shift = region.x;
+    float rain = region.y;
     if (rain <= 0.0) {
         return vec4(clouds_base_relief * shift, 0.0, 0.0, 0.0);
     }
@@ -56,8 +68,12 @@ vec4 clouds_base_field(sampler2D noise_tex, vec2 world_xz, float age, float rain
     // A single coherent boundary across the wind. Keep the fine shreds
     // in a separate frequency band so they cannot pull the whole deck
     // down into a row of cones. Both fields advect with the cloud volume.
+    vec2 p = (world_xz * CLOUDS_SCALE + clouds_wind * age) / CLOUDS_VOLUMETRIC_SIZE;
     vec2 along = dot(p, clouds_wind_dir) * clouds_wind_dir;
-    float gust = clouds_gust_field(noise_tex, (0.26 * p + 0.74 * along) * 0.0000046 + 0.17);
+    vec2 gust_uv = (0.26 * p + 0.74 * along) * 0.0000046 + 0.17;
+    float gust = smooth_gust
+        ? clouds_gust_field(noise_tex, gust_uv)
+        : textureLod(noise_tex, gust_uv, 0.0).r;
     vec2 shreds = textureLod(noise_tex, (p - 0.49 * along) * 0.000044 + 0.74, 0.0).xy;
     float edge = (gust - 0.5) * 6.0;
     float scud = smoothstep(0.40, 0.73, 0.58 * shreds.x + 0.42 * shreds.y);
@@ -65,6 +81,13 @@ vec4 clouds_base_field(sampler2D noise_tex, vec2 world_xz, float age, float rain
     float base = 0.54 * shift + 0.36 - 0.65 * lip - 0.33 * scud;
     shift = mix(shift, clamp(base, -1.0, 1.0), rain);
     return vec4(clouds_base_relief * shift, edge, scud, rain);
+}
+
+// x: base displacement in metres, y: gust-front coordinate, z: ragged
+// scud, w: rain shaping in this column. Snow retains a quieter underside.
+vec4 clouds_base_field(sampler2D noise_tex, vec2 world_xz, float age, float rain) {
+    vec2 region = clouds_base_region(noise_tex, world_xz, age, rain);
+    return clouds_base_field_from_region(noise_tex, world_xz, age, region, true);
 }
 
 #endif // INCLUDE_SKY_CLOUDS_BASE

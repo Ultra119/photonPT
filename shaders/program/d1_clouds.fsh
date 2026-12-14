@@ -210,25 +210,18 @@ void main() {
     }
 #endif
 
-    vec3 clear_sky = atmosphere_scattering(
-        ray_dir,
-        sun_color,
-        sun_dir,
-        moon_color,
-        moon_dir,
-        /* use_klein_nishina_phase */ false
-    );
-
     // Independent dimensions for view, solar and skylight samples, all from
     // the same STBN fetch. Advance once per visit to this checkerboard pixel.
     vec3 blue_seed = texelFetch(stbn_tex, ivec3(checkerboard_pos & 63, 0), 0).rgb;
     int cycle = frameCounter / checkerboard_area;
     float dither = r1(cycle, blue_seed.r);
 
+    // Clear-sky airlight is evaluated lazily inside clouds_aerial_perspective
+    // on cloud hits so d1_clouds does not hold a vec3 live across the march.
     CloudsResult result = draw_clouds(
         ray_origin,
         ray_dir,
-        clear_sky,
+        vec3(0.0),
         distance_to_terrain,
         dither,
         r2(cycle, blue_seed.gb)

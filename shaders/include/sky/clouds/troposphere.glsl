@@ -552,6 +552,11 @@ float clouds_troposphere_optical_depth(
     float first_step,
     out float tail_density
 ) {
+    // Evaluate slow-varying regional climate once near the optical-depth center
+    // of the solar march instead of repeating it on every step.
+    vec2 mid_world_xz = camera_world_xz()
+        + (ray_origin.xz + ray_dir.xz * (first_step * 4.0)) * rcp(CLOUDS_SCALE);
+    vec2 base_region = clouds_base_region(noisetex, mid_world_xz, world_age, rainStrength);
     float step_length = first_step;
     float depth = 0.0;
     float prev_d = 0.0;
@@ -572,9 +577,11 @@ float clouds_troposphere_optical_depth(
             last_d = 0.0;
             break;
         }
-        float d = clouds_troposphere_density_fast(
-            sample_pos, height, troposphere_base_sample(sample_pos.xz)
+        vec2 sample_world_xz = camera_world_xz() + sample_pos.xz * rcp(CLOUDS_SCALE);
+        vec4 sample_base = clouds_base_field_from_region(
+            noisetex, sample_world_xz, world_age, base_region, false
         );
+        float d = clouds_troposphere_density_fast(sample_pos, height, sample_base);
         depth += d * step_length;
         prev_d = last_d;
         last_d = d;
@@ -645,21 +652,12 @@ CloudsResult draw_troposphere_clouds(
         ? 170.0
         : clamp(0.10 * dists.x + 340.0, 380.0, 5600.0);
     float log2_r = log2(1.0 + span / near_scale) / max(steps, 1.0);
-    float inv_log2_r = rcp(max(log2_r, 1e-6));
     float step_ratio = exp2(log2_r);
     float r_half = sqrt(step_ratio);
-    float r_inv_half = rcp(r_half);
-    float log_r = log2_r * 0.69314718;
 
     bool moonlit = sun_dir.y < -0.04;
     vec3 to_light = moonlit ? moon_dir : sun_dir;
     vec3 detail_light_dir = (2.0 / 3.0) * dot(to_light, vec3(1.0)) - to_light;
-    float cosine = dot(ray_dir, to_light);
-    vec3 phase = vec3(
-        clouds_phase_single(cosine),
-        clouds_phase_multi(cosine, vec3(0.50, 0.76, 0.14)),
-        clouds_phase_multi(cosine, vec3(0.24, 0.40, 0.06))
-    );
     // Physical sunlit ground bounce over the 2*pi lower hemisphere:
     // (2*pi) * (ground_albedo / pi) * max0(to_light.y) cancels the 1/(4*pi)
     // isotropic phase factor in clouds_scattering_orders (no double 1/pi!).
@@ -667,30 +665,19 @@ CloudsResult draw_troposphere_clouds(
     float extinction = clouds_params.optics.x;
     float albedo = clouds_params.optics.y / max(extinction, eps);
     float open_sky = clouds_params.low_shape.w * (1.0 - rainStrength);
-
-    vec3 base_light_col = sunlight_color
-        * atmosphere_transmittance(ray_origin, to_light);
-    base_light_col = atmosphere_post_processing(base_light_col)
-        * (moonlit ? moon_color : sun_color);
-
-    vec3 top_light_col = base_light_col;
     float low_sun = smoothstep(0.24, -0.02, to_light.y);
-    if (low_sun > 0.01 && max_depth > 1800.0) {
-        vec3 high_origin = ray_origin + vec3(0.0, max_depth * 0.72, 0.0);
-        top_light_col = sunlight_color
-            * atmosphere_transmittance(high_origin, to_light);
-        top_light_col = atmosphere_post_processing(top_light_col)
-            * (moonlit ? moon_color : sun_color);
-    }
 
-    vec3 scattering_direct = vec3(0.0);
+    // Accumulate scalar base/top direct weights and multiply by the deferred
+    // atmospheric light colours after the march. This avoids holding 9 live
+    // VGPRs across the raymarch and skips atmosphere_transmittance on misses.
+    float scatter_direct_base = 0.0;
+    float scatter_direct_top = 0.0;
     float scattering_sky = 0.0;
     float transmittance = 1.0;
     float distance_sum = 0.0;
 
     float r_pow = exp2(log2_r * dither);
 #ifndef PROGRAM_DEFERRED0
-    float fine_dither = fract(dither + 0.38196601);
     float t_prev_empty = 0.0;
     bool refining = false;
     float fine_t = 0.0;
@@ -721,7 +708,7 @@ CloudsResult draw_troposphere_clouds(
                 break;
             }
             step_len = min(fine_step, remaining);
-            float fd = fract(fine_dither + float(fine_total_budget) * 0.61803399);
+            float fd = fract(dither + 0.38196601 + float(fine_total_budget) * 0.61803399);
             t = fine_t + step_len * fd;
             fine_t += step_len;
             fine_step *= 1.24;
@@ -734,7 +721,7 @@ CloudsResult draw_troposphere_clouds(
             if (t >= ray_length) {
                 break;
             }
-            float cell_lo = (i == 0u) ? 0.0 : max(0.0, near_scale * (r_pow * r_inv_half - 1.0));
+            float cell_lo = (i == 0u) ? 0.0 : max(0.0, near_scale * (r_pow / r_half - 1.0));
             float cell_hi = min(ray_length, near_scale * (r_pow * r_half - 1.0));
             step_len = max(cell_hi - cell_lo, 1.0);
             r_pow *= step_ratio;
@@ -788,8 +775,8 @@ CloudsResult draw_troposphere_clouds(
                     ++fine_empty_streak;
                 }
                 if (fine_empty_streak >= 2u || fine_steps >= 10u
-                    || fine_step >= (fine_t + near_scale) * log_r * 0.85) {
-                    float u_now = log2(1.0 + fine_t / near_scale) * inv_log2_r;
+                    || fine_step >= (fine_t + near_scale) * (log2_r * 0.5891751)) {
+                    float u_now = log2(1.0 + fine_t / near_scale) / max(log2_r, 1e-6);
                     float u_next = floor(u_now - dither) + 1.0 + dither;
                     r_pow = exp2(log2_r * u_next);
                     refining = false;
@@ -814,8 +801,8 @@ CloudsResult draw_troposphere_clouds(
 
         if (refining) {
             fine_empty_streak = 0u;
-            if (fine_steps >= 10u || fine_step >= (fine_t + near_scale) * log_r * 0.85) {
-                float u_now = log2(1.0 + fine_t / near_scale) * inv_log2_r;
+            if (fine_steps >= 10u || fine_step >= (fine_t + near_scale) * (log2_r * 0.5891751)) {
+                float u_now = log2(1.0 + fine_t / near_scale) / max(log2_r, 1e-6);
                 float u_next = floor(u_now - dither) + 1.0 + dither;
                 r_pow = exp2(log2_r * u_next);
                 refining = false;
@@ -937,6 +924,7 @@ CloudsResult draw_troposphere_clouds(
         float optical_powder = 1.0 - 0.48 * exp(-2.2 * max(light_tau, 0.08));
         float local_powder = mix(0.74, 1.0, optical_powder)
             * (1.0 - 0.14 * crevice * surface_detail);
+        float cosine = dot(ray_dir, to_light);
         float powder = mix(local_powder, 1.0, smoothstep(-0.10, 0.60, cosine));
         powder = mix(powder, 1.0, 0.35 * clouds_params.low_shape.z);
 
@@ -952,6 +940,11 @@ CloudsResult draw_troposphere_clouds(
             * mix(0.38, 1.0, ceiling);
         sky_tau = max(sky_tau, 2.25 * shelter);
         vec3 optical_depth = vec3(light_tau, sky_tau, ground_tau);
+        vec3 phase = vec3(
+            clouds_phase_single(cosine),
+            clouds_phase_multi(cosine, vec3(0.50, 0.76, 0.14)),
+            clouds_phase_multi(cosine, vec3(0.24, 0.40, 0.06))
+        );
         vec2 source = clouds_scattering_source(
             optical_depth, phase, albedo, bounce * (1.0 - shelter), powder
         );
@@ -983,10 +976,10 @@ CloudsResult draw_troposphere_clouds(
         source.y = source.y * base_occlusion
             + lateral_fill * max0(side_sky - source.y * base_occlusion);
 
-        float alt_t = clamp01(height / max(max_depth * 0.78, 1.0));
-        vec3 sample_light = mix(base_light_col, top_light_col, alt_t * low_sun);
-
-        scattering_direct += weight * source.x * sample_light;
+        float alt_w = clamp01(height / max(max_depth * 0.78, 1.0)) * low_sun;
+        float dir_w = weight * source.x;
+        scatter_direct_base += dir_w * (1.0 - alt_w);
+        scatter_direct_top += dir_w * alt_w;
         scattering_sky += weight * source.y;
         distance_sum += t * weight;
         transmittance *= step_trans;
@@ -999,6 +992,23 @@ CloudsResult draw_troposphere_clouds(
     if (transmittance <= 0.01) {
         transmittance = 0.0;
     }
+
+    vec3 base_light_col = sunlight_color
+        * atmosphere_transmittance(ray_origin, to_light);
+    base_light_col = atmosphere_post_processing(base_light_col)
+        * (moonlit ? moon_color : sun_color);
+
+    vec3 top_light_col = base_light_col;
+    if (low_sun > 0.01 && max_depth > 1800.0) {
+        vec3 high_origin = ray_origin + vec3(0.0, max_depth * 0.72, 0.0);
+        top_light_col = sunlight_color
+            * atmosphere_transmittance(high_origin, to_light);
+        top_light_col = atmosphere_post_processing(top_light_col)
+            * (moonlit ? moon_color : sun_color);
+    }
+
+    vec3 scattering_direct = scatter_direct_base * base_light_col
+        + scatter_direct_top * top_light_col;
 
     // Calibrate direct & sky-fill balance for accurate surface-skin integration
     // so sunlit crests stay rich/warm instead of clipping bright white and
