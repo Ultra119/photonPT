@@ -658,10 +658,10 @@ CloudsResult draw_troposphere_clouds(
     bool moonlit = sun_dir.y < -0.04;
     vec3 to_light = moonlit ? moon_dir : sun_dir;
     vec3 detail_light_dir = (2.0 / 3.0) * dot(to_light, vec3(1.0)) - to_light;
-    // Physical sunlit ground bounce over the 2*pi lower hemisphere:
-    // (2*pi) * (ground_albedo / pi) * max0(to_light.y) cancels the 1/(4*pi)
-    // isotropic phase factor in clouds_scattering_orders (no double 1/pi!).
-    float bounce = 0.56 * max0(to_light.y) * (1.0 - 0.65 * rainStrength);
+    // Physical sunlit ground bounce over the 2*pi lower hemisphere, scaled to
+    // typical Overworld terrain albedo (~0.16) accounting for the multi-scattering
+    // gain of clouds_scattering_orders and synoptic overcast shadowing.
+    float bounce = 0.22 * max0(to_light.y) * (1.0 - 0.55 * clouds_overcast_factor());
     float extinction = clouds_params.optics.x;
     float albedo = clouds_params.optics.y / max(extinction, eps);
     float open_sky = clouds_params.low_shape.w * (1.0 - rainStrength);
@@ -873,11 +873,24 @@ CloudsResult draw_troposphere_clouds(
             sky_probe_occ = mix(sky_probe_occ, sky_probe, amb_blend);
         }
 #endif
-        sky_tau = min(sky_tau, 3.2);
+        // Near the cloud base, local density and the short vertical probe can
+        // sit inside the low-density condensation ramp or scud gap. Enforce a
+        // physical floor from the overlying cloud column so sky_tau stays
+        // monotonic at the base without darkening the belly or sunlit crests.
+        float deck_cover = smoothstep(0.18, 0.72, column.x);
+        float deck_above = max0(col_top - height - 280.0);
+        float deck_sky_tau = extinction * deck_above * deck_cover
+            * mix(0.015, 0.025, max(rainStrength, clouds_params.low_shape.z));
+        sky_tau = min(max(sky_tau, deck_sky_tau + 0.20 * crevice * surface_detail), 3.2);
+        sky_probe_occ = max(
+            sky_probe_occ,
+            0.32 * deck_cover * smoothstep(0.0, 920.0, deck_above)
+        );
 
         // The short sky probe can end in a gap between scud and the main
         // deck. Keep the longer-range shadow estimate for that case.
         float overhead_shadow = 0.0;
+        float local_bounce = bounce * mix(0.45, 1.0, 1.0 - deck_cover);
         // Macro cloud-on-cloud shadowing (10-40 km shadows cast by TALLER
         // upstream towers/anvils onto lower clouds, plus overhead overcast/rain
         // deck occlusion on hanging storm undersides and gust-front lips).
@@ -890,6 +903,7 @@ CloudsResult draw_troposphere_clouds(
             );
             if (clamp01(shadow_uv) == shadow_uv) {
                 vec2 macro_sh = textureLod(colortex8, shadow_uv, 0.0).xy;
+                local_bounce = bounce * mix(0.40, 1.0, macro_sh.x);
                 float macro_occ = 1.0 - macro_sh.x;
                 float sample_alt = (bottom - planet_radius) + height;
                 float own_top_alt = (bottom - planet_radius)
@@ -903,17 +917,20 @@ CloudsResult draw_troposphere_clouds(
                 float distinct_upper_blocker = smoothstep(
                     own_top_alt + 850.0, own_top_alt + 2400.0, blocker_alt
                 ) * high_sun * thick_blocker;
-                // When an overcast/rain deck sits well above a hanging lower
-                // lobe (blocker_alt > sample_alt + 350 m), apply its physical
-                // column shadow so low-hanging bases never flash bright white.
+                // prepare1 marches bottom-up and stops once shadow.x <= 0.005,
+                // so blocker_alt sits ~250-550 m above a hanging base beneath a
+                // thick deck. Gate to undersides below a deeper column so exposed
+                // side walls and sunlit tops are never self-shadowed.
+                float low_zone = 1.0 - smoothstep(0.16, 0.42, above_base / clouds_params.geometry.y);
                 float under_deck = smoothstep(
-                    sample_alt + 350.0, sample_alt + 1050.0, blocker_alt
-                ) * max(rainStrength, clouds_params.low_shape.z)
+                    sample_alt + 120.0, sample_alt + 520.0, blocker_alt
+                ) * low_zone * smoothstep(220.0, 920.0, deck_above)
+                  * max(rainStrength, clouds_params.low_shape.z)
                   * smoothstep(0.06, 0.18, to_light.y);
                 float blocker_w = max(distinct_upper_blocker, under_deck);
                 overhead_shadow = blocker_w * macro_occ;
-                float macro_tau = -log(max(macro_sh.x, 0.04)) * blocker_w;
-                light_tau = max(light_tau, macro_tau * 0.72);
+                float macro_tau = -log(max(macro_sh.x, 0.008)) * blocker_w;
+                light_tau = max(light_tau, macro_tau * 0.85);
             }
         }
 #endif
@@ -946,7 +963,7 @@ CloudsResult draw_troposphere_clouds(
             clouds_phase_multi(cosine, vec3(0.24, 0.40, 0.06))
         );
         vec2 source = clouds_scattering_source(
-            optical_depth, phase, albedo, bounce * (1.0 - shelter), powder
+            optical_depth, phase, albedo, local_bounce * (1.0 - shelter), powder
         );
 
         // Physical sky-hemisphere illumination:
@@ -963,10 +980,18 @@ CloudsResult draw_troposphere_clouds(
         float side_sky = clouds_scattering_orders(
             side_tau, vec3(isotropic_phase), albedo, 1.0
         );
+        // Flat undersides beneath thick cloud columns face the ground rather
+        // than the open sky hemisphere, while outer edges and walls stay open.
+        float storm_sky_dim = max(deep_storm * 0.65, 0.60 * rainStrength);
+        float base_wall_floor = mix(
+            mix(0.62, 0.42, storm_sky_dim),
+            mix(0.24, 0.14, storm_sky_dim),
+            deck_cover
+        );
         float wall_sky_open = mix(
-            mix(0.62, 0.42, max(deep_storm * 0.65, 0.60 * rainStrength)),
+            base_wall_floor,
             1.0,
-            smoothstep(0.04, 0.42, h_frac)
+            smoothstep(0.08, 0.44, h_frac)
         );
         float sky_exposure = wall_sky_open
             * mix(1.0, 0.72, smoothstep(0.08, 0.55, sky_probe_occ))
