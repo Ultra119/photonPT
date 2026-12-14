@@ -626,6 +626,18 @@ float clouds_troposphere_optical_depth(
     vec2 mid_world_xz = camera_world_xz()
         + (ray_origin.xz + ray_dir.xz * (first_step * 4.0)) * rcp(CLOUDS_SCALE);
     vec2 base_region = clouds_base_region(noisetex, mid_world_xz, world_age, rainStrength);
+    // At low sun angles, a horizontal cloud deck has a 1/sin(elev) longer
+    // slant path; stretch outer march steps obliquely while keeping step 0
+    // fine for crisp near-surface floret shadows.
+    float deck_w = max(rainStrength, clouds_params.low_shape.z);
+    float oblique = clamp(0.45 / max(ray_dir.y, 0.06), 1.0, mix(3.2, 7.0, deck_w));
+#if !defined PROGRAM_DEFERRED0 && CLOUDS_VOLUMETRIC_LIGHTING_STEPS == 3
+    // Match the 4-step solar march span on 3-step presets so low/medium keep
+    // the same shadow depth at low sun and under storms.
+    float step_growth = 4.10 * pow(oblique, mix(0.36, 0.52, deck_w));
+#else
+    float step_growth = 2.65 * pow(oblique, mix(0.28, 0.42, deck_w));
+#endif
     float step_length = first_step;
     float depth = 0.0;
     float prev_d = 0.0;
@@ -655,13 +667,7 @@ float clouds_troposphere_optical_depth(
         prev_d = last_d;
         last_d = d;
         ray_origin += ray_dir * step_length;
-#if !defined PROGRAM_DEFERRED0 && CLOUDS_VOLUMETRIC_LIGHTING_STEPS == 3
-        // Match the 4-step solar march span (~7.3x light_span) on 3-step presets
-        // so low/medium keep the same shadow depth at low sun and under storms.
-        step_length *= 4.10;
-#else
-        step_length *= 2.65;
-#endif
+        step_length *= step_growth;
     }
     tail_density = 0.45 * prev_d + 0.55 * last_d;
     return depth;
@@ -898,13 +904,18 @@ CloudsResult draw_troposphere_clouds(
             pos, to_light, light_dither.x, light_steps, first_light_step, light_end_density
         );
         float overhead_rem = max0(col_top - height - 700.0);
-        light_depth += 0.30 * light_end_density * overhead_rem / max(to_light.y, 0.35);
+        light_depth += 0.30 * light_end_density * overhead_rem / max(to_light.y, 0.14);
         // World-space local self-extinction of the sunlit entry skin: thin
-        // margins let sunlight bleed brightly through their rim while dense
-        // billows keep crisp shadow contrast.
+        // margins let sunlight bleed brightly through exposed rims without
+        // punching false light through deep storm-deck optical depth.
         float thin_margin = 1.0 - smoothstep(0.06, 0.48, density);
         float raw_light_tau = extinction * (light_depth + 14.0 * density);
-        raw_light_tau *= mix(1.0, 0.52, thin_margin * smoothstep(0.15, 0.75, transmittance));
+        raw_light_tau *= mix(
+            1.0,
+            0.52,
+            thin_margin * smoothstep(0.15, 0.75, transmittance)
+                * exp(-0.22 * raw_light_tau) * (1.0 - 0.85 * rainStrength)
+        );
         float sun_lit_mask = exp(-0.42 * raw_light_tau);
         float surface_detail = detail_weight * (0.30 + 0.70 * transmittance);
         float micro_tau = 0.95 * max0(micro_shadow)
@@ -958,7 +969,7 @@ CloudsResult draw_troposphere_clouds(
         // upstream towers/anvils onto lower clouds, plus overhead overcast/rain
         // deck occlusion on hanging storm undersides and gust-front lips).
 #if defined CLOUD_SHADOWS && !defined PROGRAM_PREPARE1
-        if (to_light.y > 0.06) {
+        if (to_light.y > 0.025) {
             vec3 scene_pos = gbufferModelViewInverse[3].xyz
                 + ray_dir * (total_dist * rcp(CLOUDS_SCALE));
             vec2 shadow_uv = project_cloud_shadow_offset(
@@ -981,18 +992,23 @@ CloudsResult draw_troposphere_clouds(
                     own_top_alt + 850.0, own_top_alt + 2400.0, blocker_alt
                 ) * high_sun * thick_blocker;
                 // prepare1 marches bottom-up and stops once shadow.x <= 0.005,
-                // so blocker_alt sits ~250-550 m above a hanging base beneath a
-                // thick deck. Gate to undersides below a deeper column so exposed
-                // side walls and sunlit tops are never self-shadowed.
-                float low_zone = 1.0 - smoothstep(0.16, 0.42, above_base / clouds_params.geometry.y);
+                // so at low sun a thick storm deck blocks horizontally near
+                // sample_alt. Gate to undersides beneath a deep overlying deck
+                // so exposed sunlit tops and outer towers are never darkened.
+                float low_zone = 1.0 - smoothstep(0.16, 0.68, above_base / clouds_params.geometry.y);
+                float oblique_alt = mix(-180.0, 120.0, smoothstep(0.08, 0.30, to_light.y));
                 float under_deck = smoothstep(
-                    sample_alt + 120.0, sample_alt + 520.0, blocker_alt
-                ) * low_zone * smoothstep(220.0, 920.0, deck_above)
+                    sample_alt + oblique_alt, sample_alt + oblique_alt + 360.0, blocker_alt
+                ) * low_zone * smoothstep(200.0, 820.0, deck_above)
                   * max(rainStrength, clouds_params.low_shape.z)
-                  * smoothstep(0.06, 0.18, to_light.y);
+                  * smoothstep(0.025, 0.08, to_light.y);
                 float blocker_w = max(distinct_upper_blocker, under_deck);
                 overhead_shadow = blocker_w * macro_occ;
-                float macro_tau = -log(max(macro_sh.x, 0.008)) * blocker_w;
+                float macro_tau = -log(max(macro_sh.x, 0.002)) * blocker_w;
+                // prepare1 terminates at shadow.x <= 0.005 (tau >= 5.3); deep
+                // storm decks saturating the map carry much higher multi-scatter tau.
+                float deep_deck = smoothstep(0.03, 0.004, macro_sh.x) * under_deck;
+                macro_tau = max(macro_tau, 24.0 * deep_deck);
                 light_tau = max(light_tau, macro_tau * 0.85);
             }
         }
