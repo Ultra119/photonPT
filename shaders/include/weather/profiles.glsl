@@ -61,7 +61,7 @@ const CloudProfile profile_stratocumulus = CloudProfile(
 const CloudProfile profile_stratus = CloudProfile(
     vec4(0.76, 0.94, 0.95, 0.10), vec4(0.75, 0.94, 0.12, 0.84),
     vec3(0.00, 0.00, 0.56), vec3(0.04, 0.00, 0.18),
-    vec4(0.90, 0.76, 0.88, 0.86), vec4(0.92, 0.88, 0.34, 0.00)
+    vec4(0.78, 0.72, 0.66, 0.64), vec4(0.88, 0.84, 0.44, 0.00)
 );
 
 // Localized towers in broken cloud and mature fronts with ice caps

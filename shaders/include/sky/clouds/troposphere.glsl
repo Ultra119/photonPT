@@ -282,7 +282,7 @@ float clouds_troposphere_density_fast(
     float local_sheet = sheet * (1.0 - max(tower_breakout, anvil_dom));
     vec4 form = unpack_cloud_morph(clouds_params.optics.y);
     float body_scale = smoothstep(0.06, 0.30, column.x);
-    float wet_cohesion = clamp01(max(rainStrength, sheet)) * (1.0 - anvil_dom);
+    float wet_cohesion = rainStrength * (1.0 - anvil_dom);
     float rim_keep = mix(mix(0.18, 1.0, body_scale), 1.0, wet_cohesion);
     float scud_protect = base_field.w * smoothstep(0.25, 0.70, base_field.z);
     float base_sm = form.x * body_scale * (1.0 - max(anvil_dom, 0.65 * scud_protect));
@@ -446,7 +446,7 @@ float clouds_troposphere_density(
     // Tiny fragments (low column.x) naturally keep crisp ragged breakup in dry
     // weather, while storm/rain openings stay smooth and cohesive on their rims.
     float body_scale = smoothstep(0.06, 0.30, column.x);
-    float wet_cohesion = clamp01(max(rainStrength, sheet)) * (1.0 - anvil_dom);
+    float wet_cohesion = rainStrength * (1.0 - anvil_dom);
     float rim_keep = mix(mix(0.18, 1.0, body_scale), 1.0, wet_cohesion);
     float scud_protect = base_field.w * smoothstep(0.25, 0.70, base_field.z);
     float base_sm = form.x * body_scale * (1.0 - max(anvil_dom, 0.65 * scud_protect));
@@ -501,7 +501,6 @@ float clouds_troposphere_density(
     float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.25 * base_body_calm);
     float body_erosion = (1.0 - perlin_body)
         * mix(0.68, 0.28, base_body_calm)
-        * mix(0.88, 1.0, detail_weight)
         * mix(1.0, 0.80, anvil_dom);
 
     // Keep bold 3D convective turrets carving even in high-coverage walls
@@ -717,16 +716,10 @@ CloudsResult draw_troposphere_clouds(
 #endif
     uint max_iters = max(1u, uint(ceil(steps)));
 
-    // Continuous C-infinity exponential step schedule t(u) = near_scale * (r^u - 1):
-    // Evaluating at u = i + dither makes the sample PDF strictly smooth across
-    // all distances (eliminating concentric camera-attached shell rings) while
-    // strictly guaranteeing every ray reaches ray_length.
-    float span = dists.x == 0.0
-        ? max_ray_length / (1.0 + 18.0 * y2)
-        : ray_length;
-    float near_scale = dists.x == 0.0
-        ? 170.0
-        : clamp(0.10 * dists.x + 340.0, 380.0, 5600.0);
+    // Continuous C-infinity exponential step schedule t(u) = near_scale * (r^u - 1)
+    // with no discontinuity when entering the cloud shell (dists.x -> 0).
+    float span = ray_length;
+    float near_scale = clamp(170.0 + 0.10 * dists.x, 170.0, 5600.0);
     float log2_r = log2(1.0 + span / near_scale) / max(steps, 1.0);
     float step_ratio = exp2(log2_r);
     float r_half = sqrt(step_ratio);
@@ -760,7 +753,6 @@ CloudsResult draw_troposphere_clouds(
     float fine_hi = 0.0;
     float fine_step = 0.0;
     uint fine_empty_streak = 0u;
-    uint fine_steps = 0u;
     uint fine_total_budget = 0u;
     uint iter_limit = max_iters + 14u;
 #else
@@ -787,8 +779,7 @@ CloudsResult draw_troposphere_clouds(
             float fd = fract(dither + 0.38196601 + float(fine_total_budget) * 0.61803399);
             t = fine_t + step_len * fd;
             fine_t += step_len;
-            fine_step *= 1.24;
-            ++fine_steps;
+            fine_step *= max(1.24, step_ratio);
             ++fine_total_budget;
         } else
 #endif
@@ -815,11 +806,12 @@ CloudsResult draw_troposphere_clouds(
         float detail_weight = 1.0 - smoothstep(1.2e4, 3.0e4, total_dist);
         float close_weight = 1.0 - smoothstep(5.0e3, 1.4e4, total_dist);
         // Smooth C-infinity optical-skin step target: resolves close cloud
-        // walls (~18-30 m) without overshooting the sunlit skin into dark
-        // interior shadows, while relaxing quadratically at long range.
+        // walls (~28-45 m) without blurring mid-range clouds at low pitch,
+        // while relaxing quadratically at long range.
         float target_fine = 28.0 + 0.006 * total_dist + 4.5e-7 * total_dist * total_dist;
         bool will_refine = !refining && fine_total_budget < 12u
-            && step_len > target_fine * 1.45 && t > t_prev_empty;
+            && step_len > target_fine * 1.05 && t > t_prev_empty
+            && (i > 0u || dists.x > 0.0);
         bool compute_micro_slope = bisections_left == 0 && !will_refine
             && detail_weight > 0.01 && transmittance > 0.50;
 #endif
@@ -850,8 +842,7 @@ CloudsResult draw_troposphere_clouds(
                 if (fine_t >= fine_hi) {
                     ++fine_empty_streak;
                 }
-                if (fine_empty_streak >= 2u || fine_steps >= 10u
-                    || fine_step >= (fine_t + near_scale) * (log2_r * 0.5891751)) {
+                if (fine_empty_streak >= 2u) {
                     float u_now = log2(1.0 + fine_t / near_scale) / max(log2_r, 1e-6);
                     float u_next = floor(u_now - dither) + 1.0 + dither;
                     r_pow = exp2(log2_r * u_next);
@@ -871,18 +862,11 @@ CloudsResult draw_troposphere_clouds(
             fine_hi = t;
             fine_step = target_fine;
             fine_empty_streak = 0u;
-            fine_steps = 0u;
             continue;
         }
 
         if (refining) {
             fine_empty_streak = 0u;
-            if (fine_steps >= 10u || fine_step >= (fine_t + near_scale) * (log2_r * 0.5891751)) {
-                float u_now = log2(1.0 + fine_t / near_scale) / max(log2_r, 1e-6);
-                float u_next = floor(u_now - dither) + 1.0 + dither;
-                r_pow = exp2(log2_r * u_next);
-                refining = false;
-            }
         }
 #endif
 
@@ -895,11 +879,10 @@ CloudsResult draw_troposphere_clouds(
 #ifdef PROGRAM_DEFERRED0
         const uint light_steps = 3u;
 #else
-        // A different number of empty view steps must not rephase the
-        // lighting probes across an entire cloud face during camera motion.
-        uint light_steps = transmittance > 0.25
-            ? uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS)
-            : min(uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS), 2u);
+        // Keep the solar-march step count constant across transmittance so
+        // crossing transmittance = 0.25 never shortens the optical-depth span
+        // and creates a peeling bright contour shell inside near cloud edges.
+        const uint light_steps = uint(CLOUDS_VOLUMETRIC_LIGHTING_STEPS);
 #endif
 
         // World-space invariant direct-sun self-shadowing (independent of
@@ -936,7 +919,7 @@ CloudsResult draw_troposphere_clouds(
 #ifndef PROGRAM_DEFERRED0
         float amb_blend = (1.0 - smoothstep(2.2e4, 3.8e4, total_dist))
             * float(CLOUDS_VOLUMETRIC_AMBIENT_STEPS > 0)
-            * float(transmittance > 0.25);
+            * smoothstep(0.08, 0.45, transmittance);
         if (amb_blend > 0.01) {
             float probe_dz = 0.16 * clouds_params.geometry.y * (0.65 + 0.35 * light_dither.y);
             float sky_probe = clouds_troposphere_density_fast(
