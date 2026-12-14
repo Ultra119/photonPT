@@ -17,7 +17,9 @@ CloudProfile blend_profiles(CloudProfile a, CloudProfile b, float weight) {
         mix(a.low, b.low, weight),
         mix(a.body, b.body, weight),
         mix(a.towers, b.towers, weight),
-        mix(a.high, b.high, weight)
+        mix(a.high, b.high, weight),
+        mix(a.form, b.form, weight),
+        mix(a.pattern, b.pattern, weight)
     );
 }
 
@@ -150,12 +152,17 @@ CloudsParameters get_clouds_parameters() {
 
     float extinction = mix(0.072, 0.044, stratus) * profile.body.y
         * CLOUDS_VOLUMETRIC_DENSITY;
-    float scattering = extinction * mix(1.0, 0.965, rainStrength);
     float wind_torn = linear_step(0.62, 0.90, weather.wind) * (1.0 - stratus);
     float detail = profile.body.w * CLOUDS_VOLUMETRIC_DETAIL_STRENGTH;
-    float macro_detail = mix(0.36 * (1.0 + 0.35 * wind_torn), 0.18, sqr(stratus));
-    float micro_detail = mix(0.36 * (1.0 + 0.40 * wind_torn), 0.22, stratus);
-    params.optics = vec4(extinction, scattering, macro_detail * detail, micro_detail * detail);
+    // Surface smoothness in profile.form.z now drives the smooth-vs-crisp detail
+    // balance universally across all weather types instead of tying it to stratus.
+    float micro_detail = 0.36 * (1.0 + 0.22 * wind_torn) * detail;
+    params.optics = vec4(
+        extinction,
+        pack_cloud_morph(profile.form),
+        pack_cloud_morph(profile.pattern),
+        micro_detail
+    );
 
     float rays = dampen(clamp01(2.0 * weather.humidity))
         * linear_step(

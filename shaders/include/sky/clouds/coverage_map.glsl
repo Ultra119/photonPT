@@ -70,15 +70,23 @@ vec2 clouds_world_weather_field(vec2 pos) {
 
     // Keep the noise coordinates fixed in moving air. Blending wind-aligned
     // rolls with broken banks avoids stretching the world when wind changes.
+    vec4 pattern = unpack_cloud_morph(clouds_params.optics.z);
+    float horiz_mass = pattern.x;
+    float undul = pattern.z;
     vec2 rolls = textureLod(noisetex, 0.62 * (p_cell - 0.85 * along) + 0.02 * warp, 0.0).xy;
-    float streets = clouds_params.organization.z * smoothstep(0.28, 0.74, region.x);
+    float streets = max(clouds_params.organization.z, 0.55 * undul)
+        * smoothstep(0.24, 0.74, region.x);
     float openings = clouds_params.organization.w * (1.0 - streets);
     float rim = 1.0 - smoothstep(0.01, 0.16, abs(bank.x - 0.5));
     float moisture = 0.62 * (region.y - 0.43)
         + mix(0.56 * (bank.x - 0.50), 0.26 * (rim - 0.52), openings);
     moisture += streets * (0.80 * (rolls.x - 0.50) + 0.42 * (rolls.y - 0.43));
-    float cells = mix(cell.z, bank.z, 0.25 + 0.55 * front_band) + moisture;
-    float shape = mix(cell.z, cells + 0.14 * (cell.y - 0.43), development);
+    // Horizontal mass shifts footprints from small isolated cells toward
+    // broad, cohesive slabs/banks while keeping fine cell breakup on the rims.
+    float bank_w = clamp01(mix(0.22, 0.62, horiz_mass) + 0.34 * front_band);
+    float cells = mix(cell.z, bank.z, bank_w) + moisture;
+    float fine_bump = mix(0.14, 0.07, horiz_mass) * (cell.y - 0.43);
+    float shape = mix(mix(cell.z, bank.z, 0.45 * horiz_mass), cells + fine_bump, development);
 
     // 3. Reserve the upper part of the second map channel for deep cores.
     // Ordinary billows vary in height without triggering tower breakout.

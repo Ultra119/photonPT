@@ -198,9 +198,16 @@ float troposphere_low_envelope(
     }
 
     h_low = above_base / depth;
+    vec4 pattern = unpack_cloud_morph(clouds_params.optics.z);
+    float flat_cap = pattern.y * (1.0 - breakout);
     float growth = max(clouds_params.low_shape.w, breakout);
-    float crown = smoothstep(0.26 + 0.18 * growth, 1.0, h_low);
-    float cu = column.x * (1.0 - 0.64 * sqr(crown)) - 0.12 * sqr(crown) * crown;
+    float crown_start = mix(0.26 + 0.18 * growth, 0.52, flat_cap);
+    float crown = smoothstep(crown_start, 1.0, h_low);
+    // Gently bevel the lowest perimeter inward in dry cumulus so smooth
+    // condensation bases read as rounded pillowed bellies instead of a flat slice.
+    float base_tuck = mix(mix(0.74, 1.0, rain), 1.0, smoothstep(0.0, 0.15, h_low));
+    float cu = column.x * base_tuck * (1.0 - mix(0.64, 0.48, flat_cap) * sqr(crown))
+        - 0.12 * sqr(crown) * crown;
     float st = column.x * dampen(
         clamp01(1.6 * h_low) * smoothstep(0.0, 0.12, h_low)
         * linear_step(0.0, 0.6, 1.0 - 0.8 * h_low)
@@ -224,6 +231,8 @@ float troposphere_low_envelope(
             float face = edge - 0.55 * (z - 0.27);
             float lip = 1.0 - smoothstep(0.04, 0.32, abs(face));
             float shelf = lip * (1.0 - smoothstep(0.07, 0.44, abs(z - 0.31)));
+            // Subtle horizontal striations along the leading shelf face.
+            shelf *= 1.0 + 0.08 * pattern.w * sin(z * 28.0);
             float inflow = (1.0 - smoothstep(-0.55, -0.08, edge))
                 * (1.0 - smoothstep(0.48, 0.95, z));
             float recess = (1.0 - lip) * (1.0 - smoothstep(0.0, 0.72, abs(edge)));
@@ -271,6 +280,20 @@ float clouds_troposphere_density_fast(
 
     float anvil_dom = anvil_density / max(density_low + anvil_density, eps);
     float local_sheet = sheet * (1.0 - max(tower_breakout, anvil_dom));
+    vec4 form = unpack_cloud_morph(clouds_params.optics.y);
+    float body_scale = smoothstep(0.06, 0.30, column.x);
+    float wet_cohesion = clamp01(max(rainStrength, sheet)) * (1.0 - anvil_dom);
+    float rim_keep = mix(mix(0.18, 1.0, body_scale), 1.0, wet_cohesion);
+    float scud_protect = base_field.w * smoothstep(0.25, 0.70, base_field.z);
+    float base_sm = form.x * body_scale * (1.0 - max(anvil_dom, 0.65 * scud_protect));
+    float base_solid = form.y * body_scale * (1.0 - anvil_dom);
+    float upper_dome = smoothstep(0.32, 0.72, h_low);
+    float tower_carve = tower_breakout * mix(1.0, upper_dome, wet_cohesion);
+    float surf_sm = form.z * rim_keep * (1.0 - 0.42 * tower_carve) * (1.0 - anvil_dom);
+    float edge_soft = form.w * mix(mix(0.25, 1.0, body_scale), 1.0, wet_cohesion)
+        * (1.0 - 0.45 * tower_carve);
+    float base_zone = 1.0 - smoothstep(0.03, 0.34, base);
+    float base_quiet = 1.0 - 0.80 * base_sm * base_zone;
 
     vec2 wind_off = clouds_wind * world_age;
     vec2 world_xz = pos.xz + camera_world_xz() * CLOUDS_SCALE + shear + wind_off;
@@ -280,9 +303,10 @@ float clouds_troposphere_density_fast(
     vec3 shape_coord = troposphere_shape_coord(world_pos, wind_off);
     vec4 shape_sample = textureLod(SAMPLER_CLOUD_SHAPE, shape_coord, 0.0);
 
-    float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.28 * local_sheet);
+    float base_body_calm = max(max(local_sheet, 0.55 * wet_cohesion * (1.0 - tower_carve)), 0.28 * base_sm * base_zone);
+    float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.28 * base_body_calm);
     float body_erosion = (1.0 - perlin_body)
-        * mix(0.70, 0.26, local_sheet)
+        * mix(0.68, 0.26, base_body_calm)
         * mix(1.0, 0.80, anvil_dom);
     // Keep bold 3D convective turrets carving even in high-coverage walls
     float macro_mask = mix(0.42, 1.0, 1.0 - base_density);
@@ -295,15 +319,17 @@ float clouds_troposphere_density_fast(
     }
 
     float cauliflower = dot(shape_sample.gba, vec3(0.52, 0.32, 0.16));
+    cauliflower = mix(cauliflower, perlin_body, 0.48 * surf_sm * wet_cohesion);
     float floret_erosion = 1.0 - cauliflower;
     float carve_w = clamp(
         clouds_params.optics.w * mix(1.05, 1.52, smoothstep(0.04, 0.42, h)),
         0.0,
         0.64
-    ) * (1.0 - 0.40 * local_sheet) * mix(1.0, 0.45, anvil_dom);
+    ) * (1.0 - 0.58 * surf_sm) * mix(1.0, 0.45, anvil_dom) * base_quiet;
+    float skin_top = mix(1.0, 0.58, surf_sm * wet_cohesion);
     float skin_mask = max(
-        mix(0.28, 1.0, pow(clamp01(1.0 - density), 0.72)),
-        0.44 * (1.0 - smoothstep(0.02, 0.26, base))
+        mix(0.28, skin_top, pow(clamp01(1.0 - density), 0.72)),
+        0.44 * (1.0 - base_sm) * (1.0 - 0.65 * wet_cohesion) * (1.0 - smoothstep(0.02, 0.26, base))
     );
     density = clamp01(density - carve_w * floret_erosion * skin_mask);
     if (density <= 0.0) {
@@ -311,21 +337,32 @@ float clouds_troposphere_density_fast(
     }
 
     float edge_sharp = mix(
-        mix(5.2, 9.6, smoothstep(0.03, 0.45, h)),
-        mix(2.6, 5.0, h),
-        local_sheet
-    );
+        mix(4.6, 8.6, smoothstep(0.03, 0.45, h)),
+        mix(1.7, 3.6, h),
+        edge_soft
+    ) * mix(1.0, 0.72, base_sm * base_zone);
     edge_sharp = mix(edge_sharp, 0.50, anvil_dom);
     // Keep shadow density C1-smooth near zero (no hard cutoff cliff) so 4-step
     // light marches and ground cloud shadows stay rock-solid on thin edges.
     density = lift(clamp01(density), edge_sharp * 0.26 * smoothstep(0.0, 0.14, density));
 
-    float base_billow = base - 0.10 * floret_erosion * (1.0 - 0.45 * local_sheet);
-    float water = 0.12 + 0.88 * smoothstep(0.02, 0.48, base_billow);
-    water *= mix(0.28, 1.0, max(smoothstep(0.03, 0.36, column.x), max(anvil_dom * 0.72, tower_breakout)));
-    water = mix(water, 0.18 + 0.82 * smoothstep(0.06, 0.52, base_billow), local_sheet);
+    float dry_base_sm = base_sm * (1.0 - local_sheet);
+    float base_undul = mix(
+        0.10 * floret_erosion,
+        0.15 * (1.0 - perlin_body) + 0.03 * floret_erosion,
+        dry_base_sm
+    );
+    float base_billow = base - base_undul * (1.0 - 0.35 * local_sheet);
+    float water_floor = mix(0.12, mix(0.22, 0.36, local_sheet), base_solid);
+    float water = water_floor
+        + (1.0 - water_floor) * smoothstep(0.02, mix(0.48, mix(0.28, 0.22, local_sheet), base_solid), base_billow);
+    water *= mix(
+        0.28, 1.0,
+        max(smoothstep(0.03, mix(0.36, 0.24, base_solid), column.x), max(anvil_dom * 0.72, tower_breakout))
+    );
+    water = mix(water, 0.18 + 0.82 * smoothstep(0.06, 0.52, base_billow), local_sheet * (1.0 - 0.5 * base_solid));
     water *= mix(1.0, 0.48, anvil_dom);
-    float low_vfade = smoothstep(0.0, 0.09, base_billow)
+    float low_vfade = smoothstep(0.0, mix(0.09, 0.145, dry_base_sm), base_billow)
         * (1.0 - smoothstep(0.88, 1.0, h_low));
     float shell_fade = 1.0 - smoothstep(0.90, 1.0, height / max(troposphere_max_depth(), 1.0));
     return density * water * mix(low_vfade, 1.0, anvil_dom) * shell_fade;
@@ -405,6 +442,24 @@ float clouds_troposphere_density(
     // low-altitude stratus deck underneath them.
     float anvil_dom = anvil_density / max(density_low + anvil_density, eps);
     float local_sheet = sheet * (1.0 - max(tower_breakout, anvil_dom));
+    vec4 form = unpack_cloud_morph(clouds_params.optics.y);
+    // Tiny fragments (low column.x) naturally keep crisp ragged breakup in dry
+    // weather, while storm/rain openings stay smooth and cohesive on their rims.
+    float body_scale = smoothstep(0.06, 0.30, column.x);
+    float wet_cohesion = clamp01(max(rainStrength, sheet)) * (1.0 - anvil_dom);
+    float rim_keep = mix(mix(0.18, 1.0, body_scale), 1.0, wet_cohesion);
+    float scud_protect = base_field.w * smoothstep(0.25, 0.70, base_field.z);
+    float base_sm = form.x * body_scale * (1.0 - max(anvil_dom, 0.65 * scud_protect));
+    float base_solid = form.y * body_scale * (1.0 - anvil_dom);
+    // In storms, keep lower/mid cloud walls cohesive and smooth while allowing
+    // upper convective domes (above the deck) to retain sculpted relief.
+    float upper_dome = smoothstep(0.32, 0.72, h_low);
+    float tower_carve = tower_breakout * mix(1.0, upper_dome, wet_cohesion);
+    float surf_sm = form.z * rim_keep * (1.0 - 0.42 * tower_carve) * (1.0 - anvil_dom);
+    float edge_soft = form.w * mix(mix(0.25, 1.0, body_scale), 1.0, wet_cohesion)
+        * (1.0 - 0.45 * tower_carve);
+    float base_zone = 1.0 - smoothstep(0.03, 0.34, base);
+    float base_quiet = 1.0 - 0.80 * base_sm * base_zone;
 
     vec2 wind_off = clouds_wind * world_age;
     vec2 world_xz = pos.xz + camera_world_xz() * CLOUDS_SCALE + shear + wind_off;
@@ -436,15 +491,16 @@ float clouds_troposphere_density(
     // 4. Cohesive 3D Perlin-Worley convective body (shape.r) + anvil ice
     //    Keep curl subtle on cumulus crowns so boiling domes stay taut & convex.
     float curl_warp = mix(0.015, 0.008, smoothstep(0.05, 0.45, h))
-        * mix(1.0, 1.45, max(local_sheet, anvil_dom))
-        * detail_weight;
+        * mix(1.0, 1.45, max(max(local_sheet, wet_cohesion * (1.0 - tower_carve)), anvil_dom))
+        * detail_weight * mix(1.0, 0.55, base_sm * base_zone);
     vec3 shape_coord = troposphere_shape_coord(world_pos, wind_off) + curl * curl_warp;
 
     vec4 shape_sample = textureLod(SAMPLER_CLOUD_SHAPE, shape_coord, 0.0);
 
-    float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.25 * local_sheet);
+    float base_body_calm = max(max(local_sheet, 0.55 * wet_cohesion * (1.0 - tower_carve)), 0.28 * base_sm * base_zone);
+    float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.25 * base_body_calm);
     float body_erosion = (1.0 - perlin_body)
-        * mix(0.70, 0.30, local_sheet)
+        * mix(0.68, 0.28, base_body_calm)
         * mix(0.88, 1.0, detail_weight)
         * mix(1.0, 0.80, anvil_dom);
 
@@ -463,22 +519,28 @@ float clouds_troposphere_density(
     //    stay rock-solid when the camera moves.
     float body_cohesion = smoothstep(0.05, 0.30, density);
     float macro_billow = dot(shape_sample.gba, vec3(0.52, 0.32, 0.16));
+    // In storms/rain, blend circular Worley bubbles toward broad Perlin flow
+    // so openings and near walls read as smooth homogeneous storm air.
+    macro_billow = mix(macro_billow, perlin_body, 0.48 * surf_sm * wet_cohesion);
+    float micro_mix = 0.20 * (1.0 - 0.72 * surf_sm) * base_quiet;
     float fine_billow = mix(
         fine_worley,
-        0.80 * fine_worley + 0.20 * micro_worley,
+        mix(fine_worley, micro_worley, micro_mix),
         close_weight
     );
-    float high_weight = (0.24 + 0.38 * body_cohesion) * detail_weight;
+    float high_weight = (0.24 + 0.38 * body_cohesion) * detail_weight
+        * mix(1.0, 0.62, surf_sm) * (1.0 - 0.35 * surf_sm * wet_cohesion);
     float floret_field = mix(macro_billow, fine_billow, high_weight);
     float floret_erosion = 1.0 - floret_field;
     float carve_w = clamp(
-        clouds_params.optics.w * mix(1.08, 1.56, smoothstep(0.04, 0.42, h)),
+        clouds_params.optics.w * mix(1.06, 1.54, smoothstep(0.04, 0.42, h)),
         0.0,
         0.66
-    ) * (1.0 - 0.40 * local_sheet) * mix(1.0, 0.45, anvil_dom);
+    ) * (1.0 - 0.58 * surf_sm) * mix(1.0, 0.45, anvil_dom) * base_quiet;
+    float skin_top = mix(1.0, 0.58, surf_sm * wet_cohesion);
     float skin_mask = max(
-        mix(0.32, 1.0, pow(clamp01(1.0 - density), 0.72)),
-        0.44 * (1.0 - smoothstep(0.02, 0.26, base))
+        mix(0.30, skin_top, pow(clamp01(1.0 - density), 0.72)),
+        0.44 * (1.0 - base_sm) * (1.0 - 0.65 * wet_cohesion) * (1.0 - smoothstep(0.02, 0.26, base))
     );
     density = clamp01(density - carve_w * floret_erosion * skin_mask);
     if (density <= 0.0) {
@@ -486,7 +548,7 @@ float clouds_troposphere_density(
     }
     // Smooth C1 condensation toe: suppresses wispy fog halos without creating
     // a hard step-function cliff that wobbles on thin close clouds during motion.
-    float toe_blend = max(local_sheet, anvil_dom);
+    float toe_blend = max(max(local_sheet, 0.62 * edge_soft), anvil_dom);
     density *= mix(smoothstep(0.0, 0.075, density), 1.0, toe_blend);
 
     // Pinched concave clefts between hemispherical Worley domes (convex dome
@@ -494,7 +556,7 @@ float clouds_troposphere_density(
     float fine_cleft = 1.0 - mix(macro_billow, fine_billow, 0.64 * detail_weight);
     float cleft_sharp = smoothstep(0.18, 0.84, fine_cleft);
     out_crevice = clamp01(cleft_sharp * (0.36 + 0.64 * skin_mask))
-        * (1.0 - 0.40 * local_sheet) * (1.0 - anvil_dom);
+        * (1.0 - 0.54 * surf_sm) * base_quiet * (1.0 - anvil_dom);
 
     // Directional sub-step micro-lobe slope toward the light (L1-cached 64^3
     // detail taps): gated to visible surface samples so buried interior steps
@@ -512,30 +574,38 @@ float clouds_troposphere_density(
                 detail_pos * 2.75 + curl * 0.018 + detail_light_dir * 0.046,
                 0.0
             ).a;
-            slope = mix(slope, 0.80 * slope + 0.20 * (micro_sun - micro_worley), close_weight);
+            slope = mix(slope, mix(slope, micro_sun - micro_worley, micro_mix), close_weight);
         }
         out_micro_shadow = clamp(slope, -0.38, 0.62) * (0.44 + 0.56 * skin_mask)
-            * detail_weight * (1.0 - 0.45 * local_sheet) * (1.0 - anvil_dom);
+            * detail_weight * (1.0 - 0.62 * surf_sm) * base_quiet * (1.0 - anvil_dom);
     }
 
     // 6. Taut crisp condensation boundary & sculpted 3D base (anti-aliased at
     //    long distance where step length widens beyond floret scale)
     float edge_sharp = mix(
-        mix(3.8, 7.2, smoothstep(0.03, 0.45, h)) * mix(0.45, 1.0, detail_weight),
-        mix(2.6, 5.0, h),
-        local_sheet
-    );
+        mix(3.6, 6.8, smoothstep(0.04, 0.45, h)) * mix(0.45, 1.0, detail_weight),
+        mix(1.7, 3.6, h),
+        edge_soft
+    ) * mix(1.0, 0.72, base_sm * base_zone);
     edge_sharp = mix(edge_sharp, 0.50, anvil_dom);
     density = lift(clamp01(density), edge_sharp * smoothstep(0.0, 0.14, density));
 
-    float base_billow = base - 0.11 * floret_erosion * (1.0 - 0.45 * local_sheet);
-    float water = 0.12 + 0.88 * smoothstep(0.02, 0.48, base_billow);
-    float core = smoothstep(0.03, 0.36, column.x);
+    float dry_base_sm = base_sm * (1.0 - local_sheet);
+    float base_undul = mix(
+        0.11 * floret_erosion,
+        0.15 * (1.0 - perlin_body) + 0.03 * floret_erosion,
+        dry_base_sm
+    );
+    float base_billow = base - base_undul * (1.0 - 0.35 * local_sheet);
+    float water_floor = mix(0.12, mix(0.22, 0.36, local_sheet), base_solid);
+    float water = water_floor
+        + (1.0 - water_floor) * smoothstep(0.02, mix(0.48, mix(0.28, 0.22, local_sheet), base_solid), base_billow);
+    float core = smoothstep(0.03, mix(0.36, 0.24, base_solid), column.x);
     water *= mix(0.28, 1.0, max(core, max(anvil_dom * 0.72, tower_breakout)));
-    water = mix(water, 0.18 + 0.82 * smoothstep(0.06, 0.52, base_billow), local_sheet);
+    water = mix(water, 0.18 + 0.82 * smoothstep(0.06, 0.52, base_billow), local_sheet * (1.0 - 0.5 * base_solid));
     water *= mix(1.0, 0.48, anvil_dom);
 
-    float low_vfade = smoothstep(0.0, 0.09, base_billow)
+    float low_vfade = smoothstep(0.0, mix(0.09, 0.145, dry_base_sm), base_billow)
         * (1.0 - smoothstep(0.88, 1.0, h_low));
     float shell_fade = 1.0 - smoothstep(0.90, 1.0, height / max(troposphere_max_depth(), 1.0));
     return density * water * mix(low_vfade, 1.0, anvil_dom) * shell_fade;
@@ -669,7 +739,7 @@ CloudsResult draw_troposphere_clouds(
     // gain of clouds_scattering_orders and synoptic overcast shadowing.
     float bounce = 0.22 * max0(to_light.y) * (1.0 - 0.55 * clouds_overcast_factor());
     float extinction = clouds_params.optics.x;
-    float albedo = clouds_params.optics.y / max(extinction, eps);
+    float albedo = mix(1.0, 0.965, rainStrength);
     float open_sky = clouds_params.low_shape.w * (1.0 - rainStrength);
     float low_sun = smoothstep(0.24, -0.02, to_light.y);
 
@@ -883,10 +953,11 @@ CloudsResult draw_troposphere_clouds(
         // sit inside the low-density condensation ramp or scud gap. Enforce a
         // physical floor from the overlying cloud column so sky_tau stays
         // monotonic at the base without darkening the belly or sunlit crests.
+        float form_solid = unpack_cloud_morph(clouds_params.optics.y).y;
         float deck_cover = smoothstep(0.18, 0.72, column.x);
-        float deck_above = max0(col_top - height - 280.0);
+        float deck_above = max0(col_top - height - mix(280.0, 190.0, form_solid));
         float deck_sky_tau = extinction * deck_above * deck_cover
-            * mix(0.015, 0.025, max(rainStrength, clouds_params.low_shape.z));
+            * mix(0.015, 0.025, max(max(rainStrength, clouds_params.low_shape.z), 0.65 * form_solid));
         sky_tau = min(max(sky_tau, deck_sky_tau + 0.20 * crevice * surface_detail), 3.2);
         sky_probe_occ = max(
             sky_probe_occ,

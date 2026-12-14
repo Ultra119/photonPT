@@ -13,10 +13,30 @@ struct CloudsParameters {
     vec4 convection;
     // xy: regional lift range, z: cloud streets, w: open cells
     vec4 organization;
-    // x: extinction_coeff, y: scattering_coeff, z: macro_detail_weight, w: micro_detail_weight
+    // x: extinction_coeff, y: packed form (base_smooth, base_solid, surf_smooth, edge_soft),
+    // z: packed pattern (horiz_mass, flattening, undulation, storm_sculpt), w: micro_detail_weight
     vec4 optics;
     // x: cirrus_amount, y: cirrocumulus_amount, z: noctilucent_amount, w: crepuscular_rays_amount
     vec4 high_and_rays;
 };
+
+// Pack/unpack 4 normalized [0, 1] morphology controls into a strictly normal,
+// positive IEEE-754 float (byte3 in [2, 124] -> exponent in [4, 249], never
+// NaN/Inf/denormal across flat vertex-to-fragment varyings).
+float pack_cloud_morph(vec4 v) {
+    vec4 q = vec4(
+        clamp(v.xyz, 0.0, 1.0),
+        mix(2.0 / 255.0, 124.0 / 255.0, clamp(v.w, 0.0, 1.0))
+    );
+    return uintBitsToFloat(packUnorm4x8(q));
+}
+
+vec4 unpack_cloud_morph(float encoded) {
+    vec4 u = unpackUnorm4x8(floatBitsToUint(encoded));
+    return vec4(
+        u.xyz,
+        clamp((u.w - 2.0 / 255.0) * (255.0 / 122.0), 0.0, 1.0)
+    );
+}
 
 #endif // INCLUDE_SKY_CLOUDS_PARAMETERS
