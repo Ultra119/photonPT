@@ -99,7 +99,10 @@ vec2 render_cloud_shadow_map(vec2 uv) {
             float height = troposphere_height(local_pos);
             vec2 shear, col;
             if (!troposphere_is_empty(local_pos, height, shear, col)) {
-                float density = clouds_troposphere_density_fast(local_pos, height);
+                // The empty-space test already sampled this exact column.
+                float density = clouds_troposphere_density_fast(
+                    local_pos, height, shear, col, troposphere_base_sample(local_pos.xz)
+                );
                 if (density > eps) {
                     float tau_step = density * clouds_params.optics.x * (end - start);
                     cloud_shadow_step(shadow, tau_step, (bottom - planet_radius) + height);

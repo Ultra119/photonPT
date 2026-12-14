@@ -190,16 +190,21 @@ vec2 sample_clouds_coverage_map(vec2 pos) {
     float radius = max(abs(pos.x), abs(pos.y));
     const vec4 ends = 126.0 * coverage_pitch;
     const vec4 starts = 96.0 * coverage_pitch;
+    // Most view and light samples only need the finest level. Keep its
+    // pitch and atlas offset constant on that path.
+    if (radius <= starts.x) return sample_coverage_level(pos, 0);
     if (radius > starts.w) {
         vec2 weather = clouds_local_weather_field(pos);
         if (radius >= ends.w) return weather;
         return mix(sample_coverage_level(pos, 3), weather, smoothstep(starts.w, ends.w, radius));
     }
-    int level = radius < ends.x ? 0 : radius < ends.y ? 1 : radius < ends.z ? 2 : 3;
+    // In an overlap, fetch the coarser level first and blend in the finer one.
+    int level = radius <= starts.y ? 1 : radius <= starts.z ? 2 : 3;
     vec2 column = sample_coverage_level(pos, level);
-    if (radius <= starts[level]) return column;
-    float weight = smoothstep(starts[level], ends[level], radius);
-    return mix(column, sample_coverage_level(pos, level + 1), weight);
+    int finer = level - 1;
+    if (radius >= ends[finer]) return column;
+    float weight = smoothstep(starts[finer], ends[finer], radius);
+    return mix(sample_coverage_level(pos, finer), column, weight);
 }
 #endif
 

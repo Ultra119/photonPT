@@ -174,10 +174,15 @@ bool troposphere_is_empty(vec3 pos, float height, out vec2 shear, out vec2 col) 
     return height >= col_top * 1.05 + 2.0 * clouds_base_relief;
 }
 
-// Both the optical-depth and view marches use exactly the same lower
-// envelope. Only occupied columns sample moisture and rain structure.
+// The base depends on horizontal position before shear. A vertical sky
+// probe sees the same gust front, rain and base relief as the view sample.
+vec4 troposphere_base_sample(vec2 pos) {
+    vec2 world_xz = camera_world_xz() + pos * rcp(CLOUDS_SCALE);
+    return clouds_base_field(noisetex, world_xz, world_age, rainStrength);
+}
+
 float troposphere_low_envelope(
-    vec2 pos, vec2 column, float height, float depth, float breakout,
+    vec4 base, vec2 column, float height, float depth, float breakout,
     out float above_base, out float h_low
 ) {
     above_base = height;
@@ -186,8 +191,6 @@ float troposphere_low_envelope(
         return 0.0;
     }
 
-    vec2 world_xz = camera_world_xz() + pos * rcp(CLOUDS_SCALE);
-    vec4 base = clouds_base_field(noisetex, world_xz, world_age, rainStrength);
     float rain = base.w;
     above_base -= clouds_base_relief + base.x;
     if (above_base <= 0.0 || above_base >= depth) {
@@ -233,19 +236,15 @@ float troposphere_low_envelope(
     return max0(envelope);
 }
 
-// Fast macro density for local light/sky optical depth marches and shadow map.
-float clouds_troposphere_density_fast(vec3 pos, float height) {
-    if (height <= 0.0 || height >= troposphere_max_depth()) {
-        return 0.0;
-    }
-
+// Callers have checked the shell bounds before sampling this column.
+float clouds_troposphere_density_fast(
+    vec3 pos, float height, vec2 shear, vec2 column, vec4 base_field
+) {
     float base_depth = clouds_params.geometry.y;
     float tower_height = clouds_params.geometry.z;
     float sheet = clouds_params.low_shape.z;
     float development = clouds_params.low_shape.w;
     float convective = clouds_params.convection.x;
-    vec2 shear = troposphere_shear(pos.xz, height);
-    vec2 column = troposphere_column(pos.xz + shear);
     float tower = clouds_tower_profile(column.y);
     float rise = mix(0.65, troposphere_peak_scale(), column.y);
     rise *= 1.0 - 0.18 * development * (1.0 - smoothstep(0.10, 0.55, column.x));
@@ -256,7 +255,7 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
     float tower_breakout = smoothstep(0.06, 0.34, tower * convective);
     float above_base, h_low;
     float density_low = troposphere_low_envelope(
-        pos.xz, column, height, depth, tower_breakout, above_base, h_low
+        base_field, column, height, depth, tower_breakout, above_base, h_low
     );
     float base = above_base / base_depth;
 
@@ -332,6 +331,13 @@ float clouds_troposphere_density_fast(vec3 pos, float height) {
     return density * water * mix(low_vfade, 1.0, anvil_dom) * shell_fade;
 }
 
+float clouds_troposphere_density_fast(vec3 pos, float height, vec4 base_field) {
+    if (height <= 0.0 || height >= troposphere_max_depth()) return 0.0;
+    vec2 shear = troposphere_shear(pos.xz, height);
+    vec2 column = troposphere_column(pos.xz + shear);
+    return clouds_troposphere_density_fast(pos, height, shear, column, base_field);
+}
+
 // Full unified tropospheric density field for primary rays (1x shape + 1x detail
 // + gated close-range micro-cauliflower & directional lobe slope taps).
 // All macro/medium shaping & condensation thresholds are strictly world-space
@@ -351,7 +357,8 @@ float clouds_troposphere_density(
     out float out_anvil_frac,
     out float out_col_top,
     out float out_crevice,
-    out float out_micro_shadow
+    out float out_micro_shadow,
+    out vec4 base_field
 ) {
     out_height_frac = 0.5;
     above_base = height;
@@ -372,9 +379,10 @@ float clouds_troposphere_density(
     float tower_breakout = smoothstep(0.06, 0.34, tower * convective);
 
     // 1. Cumulus / Stratocumulus / Towering Congestus / Stratus envelope
+    base_field = troposphere_base_sample(pos.xz);
     float h_low;
     float density_low = troposphere_low_envelope(
-        pos.xz, column, height, depth, tower_breakout, above_base, h_low
+        base_field, column, height, depth, tower_breakout, above_base, h_low
     );
     float base = above_base / base_depth;
     out_col_top = depth + (height - above_base);
@@ -564,7 +572,9 @@ float clouds_troposphere_optical_depth(
             last_d = 0.0;
             break;
         }
-        float d = clouds_troposphere_density_fast(sample_pos, height);
+        float d = clouds_troposphere_density_fast(
+            sample_pos, height, troposphere_base_sample(sample_pos.xz)
+        );
         depth += d * step_length;
         prev_d = last_d;
         last_d = d;
@@ -694,11 +704,18 @@ CloudsResult draw_troposphere_clouds(
     uint iter_limit = max_iters + 4u;
 #endif
 
-    for (uint i = 0u; i < iter_limit && transmittance > 0.01; ++i) {
+    // Share one density evaluation between the march and the three
+    // bisection probes. Only integration steps consume the march budget.
+    int bisections_left = 0;
+    uint i = 0u;
+    while (i < iter_limit && transmittance > 0.01) {
         float t;
         float step_len;
 #ifndef PROGRAM_DEFERRED0
-        if (refining) {
+        if (bisections_left > 0) {
+            t = 0.5 * (fine_t + fine_hi);
+            step_len = 0.0;
+        } else if (refining) {
             float remaining = ray_length - fine_t;
             if (remaining <= 0.0) {
                 break;
@@ -726,25 +743,6 @@ CloudsResult draw_troposphere_clouds(
         vec3 pos = local_origin + ray_dir * t;
         float height = troposphere_height(pos);
         vec2 shear, column;
-        if (troposphere_is_empty(pos, height, shear, column)) {
-#ifndef PROGRAM_DEFERRED0
-            t_prev_empty = t;
-            if (refining) {
-                if (fine_t >= fine_hi) {
-                    ++fine_empty_streak;
-                }
-                if (fine_empty_streak >= 2u || fine_steps >= 10u
-                    || fine_step >= (fine_t + near_scale) * log_r * 0.85) {
-                    float u_now = log2(1.0 + fine_t / near_scale) * inv_log2_r;
-                    float u_next = floor(u_now - dither) + 1.0 + dither;
-                    r_pow = exp2(log2_r * u_next);
-                    refining = false;
-                }
-            }
-#endif
-            continue;
-        }
-
         float total_dist = dists.x + t;
 #ifdef PROGRAM_DEFERRED0
         const float detail_weight = 0.0;
@@ -759,15 +757,29 @@ CloudsResult draw_troposphere_clouds(
         float target_fine = 28.0 + 0.006 * total_dist + 4.5e-7 * total_dist * total_dist;
         bool will_refine = !refining && fine_total_budget < 12u
             && step_len > target_fine * 1.45 && t > t_prev_empty;
-        bool compute_micro_slope = !will_refine && detail_weight > 0.01 && transmittance > 0.50;
+        bool compute_micro_slope = bisections_left == 0 && !will_refine
+            && detail_weight > 0.01 && transmittance > 0.50;
 #endif
+        vec4 base_field;
         float h_frac, above_base, anvil_frac, col_top, crevice, micro_shadow;
-        float density = clouds_troposphere_density(
-            pos, height, shear, column, detail_weight, close_weight,
-            compute_micro_slope, detail_light_dir,
-            h_frac, above_base, anvil_frac, col_top, crevice, micro_shadow
-        );
+        float density = 0.0;
+        if (!troposphere_is_empty(pos, height, shear, column)) {
+            density = clouds_troposphere_density(
+                pos, height, shear, column, detail_weight, close_weight,
+                compute_micro_slope, detail_light_dir,
+                h_frac, above_base, anvil_frac, col_top, crevice, micro_shadow, base_field
+            );
+        }
 
+#ifndef PROGRAM_DEFERRED0
+        if (bisections_left > 0) {
+            if (density >= eps) fine_hi = t;
+            else fine_t = t;
+            --bisections_left;
+            continue;
+        }
+#endif
+        ++i;
         if (density < eps) {
 #ifndef PROGRAM_DEFERRED0
             t_prev_empty = t;
@@ -789,36 +801,11 @@ CloudsResult draw_troposphere_clouds(
 
 #ifndef PROGRAM_DEFERRED0
         if (will_refine) {
-            // Bisect [t_prev_empty, t] using density-only taps (zero light
-            // marches, no micro-detail tap) to lock onto the world-space cloud
-            // surface boundary, then march the thin sunlit optical skin at fine_step.
-            float lo = t_prev_empty;
-            float hi = t;
-            for (int b = 0; b < 3; ++b) {
-                float mid = 0.5 * (lo + hi);
-                vec3 mpos = local_origin + ray_dir * mid;
-                float mh = troposphere_height(mpos);
-                vec2 ms, mc;
-                bool m_hit = false;
-                if (!troposphere_is_empty(mpos, mh, ms, mc)) {
-                    float m_dist = dists.x + mid;
-                    float m_dw = 1.0 - smoothstep(1.2e4, 3.0e4, m_dist);
-                    float m_cw = 1.0 - smoothstep(5.0e3, 1.4e4, m_dist);
-                    float dh, dab, daf, dct, dcr, dms;
-                    m_hit = clouds_troposphere_density(
-                        mpos, mh, ms, mc, m_dw, m_cw, false, detail_light_dir,
-                        dh, dab, daf, dct, dcr, dms
-                    ) >= eps;
-                }
-                if (m_hit) {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
+            // Narrow the bracket before integrating the sunlit skin.
+            bisections_left = 3;
             refining = true;
-            fine_t = lo;
-            fine_hi = hi;
+            fine_t = t_prev_empty;
+            fine_hi = t;
             fine_step = target_fine;
             fine_empty_streak = 0u;
             fine_steps = 0u;
@@ -891,7 +878,7 @@ CloudsResult draw_troposphere_clouds(
             float probe_dz = 0.16 * clouds_params.geometry.y * (0.65 + 0.35 * light_dither.y);
             float sky_probe = clouds_troposphere_density_fast(
                 pos + vec3(0.0, probe_dz, 0.0),
-                height + probe_dz
+                height + probe_dz, base_field
             );
             float probed_tau = extinction * (0.24 * sky_probe + 0.06 * density) * col_above
                 + 0.20 * crevice * surface_detail;
