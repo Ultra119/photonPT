@@ -122,9 +122,22 @@ def test_shader_contracts() -> list[str]:
     if "back_projection_inverse" not in c0 or "uniform sampler2DShadow shadowtex1;" not in c0:
         failures.append("I8/I13: c0_vl back projection or comparison shadowtex1 missing")
 
-    # I9: Voxy unsigned underflow, explicit water flag, premultiplied DH/Voxy alpha, no duplicate cloud_shadows.
+    # I9: Voxy injects these bindings even when a patch already declares them.
+    # Only the arrays are JSON literals before Iris preprocesses voxy.json.
+    voxy_config = read("program/voxy.json")
+    bindings = set()
+    for key in ("uniforms", "samplers"):
+        array = re.search(rf'"{key}"\s*:\s*\[([^]]*)\]', voxy_config)
+        if not array:
+            failures.append(f"I9: missing Voxy {key} list")
+            continue
+        bindings.update(re.findall(r'"(\w+)"', array.group(1)))
     for rel in ("program/voxy_opaque.glsl", "program/voxy_translucent.glsl"):
-        if "max(parameters.customId - 10000u, 0u)" in read(rel):
+        src = read(rel)
+        declared = set(re.findall(r"^\s*uniform\s+\w+\s+(\w+)", src, re.M))
+        for name in sorted(bindings & declared):
+            failures.append(f"I9: {rel} redeclares Voxy binding {name} from voxy.json")
+        if "max(parameters.customId - 10000u, 0u)" in src:
             failures.append(f"I9: unsigned customId underflow in {rel}")
     if "min_of(gbuffer_data) > eps" in c1:
         failures.append("I9: Voxy water check still rejects zero lightmap/tint channels")
