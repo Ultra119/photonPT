@@ -312,7 +312,10 @@ void main() {
     // Early exit if clouds covered by terrain
     if (!is_sky) {
         float view_distance_squared = length_squared(view_pos);
-        if (view_distance_squared < sqr(closest_distance) || is_hand) {
+        // A terrain-occluded tile never gets a fresh checkerboard ray.
+        // Old cloud depth cannot keep it alive once the whole footprint is clear.
+        bool empty_tile = current_data.y < 0.0 && apparent_distance >= 60000.0;
+        if (empty_tile || view_distance_squared < sqr(closest_distance) || is_hand) {
             clouds_history = current;
             clouds_data.x = 60000.0; // apparent distance (FP16-finite sentinel)
             clouds_data.y = 0.0; // pixel age

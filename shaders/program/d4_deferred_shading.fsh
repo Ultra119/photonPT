@@ -15,7 +15,12 @@ layout(location = 0) out vec3 fragment_color;
 layout(location = 1) out vec4 colortex3_clear;
 layout(location = 2) out vec4 optical_filter_clear;
 
+#ifdef VOXY
+layout(location = 3) out vec4 front_surface_data;
+/* RENDERTARGETS: 0,3,2,1 */
+#else
 /* RENDERTARGETS: 0,3,2 */
+#endif
 
 in vec2 uv;
 
@@ -241,6 +246,13 @@ void main() {
 #ifdef LOD_MOD_ACTIVE
     bool is_lod = surface.kind == rtgi_lod;
     float depth_lod = is_lod ? surface.depth : rtgi_lod_depth(texel);
+#endif
+#ifdef VOXY
+    // Voxy draws both layers before deferred. Keep the opaque G-buffer for
+    // lighting and pass the front layer to fog and water on the next bank.
+    float front_depth_lod = texelFetch(lod_depth_tex, texel, 0).r;
+    bool voxy_translucent = (is_lod || is_sky) && front_depth_lod < depth_lod;
+    front_surface_data = voxy_translucent ? texelFetch(colortex2, texel, 0) : gbuffer_data_0;
 #endif
 
     // Space conversions
