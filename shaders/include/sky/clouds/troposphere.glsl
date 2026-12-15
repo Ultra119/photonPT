@@ -995,9 +995,16 @@ CloudsResult draw_troposphere_clouds(
         float form_solid = unpack_cloud_morph(clouds_params.optics.y).y;
         float deck_cover = smoothstep(0.18, 0.72, column.x);
         float deck_above = max0(col_top - height - mix(280.0, 190.0, form_solid));
+        // Only open thin sky-fill creases on stratus/overcast decks so cumulus
+        // undersides do not pick up a bright bluish halo along low_vfade.
+        float crease_open = mix(
+            1.0,
+            mix(0.45, 1.0, smoothstep(0.04, 0.32, density)),
+            clouds_params.low_shape.z
+        );
         float deck_sky_tau = extinction * deck_above * deck_cover
             * mix(0.015, 0.025, max(max(rainStrength, clouds_params.low_shape.z), 0.65 * form_solid))
-            * mix(0.38, 1.0, smoothstep(0.04, 0.32, density));
+            * crease_open;
         sky_tau = min(max(sky_tau, deck_sky_tau + 0.24 * crevice * surface_detail), 3.2);
         sky_probe_occ = max(
             sky_probe_occ,
@@ -1165,11 +1172,17 @@ CloudsResult draw_troposphere_clouds(
     float dir_luma = dot(scattering_direct, luminance_weights_rec2020);
     scattering_direct = mix(scattering_direct, vec3(dir_luma), 0.45 * daylight);
 
-    // Full atmospheric Rayleigh sky-light fill on shaded cloud faces
-    float sky_fill_boost = mix(1.46, 1.24, rainStrength);
+    // Multi-scattered ambient sky fill: preserve overall luminance/presence
+    // while tempering excessive zenith-Rayleigh blue cast on cumulus undersides,
+    // evening twilight, and night clouds so they match the scene's color grade.
+    float twilight_night = 1.0 - smoothstep(-0.04, 0.24, sun_dir.y);
+    float sky_fill_boost = mix(1.46, 1.24, rainStrength) * mix(1.0, 0.92, twilight_night);
+    vec3 sky_fill = scattering_sky * sky_color * sky_fill_boost;
+    float sky_fill_luma = dot(sky_fill, luminance_weights_rec2020);
+    sky_fill = mix(sky_fill, vec3(sky_fill_luma), mix(0.30, 0.78, twilight_night));
     vec3 cloud_hit_pos = air_viewer_pos + ray_dir * distance_to_cloud;
     vec3 radiance = clouds_aerial_perspective(
-        scattering_direct + scattering_sky * sky_color * sky_fill_boost,
+        scattering_direct + sky_fill,
         transmittance,
         air_viewer_pos,
         cloud_hit_pos,
