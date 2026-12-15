@@ -71,16 +71,29 @@ vec2 clouds_world_weather_field(vec2 pos) {
     // Keep the noise coordinates fixed in moving air. Blending wind-aligned
     // rolls with broken banks avoids stretching the world when wind changes.
     vec4 pattern = unpack_cloud_morph(clouds_params.optics.z);
+    vec4 org_ice = clouds_unpack_org_ice(clouds_params);
+    vec4 special = clouds_unpack_special(clouds_params);
     float horiz_mass = pattern.x;
     float undul = pattern.z;
-    vec2 rolls = textureLod(noisetex, 0.62 * (p_cell - 0.85 * along) + 0.02 * warp, 0.0).xy;
-    float streets = max(clouds_params.organization.z, 0.55 * undul)
-        * smoothstep(0.24, 0.74, region.x);
-    float openings = clouds_params.organization.w * (1.0 - streets);
+    float lentic = special.z;
+
+    vec2 across = p_cell - along;
+    // Wind-aligned streets stretch along the wind; undulatus waves roll across
+    // wind shear so stratocumulus undulatus builds clean parallel sky slits.
+    vec2 roll_uv = mix(
+        0.62 * (p_cell - 0.85 * along),
+        0.74 * (0.22 * across + 1.15 * along),
+        smoothstep(0.15, 0.65, stratus) * smoothstep(0.45, 0.95, undul)
+    );
+    vec2 rolls = textureLod(noisetex, roll_uv + 0.025 * warp, 0.0).xy;
+    float roll_band = 0.80 * (rolls.x - 0.50) + 0.42 * (rolls.y - 0.43);
+    float streets = max(org_ice.x, 0.68 * undul)
+        * mix(smoothstep(0.24, 0.74, region.x), 1.0, 0.55 * undul);
+    float openings = org_ice.y * (1.0 - streets);
     float rim = 1.0 - smoothstep(0.01, 0.16, abs(bank.x - 0.5));
     float moisture = 0.62 * (region.y - 0.43)
         + mix(0.56 * (bank.x - 0.50), 0.26 * (rim - 0.52), openings);
-    moisture += streets * (0.80 * (rolls.x - 0.50) + 0.42 * (rolls.y - 0.43));
+    moisture += streets * mix(1.0, 1.48, smoothstep(0.55, 0.98, undul)) * roll_band;
     // Horizontal mass shifts footprints from small isolated cells toward
     // broad, cohesive slabs/banks while keeping fine cell breakup on the rims.
     float bank_w = clamp01(mix(0.22, 0.62, horiz_mass) + 0.34 * front_band);
@@ -100,12 +113,17 @@ vec2 clouds_world_weather_field(vec2 pos) {
         vec2 updraft_pos = (pos - 0.14 * drift) * (0.0000018 / size);
         vec4 updraft_n = textureLod(noisetex, updraft_pos + 0.31, 0.0);
         float lift = dot(updraft_n.xy, vec2(0.62, 0.38));
-        vec2 limits = clouds_params.organization.xy;
+        vec2 limits = vec2(
+            clouds_params.organization.x,
+            clouds_params.organization.x + tower_threshold_width
+        );
+        // Pre-front castellanus lines narrow convective turrets along wave ridges.
+        float cast_bias = 0.30 * smoothstep(0.45, 0.90, undul) * (1.0 - storm) * roll_band;
         float region_lift = smoothstep(
-            limits.x, limits.y, lift + 0.15 * (front_band - 0.5)
+            limits.x, limits.y, lift + 0.15 * (front_band - 0.5) + 0.45 * cast_bias
         );
         float local_lift = smoothstep(
-            0.42, 0.71, lift + lift_field + 0.21 * (front_band - 0.32)
+            0.42, 0.71, lift + lift_field + 0.21 * (front_band - 0.32) + cast_bias
         );
         float bank_support = smoothstep(0.40, 0.70, mix(bank.z, cells, 0.32));
         core = region_lift * local_lift * bank_support * smoothstep(0.0, 0.42, convective);
@@ -155,7 +173,10 @@ vec2 clouds_world_weather_field(vec2 pos) {
             2.0 * region.x * low.y
         ));
         vec2 p3 = (0.000026 / size) * pos;
-        coverage_st *= 0.50 + linear_step(0.30, 0.60, textureLod(noisetex, p3, 0.0).w);
+        float st_detail = textureLod(noisetex, p3, 0.0).w;
+        float wave_slit = smoothstep(0.45, 0.98, undul) * (1.0 - storm);
+        st_detail = mix(st_detail, 0.5 + 0.95 * roll_band, 0.58 * wave_slit);
+        coverage_st *= 0.50 + linear_step(0.30, 0.60, st_detail);
         coverage_st = coverage_st / (coverage_st + 1.0);
     }
 
@@ -163,6 +184,18 @@ vec2 clouds_world_weather_field(vec2 pos) {
     // thin edges smooth in the fast shadow and full camera marches alike.
     float local_sheet = stratus + stratus * (1.0 - stratus) * (2.0 * front_band - 1.0);
     float coverage = mix(coverage_cu, coverage_st, local_sheet);
+
+    // Isolated smooth elliptical wave lenses (Altocumulus lenticularis).
+    // Strictly gated on uniform-equivalent flat varying -> 0 ms when inactive.
+    if (lentic > 0.01) {
+        vec2 lens_p = 0.42 * (0.28 * across + 1.35 * along) + 0.03 * warp;
+        vec2 lens_n = textureLod(noisetex, lens_p + 0.41, 0.0).xy;
+        float lens_env = smoothstep(0.30, 0.74, region.x)
+            * smoothstep(0.38, 0.80, 0.64 * lens_n.x + 0.36 * bank.z);
+        float lens_cov = smoothstep(0.05, 0.68, lens_env) * (0.76 + 0.24 * lens_n.y);
+        coverage = mix(coverage, lens_cov, lentic);
+        convection = mix(convection, 0.28 + 0.24 * lens_cov, lentic);
+    }
     float deck = thunder_bank_strength * (0.54 + 0.46 * bank_cover) * low.y;
     coverage = mix(coverage, max(coverage, deck), storm * (0.46 + 0.54 * bank_cover));
     coverage = mix(coverage, 1.0, 0.72 * core * min(CLOUDS_VOLUMETRIC_COVERAGE, 1.0));

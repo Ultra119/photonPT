@@ -11,7 +11,10 @@ struct CloudsParameters {
     vec4 low_shape;
     // x: convective_strength, y: anvil_strength, z: front_contrast, w: wind_shear
     vec4 convection;
-    // xy: regional lift range, z: cloud streets, w: open cells
+    // x: regional lift threshold (hi = x + tower_threshold_width),
+    // y: packed special (mammatus, virga_shafts, lenticular, supercell),
+    // z: packed org_ice (streets, open_cells, cirrus_uncinus, cirrostratus_veil),
+    // w: packed mid_wave (altocumulus, altostratus, asperitas, anvil_spread)
     vec4 organization;
     // x: extinction_coeff, y: packed form (base_smooth, base_solid, surf_smooth, edge_soft),
     // z: packed pattern (horiz_mass, flattening, undulation, storm_sculpt), w: micro_detail_weight
@@ -38,5 +41,9 @@ vec4 unpack_cloud_morph(float encoded) {
         clamp((u.w - 2.0 / 255.0) * (255.0 / 122.0), 0.0, 1.0)
     );
 }
+
+vec4 clouds_unpack_special(CloudsParameters p) { return unpack_cloud_morph(p.organization.y); }
+vec4 clouds_unpack_org_ice(CloudsParameters p) { return unpack_cloud_morph(p.organization.z); }
+vec4 clouds_unpack_mid_wave(CloudsParameters p) { return unpack_cloud_morph(p.organization.w); }
 
 #endif // INCLUDE_SKY_CLOUDS_PARAMETERS

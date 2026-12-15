@@ -19,7 +19,10 @@ CloudProfile blend_profiles(CloudProfile a, CloudProfile b, float weight) {
         mix(a.towers, b.towers, weight),
         mix(a.high, b.high, weight),
         mix(a.form, b.form, weight),
-        mix(a.pattern, b.pattern, weight)
+        mix(a.pattern, b.pattern, weight),
+        mix(a.special, b.special, weight),
+        mix(a.layers, b.layers, weight),
+        mix(a.extra, b.extra, weight)
     );
 }
 
@@ -47,7 +50,28 @@ float weather_blend(vec2 edges, float value) {
     return smoothstep(edges.x, edges.y, value);
 }
 
-CloudProfile dry_cloud_profile(Weather weather, float mixing, float wave) {
+float clouds_day_hash(int idx, float salt) {
+    return hash1(fract(float(idx) * golden_ratio + salt));
+}
+
+// Smooth diurnal day <-> night weight with C1-continuous integer indices:
+// night_w = 0 at midday [0.14..0.46], rises smoothly across dusk [0.46..0.64],
+// holds 1.0 all night [0.64..0.92] (NO midnight crossfade!), and eases across
+// dawn [0.92..1.0] -> [0.0..0.14]. day_idx switches only at midnight (day_w=0)
+// and night_idx switches only at noon (night_w=0), so 23999->0 has zero jump.
+float clouds_diurnal_state(out int day_idx, out int night_idx) {
+    float day_t = fract(float(worldTime) * rcp(24000.0));
+    float dusk = smoothstep(0.46, 0.64, day_t);
+    float dawn = 1.0 - smoothstep(0.0, 0.22, fract(day_t - 0.92));
+    float night_w = (day_t >= 0.46 && day_t < 0.92) ? dusk : dawn;
+    day_idx = (day_t >= 0.75) ? (worldDay + 1) : worldDay;
+    night_idx = (day_t < 0.25) ? (worldDay - 1) : worldDay;
+    return clamp01(night_w);
+}
+
+CloudProfile dry_cloud_profile(
+    Weather weather, float mixing, float wave, int day_idx, float upper
+) {
     float humidity = weather.background_humidity;
     float warmth = weather_blend(warm_range, weather.temperature);
     float moisture = weather_blend(moist_range, humidity);
@@ -55,14 +79,22 @@ CloudProfile dry_cloud_profile(Weather weather, float mixing, float wave) {
 
     // Ice can arrive ahead of the low deck, and can linger above gaps in it.
     // Its moisture cycle is independent of the surface humidity cycle.
-#ifdef RANDOM_WEATHER_VARIATION
-    float upper = noise_1d(world_age * upper_moisture_speed + 31.43);
-#else
-    float upper = humidity;
-#endif
     float ice_cover = smoothstep(0.12, 0.78, 0.72 * upper + 0.28 * wave);
+#ifdef RANDOM_WEATHER_VARIATION
+    float ice_pick = clouds_day_hash(day_idx, 0.173);
+    CloudProfile base_cirrus = blend_profiles(
+        profile_cirrus, profile_cirrus_uncinus,
+        smoothstep(0.32, 0.74, ice_pick + 0.22 * breeze)
+    );
+    base_cirrus = blend_profiles(
+        base_cirrus, profile_cirrostratus,
+        smoothstep(0.66, 0.92, ice_pick) * smoothstep(0.30, 0.75, upper)
+    );
+#else
+    CloudProfile base_cirrus = profile_cirrus;
+#endif
     CloudProfile ice = blend_profiles(
-        profile_cirrus, profile_cirrocumulus,
+        base_cirrus, profile_cirrocumulus,
         smoothstep(0.34, 0.84, 0.62 * breeze + 0.38 * mixing)
     );
     CloudProfile sky = blend_profiles(profile_clear, ice, ice_cover);
@@ -79,6 +111,39 @@ CloudProfile dry_cloud_profile(Weather weather, float mixing, float wave) {
     float sheet = weather_blend(overcast_range, humidity + 0.16 * stable);
     sky = blend_profiles(sky, profile_stratus, sheet * (0.35 + 0.65 * stable));
     sky.high.xy = mix(sky.high.xy, ice.high.xy * ice_cover, 0.76 * (1.0 - sky.low.z));
+    sky.layers.zw = mix(sky.layers.zw, ice.layers.zw * ice_cover, 0.76 * (1.0 - sky.low.z));
+
+#ifdef RANDOM_WEATHER_VARIATION
+    // Daily daytime meteorological character (~95% everyday regimes, ~5% rare).
+    float regime = clouds_day_hash(day_idx, 0.419);
+    float rare_roll = clouds_day_hash(day_idx, 0.827);
+    if (rare_roll > 0.95) {
+        // Ultra-rare (~5%) dramatic dry-day phenomena:
+        // Lenticularis (cool/windy), Asperitas (moist/overcast), or Isolated Cb (warm).
+        float rare_pick = clouds_day_hash(day_idx, 0.613);
+        CloudProfile rare_p = (rare_pick < 0.34)
+            ? profile_lenticularis
+            : ((rare_pick < 0.67) ? profile_asperitas : profile_isolated_cb);
+        sky = blend_profiles(sky, rare_p, 0.88);
+    } else if (regime < 0.16) {
+        // Classic synoptic baseline (preserves Photon's everyday fair/overcast mix)
+    } else if (regime < 0.31) {
+        sky = blend_profiles(sky, profile_cloud_streets, 0.58 + 0.32 * breeze);
+    } else if (regime < 0.43) {
+        sky = blend_profiles(sky, profile_fractocumulus, 0.50 + 0.35 * breeze);
+    } else if (regime < 0.58) {
+        sky = blend_profiles(sky, profile_undulatus, 0.64 + 0.24 * moisture);
+    } else if (regime < 0.71) {
+        sky = blend_profiles(sky, profile_altocumulus, 0.76);
+    } else if (regime < 0.82) {
+        sky = blend_profiles(sky, profile_altostratus, 0.72 + 0.18 * upper);
+    } else if (regime < 0.92) {
+        sky = blend_profiles(sky, profile_castellanus, 0.62 + 0.26 * warmth);
+    } else {
+        // High-ice dominant day with sparse lower fair-weather puffs
+        sky = blend_profiles(sky, base_cirrus, 0.72);
+    }
+#endif
 
     // Only warm, moist fronts can mature into deep convection.
     wave += front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
@@ -91,18 +156,120 @@ CloudProfile dry_cloud_profile(Weather weather, float mixing, float wave) {
     return sky;
 }
 
+// Dedicated nocturnal weather (dusk -> dawn): radiative cooling suppresses
+// daytime thermal puffs in favour of starry high-ice skies, calm stratified
+// decks, moonlit altocumulus/altostratus, and occasional synoptic fronts.
+CloudProfile night_cloud_profile(
+    Weather weather, float mixing, float wave, int night_idx, float upper
+) {
+    float humidity = weather.background_humidity;
+    float breeze = smoothstep(0.42, 0.90, weather.wind);
+    float ice_cover = smoothstep(0.10, 0.76, 0.70 * upper + 0.30 * wave);
+
+#ifdef RANDOM_WEATHER_VARIATION
+    float n_regime = clouds_day_hash(night_idx, 0.291);
+    float n_rare = clouds_day_hash(night_idx, 0.917);
+    CloudProfile sky = profile_clear;
+    if (n_rare > 0.95) {
+        // Rare dramatic nocturnal wave underside
+        sky = blend_profiles(profile_stratocumulus, profile_asperitas, 0.78);
+    } else if (n_regime < 0.32) {
+        // Crisp starry night with thin high cirrus/uncinus & noctilucent visibility
+        CloudProfile hi = blend_profiles(profile_cirrus, profile_cirrus_uncinus, breeze);
+        sky = blend_profiles(profile_clear, hi, 0.45 + 0.45 * ice_cover);
+    } else if (n_regime < 0.54) {
+        // Moonlit mid-level altocumulus / cirrocumulus over clear lower air
+        CloudProfile ac = profile_altocumulus;
+        ac.low.xy *= 0.35;
+        sky = blend_profiles(ac, profile_cirrocumulus, 0.30 * breeze);
+    } else if (n_regime < 0.74) {
+        // Calm nocturnal stratocumulus / undulatus roll deck
+        sky = blend_profiles(
+            profile_stratocumulus, profile_undulatus,
+            0.35 + 0.50 * breeze
+        );
+        sky.low.xy *= mix(0.68, 1.0, humidity);
+    } else if (n_regime < 0.88) {
+        // Ethereal moonlit cirrostratus / altostratus veil
+        CloudProfile veil = blend_profiles(profile_cirrostratus, profile_altostratus, 0.42 * humidity);
+        veil.low.xy *= 0.35;
+        sky = veil;
+    } else {
+        // Quiet nocturnal stratus blanket modulated by air-mass humidity
+        sky = blend_profiles(profile_stratocumulus, profile_stratus, smoothstep(0.30, 0.78, humidity));
+    }
+#else
+    CloudProfile sky = blend_profiles(
+        profile_clear, profile_stratocumulus,
+        smoothstep(0.32, 0.82, humidity) * 0.75
+    );
+#endif
+
+    // Active synoptic fronts still roll through at night
+    wave += front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
+    float front = weather_blend(front_range, wave)
+        * weather_blend(moist_range, humidity)
+        * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
+    sky = blend_profiles(sky, profile_cumulonimbus, 0.65 * front);
+    return sky;
+}
+
 CloudProfile get_cloud_profile(Weather weather, float mixing) {
     float wave = clouds_synoptic_front(weather, world_age);
-    CloudProfile dry = dry_cloud_profile(weather, mixing, wave);
-    float clearing = weather_blend(clearing_range, wetness);
-    dry = blend_profiles(dry, profile_clearing, clearing);
+#ifdef RANDOM_WEATHER_VARIATION
+    float upper = noise_1d(world_age * upper_moisture_speed + 31.43);
+#else
+    float upper = weather.background_humidity;
+#endif
+    int day_idx, night_idx;
+    float night_w = clouds_diurnal_state(day_idx, night_idx);
 
-    // The first showers break through a patchy deck. Persistent rain
-    // favours nimbostratus. A thunder signal can grow cores within it.
+    CloudProfile dry_day = dry_cloud_profile(weather, mixing, wave, day_idx, upper);
+    CloudProfile dry_night = night_cloud_profile(weather, mixing, wave, night_idx, upper);
+    CloudProfile dry = blend_profiles(dry_day, dry_night, night_w);
+
+    float clearing = weather_blend(clearing_range, wetness);
+    CloudProfile post_day = profile_clearing;
+    CloudProfile post_night = profile_clearing;
+#ifdef RANDOM_WEATHER_VARIATION
+    // Ultra-rare (~5%) post-storm mammatus on the trailing clearing deck
+    if (clouds_day_hash(day_idx, 0.743) > 0.95) {
+        post_day = blend_profiles(post_day, profile_mammatus, 0.75);
+    }
+    if (clouds_day_hash(night_idx, 0.743) > 0.95) {
+        post_night = blend_profiles(post_night, profile_mammatus, 0.75);
+    }
+#endif
+    dry = blend_profiles(dry, blend_profiles(post_day, post_night, night_w), clearing);
+
+    // The first showers break through a patchy deck. Persistent rain favours
+    // nimbostratus or rain shafts/virga. Thunder picks a coherent storm archetype.
     float steady = smoothstep(0.25, 0.95, 0.56 * rainStrength + 0.28 * wetness + 0.16 * wave);
-    CloudProfile storm = blend_profiles(profile_showers, profile_rain, steady);
+#ifdef RANDOM_WEATHER_VARIATION
+    CloudProfile rain_day = (clouds_day_hash(day_idx, 0.531) < 0.60)
+        ? profile_rain : profile_rain_shafts;
+    CloudProfile rain_night = (clouds_day_hash(night_idx, 0.531) < 0.60)
+        ? profile_rain : profile_rain_shafts;
+    CloudProfile rain_core = blend_profiles(rain_day, rain_night, night_w);
+
+    float td = clouds_day_hash(day_idx, 0.689);
+    float tn = clouds_day_hash(night_idx, 0.689);
+    CloudProfile thunder_day = (td < 0.45)
+        ? profile_thunder
+        : ((td < 0.90) ? profile_squall_arcus
+            : ((td < 0.95) ? profile_supercell : profile_mammatus));
+    CloudProfile thunder_night = (tn < 0.45)
+        ? profile_thunder
+        : ((tn < 0.90) ? profile_squall_arcus
+            : ((tn < 0.95) ? profile_supercell : profile_mammatus));
+    CloudProfile thunder_core = blend_profiles(thunder_day, thunder_night, night_w);
+#else
+    CloudProfile rain_core = profile_rain;
+    CloudProfile thunder_core = profile_thunder;
+#endif
+    CloudProfile storm = blend_profiles(profile_showers, rain_core, steady);
     storm = blend_profiles(
-        storm, profile_thunder, weather_blend(thunder_range, clouds_thunder_strength())
+        storm, thunder_core, weather_blend(thunder_range, clouds_thunder_strength())
     );
 
     // The world rain and thunder clocks apply everywhere. Regional changes
@@ -146,9 +313,19 @@ CloudsParameters get_clouds_parameters() {
     params.geometry = vec4(base_radius, base_depth, tower_height, max_depth);
     params.low_shape = vec4(low_cov, stratus, development);
     params.convection = vec4(convective, anvil, profile.body.z, wind_shear);
-    float streets = smoothstep(0.28, 0.82, weather.wind) * development;
+    float streets = clamp01(
+        max(
+            smoothstep(0.28, 0.82, weather.wind) * development,
+            profile.pattern.z * (0.45 + 0.55 * development)
+        )
+    );
     float open_cells = max(mixing, wetness) * (1.0 - rainStrength) * (1.0 - stratus);
-    params.organization = vec4(threshold, threshold + tower_threshold_width, streets, open_cells);
+    params.organization = vec4(
+        threshold,
+        pack_cloud_morph(profile.special),
+        pack_cloud_morph(vec4(streets, open_cells, profile.layers.zw)),
+        pack_cloud_morph(vec4(profile.layers.xy, profile.extra))
+    );
 
     float extinction = mix(0.072, 0.044, stratus) * profile.body.y
         * CLOUDS_VOLUMETRIC_DENSITY;

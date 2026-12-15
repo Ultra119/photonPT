@@ -181,8 +181,24 @@ vec4 troposphere_base_sample(vec2 pos) {
     return clouds_base_field(noisetex, world_xz, world_age, rainStrength);
 }
 
+// Smooth turbulent ocean-wave underside displacement for rare Asperitas decks.
+// World-space invariant and strictly gated on flat varying (0 ms when off).
+float troposphere_asperitas_shift(vec2 pos_xz, float asperitas) {
+    vec2 air = pos_xz + camera_world_xz() * CLOUDS_SCALE + clouds_wind * world_age;
+    vec2 p = air * (0.000018 / CLOUDS_VOLUMETRIC_SIZE);
+    vec2 along = clouds_wind_dir * dot(p, clouds_wind_dir);
+    vec2 across = p - along;
+    vec2 w_warp = textureLod(noisetex, p * 0.42 + 0.19, 0.0).xy - vec2(0.5, 0.43);
+    vec2 w1 = textureLod(noisetex, 0.55 * across + 1.45 * along + 0.16 * w_warp, 0.0).xy;
+    float w2 = textureLod(noisetex, 1.65 * p + 0.12 * (w1 - 0.5), 0.0).w;
+    // Crested wave troughs that catch glancing light across the cloud ceiling.
+    float swell = 1.0 - 2.0 * abs(w1.x - 0.5);
+    float billow = 0.68 * (swell - 0.45) + 0.32 * (w2 - 0.5);
+    return asperitas * clouds_base_relief * 1.38 * billow;
+}
+
 float troposphere_low_envelope(
-    vec4 base, vec2 column, float height, float depth, float breakout,
+    vec2 pos_xz, vec4 base, vec2 column, float height, float depth, float breakout,
     out float above_base, out float h_low
 ) {
     above_base = height;
@@ -192,7 +208,16 @@ float troposphere_low_envelope(
     }
 
     float rain = base.w;
-    above_base -= clouds_base_relief + base.x;
+    float asperitas = clouds_unpack_mid_wave(clouds_params).z;
+    float base_shift = base.x;
+    if (asperitas > 0.01) {
+        base_shift = clamp(
+            base_shift + troposphere_asperitas_shift(pos_xz, asperitas),
+            -0.95 * clouds_base_relief,
+            1.35 * clouds_base_relief
+        );
+    }
+    above_base -= clouds_base_relief + base_shift;
     if (above_base <= 0.0 || above_base >= depth) {
         return 0.0;
     }
@@ -213,6 +238,18 @@ float troposphere_low_envelope(
         * linear_step(0.0, 0.6, 1.0 - 0.8 * h_low)
     ) - 0.28 * smoothstep(0.20, 1.0, 0.8 * h_low);
     float envelope = mix(cu, st, clouds_params.low_shape.z * (1.0 - breakout));
+
+    // Smooth stacked aerodynamic wave lenses (Altocumulus lenticularis).
+    float lentic = clouds_unpack_special(clouds_params).z;
+    if (lentic > 0.01) {
+        float arch = sin(clamp01(h_low) * pi);
+        // 2-3 stacked smooth horizontal laminae tapering toward the lens rim
+        float laminae = 0.78 + 0.22 * cos(h_low * 2.5 * tau);
+        float lens_taper = smoothstep(0.02, 0.48, column.x)
+            * (1.0 - 0.30 * sqr(2.0 * h_low - 1.0));
+        float lens_env = column.x * arch * laminae * lens_taper * 1.28;
+        envelope = mix(envelope, lens_env, lentic);
+    }
     if (rain > 0.0) {
         // Lower shreds in ordinary rain. The gap above their tips lets the
         // main layer stay visible through them. Measure from the local base
@@ -264,7 +301,7 @@ float clouds_troposphere_density_fast(
     float tower_breakout = smoothstep(0.06, 0.34, tower * convective);
     float above_base, h_low;
     float density_low = troposphere_low_envelope(
-        base_field, column, height, depth, tower_breakout, above_base, h_low
+        pos.xz, base_field, column, height, depth, tower_breakout, above_base, h_low
     );
     float base = above_base / base_depth;
 
@@ -304,10 +341,12 @@ float clouds_troposphere_density_fast(
     vec4 shape_sample = textureLod(SAMPLER_CLOUD_SHAPE, shape_coord, 0.0);
 
     float base_body_calm = max(max(local_sheet, 0.55 * wet_cohesion * (1.0 - tower_carve)), 0.28 * base_sm * base_zone);
+    float lentic_fast = clouds_unpack_special(clouds_params).z;
     float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.28 * base_body_calm);
     float body_erosion = (1.0 - perlin_body)
         * mix(0.68, 0.26, base_body_calm)
-        * mix(1.0, 0.80, anvil_dom);
+        * mix(1.0, 0.80, anvil_dom)
+        * (1.0 - 0.78 * lentic_fast);
     // Keep bold 3D convective turrets carving even in high-coverage walls
     float macro_mask = mix(0.42, 1.0, 1.0 - base_density);
     float density = clamp01(
@@ -325,7 +364,8 @@ float clouds_troposphere_density_fast(
         clouds_params.optics.w * mix(1.05, 1.52, smoothstep(0.04, 0.42, h)),
         0.0,
         0.64
-    ) * (1.0 - 0.58 * surf_sm) * mix(1.0, 0.45, anvil_dom) * base_quiet;
+    ) * (1.0 - 0.58 * surf_sm) * mix(1.0, 0.45, anvil_dom) * base_quiet
+      * (1.0 - 0.90 * lentic_fast);
     float skin_top = mix(1.0, 0.58, surf_sm * wet_cohesion);
     float skin_mask = max(
         mix(0.28, skin_top, pow(clamp01(1.0 - density), 0.72)),
@@ -419,7 +459,7 @@ float clouds_troposphere_density(
     base_field = troposphere_base_sample(pos.xz);
     float h_low;
     float density_low = troposphere_low_envelope(
-        base_field, column, height, depth, tower_breakout, above_base, h_low
+        pos.xz, base_field, column, height, depth, tower_breakout, above_base, h_low
     );
     float base = above_base / base_depth;
     out_col_top = depth + (height - above_base);
@@ -490,9 +530,11 @@ float clouds_troposphere_density(
 
     // 4. Cohesive 3D Perlin-Worley convective body (shape.r) + anvil ice
     //    Keep curl subtle on cumulus crowns so boiling domes stay taut & convex.
+    float lentic = clouds_unpack_special(clouds_params).z;
+    float laminar = 1.0 - 0.88 * lentic;
     float curl_warp = mix(0.015, 0.008, smoothstep(0.05, 0.45, h))
         * mix(1.0, 1.45, max(max(local_sheet, wet_cohesion * (1.0 - tower_carve)), anvil_dom))
-        * detail_weight * mix(1.0, 0.55, base_sm * base_zone);
+        * detail_weight * mix(1.0, 0.55, base_sm * base_zone) * laminar;
     vec3 shape_coord = troposphere_shape_coord(world_pos, wind_off) + curl * curl_warp;
 
     vec4 shape_sample = textureLod(SAMPLER_CLOUD_SHAPE, shape_coord, 0.0);
@@ -501,7 +543,8 @@ float clouds_troposphere_density(
     float perlin_body = mix(0.50, shape_sample.r, 1.0 - 0.25 * base_body_calm);
     float body_erosion = (1.0 - perlin_body)
         * mix(0.68, 0.28, base_body_calm)
-        * mix(1.0, 0.80, anvil_dom);
+        * mix(1.0, 0.80, anvil_dom)
+        * (1.0 - 0.78 * lentic);
 
     // Keep bold 3D convective turrets carving even in high-coverage walls
     float macro_mask = mix(0.42, 1.0, 1.0 - base_density);
@@ -535,7 +578,7 @@ float clouds_troposphere_density(
         clouds_params.optics.w * mix(1.06, 1.54, smoothstep(0.04, 0.42, h)),
         0.0,
         0.66
-    ) * (1.0 - 0.58 * surf_sm) * mix(1.0, 0.45, anvil_dom) * base_quiet;
+    ) * (1.0 - 0.58 * surf_sm) * mix(1.0, 0.45, anvil_dom) * base_quiet * laminar;
     float skin_top = mix(1.0, 0.58, surf_sm * wet_cohesion);
     float skin_mask = max(
         mix(0.30, skin_top, pow(clamp01(1.0 - density), 0.72)),
@@ -555,7 +598,7 @@ float clouds_troposphere_density(
     float fine_cleft = 1.0 - mix(macro_billow, fine_billow, 0.64 * detail_weight);
     float cleft_sharp = smoothstep(0.18, 0.84, fine_cleft);
     out_crevice = clamp01(cleft_sharp * (0.36 + 0.64 * skin_mask))
-        * (1.0 - 0.42 * surf_sm) * base_quiet * (1.0 - anvil_dom);
+        * (1.0 - 0.42 * surf_sm) * base_quiet * (1.0 - anvil_dom) * laminar;
 
     // Directional sub-step micro-lobe slope toward the light (L1-cached 64^3
     // detail taps): gated to visible surface samples so buried interior steps
@@ -576,7 +619,7 @@ float clouds_troposphere_density(
             slope = mix(slope, mix(slope, micro_sun - micro_worley, micro_mix), close_weight);
         }
         out_micro_shadow = clamp(slope, -0.52, 0.56) * (0.48 + 0.52 * skin_mask)
-            * detail_weight * (1.0 - 0.42 * surf_sm) * base_quiet * (1.0 - anvil_dom);
+            * detail_weight * (1.0 - 0.42 * surf_sm) * base_quiet * (1.0 - anvil_dom) * laminar;
     }
 
     // 6. Taut crisp condensation boundary & sculpted 3D base (anti-aliased at

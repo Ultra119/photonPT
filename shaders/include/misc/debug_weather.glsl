@@ -84,12 +84,16 @@ void debug_weather(inout vec3 color) {
     weather_value(clouds.low_shape.w);
     print((_T, _o, _w, _e, _r, _s));
     weather_value(clouds.convection.x);
+    vec4 org_ice = clouds_unpack_org_ice(clouds);
+    vec4 mid_wave = clouds_unpack_mid_wave(clouds);
     print((_L, _i, _f, _t, _space, _t, _h, _r, _e, _s, _h, _o, _l, _d));
     weather_value(clouds.organization.x);
     print((_C, _l, _o, _u, _d, _space, _s, _t, _r, _e, _e, _t, _s));
-    weather_value(clouds.organization.z);
+    weather_value(org_ice.x);
     print((_O, _p, _e, _n, _space, _c, _e, _l, _l, _s));
-    weather_value(clouds.organization.w);
+    weather_value(org_ice.y);
+    print((_A, _l, _t, _o, _c, _u, _m, _u, _l, _u, _s));
+    weather_value(mid_wave.x);
     print((_A, _n, _v, _i, _l));
     weather_value(clouds.convection.y);
     print((_C, _i, _r, _r, _u, _s));
