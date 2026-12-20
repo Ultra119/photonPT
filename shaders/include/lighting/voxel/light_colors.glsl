@@ -77,11 +77,11 @@ const float[48] voxel_light_level_table = float[48](
      14.0, //  1 end_rod
       1.0, //  2 glow_lichen (*)
      15.0, //  3 glowstone, lantern, redstone_lamp:lit, creaking_heart:active
-     14.0, //  4 torch, campfire:lit, furnace:lit, torchflower (torch-dominant)
+     14.0, //  4 torch, campfire:lit, furnace:lit (torch-dominant)
      14.0, //  5 cave_vines:berries
       1.0, //  6 redstone_torch:lit, lit redstone ore
      15.0, //  7 lava
-     15.0, //  8 fire, shroomlight (magma_block shares the entry; vanilla L3)
+     15.0, //  8 fire, shroomlight (magma_block uses 122u -> L3)
       1.0, //  9 brewing_stand
      15.0, // 10 jack_o_lantern
      10.0, // 11 soul_fire, soul_torch, soul_lantern, soul_campfire:lit
@@ -100,7 +100,7 @@ const float[48] voxel_light_level_table = float[48](
       1.0, // 24 calibrated_sculk_sensor inactive/cooldown
       1.0, // 25 sculk_sensor / calibrated_sculk_sensor active
       0.0, // 26 redstone components and logic (non-emitting)
-      3.0, // 27 open_eyeblossom (*)
+      3.0, // 27 open_eyeblossom, torchflower (*)
      14.0, // 28 copper_torch, copper_lantern
      15.0, // 29 copper_bulb:lit
      11.0, // 30 nether_portal

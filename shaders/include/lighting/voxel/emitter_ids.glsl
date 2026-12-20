@@ -11,7 +11,7 @@ const uint voxel_copper_torch_id = 118u;
 const uint voxel_copper_lantern_id = 119u;
 const uint voxel_redstone_torch_id = 120u;
 const uint voxel_lava_cauldron_id = 121u;
-const uint voxel_shroomlight_id = 122u;
+const uint voxel_magma_block_id = 122u;
 const uint voxel_furnace_id = 123u;
 const uint voxel_crying_obsidian_id = 124u;
 const uint voxel_dragon_egg_id = 125u;
@@ -26,7 +26,7 @@ uint emitter_palette_id(uint block_id) {
         case voxel_copper_lantern_id: return 60u;
         case voxel_redstone_torch_id: return 38u;
         case voxel_lava_cauldron_id: return 39u;
-        case voxel_shroomlight_id: return 40u;
+        case voxel_magma_block_id: return 40u;
         case voxel_furnace_id: return 36u;
         case voxel_crying_obsidian_id: return 47u;
         case voxel_dragon_egg_id: return 54u;
@@ -46,12 +46,14 @@ bool voxel_thin_plant_emitter(uint block_id) {
 }
 
 // Emitters indexed for NEE / ReSTIR DI; excludes ubiquitous dim L1 sculk
-// (46, 56, 57), spawners/heads (47), and Nether flora (49, 59).
+// (46, 56, 57), dim L3 magma_block (122), spawners/heads (47), and Nether/
+// decorative flora (49, 59).
 bool voxel_box_emitter(uint block_id) {
     return voxel_emitter_id(block_id)
         && block_id != 46u && block_id != 47u
         && block_id != 49u && block_id != 56u
-        && block_id != 57u && block_id != 59u;
+        && block_id != 57u && block_id != 59u
+        && block_id != voxel_magma_block_id;
 }
 
 #endif
