@@ -162,6 +162,15 @@ PathTraceSample evaluate_path_trace(
                     result.hit_source = hit.status == voxel_volume_exit
                         ? rtgi_hit_volume_exit : rtgi_hit_distance_limit;
                 } else {
+#if defined WORLD_OVERWORLD
+                    if (hit.status == voxel_distance_limit) {
+                        float sl = clamp01(receiver_skylight);
+                        environment *= sl * sl * sl * sqrt(sl);
+                    } else if (receiver_skylight < 0.01 && eye_skylight < 0.01
+                               && direction.y < 0.15) {
+                        environment = vec3(0.0);
+                    }
+#endif
                     result.indirect_radiance += clamp_bounce_radiance(
                         environment * hit.transmittance * throughput, b
                     );
