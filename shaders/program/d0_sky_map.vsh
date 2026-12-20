@@ -107,29 +107,13 @@ vec3 get_ambient_color(float overcast) {
     vec3 clear_sun_color = get_sun_exposure() * get_sun_tint();
     vec3 clear_moon_color = get_moon_exposure() * get_moon_tint();
 
-    const vec3 sky_dir_zenith = normalize(vec3(0.0, 1.0, -0.32));
-    const vec3 sky_dir_mid = normalize(vec3(0.0, 0.82, 0.57));
-    vec3 sky_zenith = atmosphere_scattering(
-        sky_dir_zenith,
+    // Pure clear upper-hemisphere atmospheric integral (no overcast/rain tinting)
+    // so clouds receive true ozone-blue zenith and warm-horizon sky illumination.
+    vec3 sky_color = atmosphere_upper_hemisphere_irradiance(
         clear_sun_color,
         sun_dir,
         clear_moon_color,
-        moon_dir,
-        false
-    );
-    vec3 sky_mid = atmosphere_scattering(
-        sky_dir_mid,
-        clear_sun_color,
-        sun_dir,
-        clear_moon_color,
-        moon_dir,
-        false
-    );
-    vec3 sky_color = (tau * 1.15) * mix(sky_zenith, sky_mid, 0.35);
-    sky_color = mix(
-        sky_color,
-        apply_overcast_sky_color(sky_color, tau * get_rain_color(), overcast),
-        0.35 * rainStrength
+        moon_dir
     );
 
     float cloud_light_scale = get_overcast_cloud_light_scale(overcast);

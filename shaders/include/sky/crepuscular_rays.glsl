@@ -95,9 +95,8 @@ vec4 draw_crepuscular_rays(
     // Lighting
 
     vec3 light_color
-        = sunlight_color * atmosphere_transmittance(light_dir.y, planet_radius);
-    light_color = atmosphere_post_processing(light_color);
-    light_color *= sunAngle > 0.5 ? moon_color : sun_color;
+        = sunlight_color * atmosphere_transmittance(light_dir.y, planet_radius)
+        * (sunAngle > 0.5 ? moon_color : sun_color);
 
     float sunset_factor = pulse(light_dir.y, -0.01, 0.1);
     vec3 step_transmitted_fraction
