@@ -27,6 +27,9 @@ in vec2 uv;
 flat in vec3 ambient_color;
 flat in vec3 light_color;
 flat in vec3 sky_fallback_color;
+flat in vec3 sky_sh_side;
+flat in vec3 sky_sh_x;
+flat in vec3 sky_sh_z;
 
 #if defined WORLD_OVERWORLD
 flat in vec3 sun_color;
@@ -90,8 +93,7 @@ uniform mat4 shadowModelViewInverse;
 uniform mat4 shadowProjection;
 uniform mat4 shadowProjectionInverse;
 
-uniform vec3 cameraPosition;
-uniform vec3 previousCameraPosition;
+#include "/include/utility/camera_motion.glsl"
 
 uniform float eyeAltitude;
 uniform float near;
@@ -146,6 +148,10 @@ const bool colortex11MipmapEnabled = true;
 
 
 #include "/include/fog/simple_fog.glsl"
+#ifdef RTGI_WORLD_CACHE
+#define RTGI_WORLD_CACHE_READONLY
+#include "/include/lighting/rt/rtgi_world_cache.glsl"
+#endif
 #include "/include/lighting/diffuse_lighting.glsl"
 #include "/include/lighting/rt/rt_ao_history.glsl"
 #include "/include/lighting/rt/rtgi_opaque_depth.glsl"

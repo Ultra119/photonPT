@@ -80,15 +80,9 @@ vec3 voxel_environment(
     vec3 sky = texture(sky_map, project_sky(direction)).rgb;
     sky = (!any(isnan(sky)) && !any(isinf(sky))) ? max0(sky) : vec3(0.0);
 #if defined WORLD_OVERWORLD
-    // Wire SKYLIGHT_I into traced sky GI and slightly tame/neutralize the cool
-    // night sky dome so night terrain matches stock Photon's deeper contrast.
-    float night = clamp01(time_midnight);
-    if (night > 0.0) {
-        float sky_luma = dot(sky, luminance_weights_rec2020);
-        vec3 night_sky = mix(sky, vec3(sky_luma), 0.30) * 0.72;
-        sky = mix(sky, night_sky, night);
-    }
-    sky *= SKYLIGHT_I;
+    // Wire SKYLIGHT_I into traced sky GI and share the exact night sky dome
+    // calibration with d0_sky_map.fsh so PT and L1 SH fallback stay locked.
+    sky = apply_night_sky_grade(sky, time_midnight) * SKYLIGHT_I;
 #endif
     return sky;
 }
@@ -116,9 +110,9 @@ vec3 clamp_bounce_radiance(vec3 rad, int bounce) {
 #else
     float max_rad = RTGI_MAX_RADIANCE;
 #endif
-    float cap = bounce == 0 ? 0.25 * max_rad
-              : bounce == 1 ? 0.14 * max_rad
-                            : 0.07 * max_rad;
+    float cap = bounce == 0 ? 0.30 * max_rad
+              : bounce == 1 ? 0.18 * max_rad
+                            : 0.08 * max_rad;
     float lum = dot(rad, luminance_weights);
     return lum > cap ? rad * (cap / lum) : rad;
 }

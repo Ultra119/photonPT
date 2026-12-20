@@ -4,6 +4,7 @@
 #include "/include/lighting/bsdf.glsl"
 #include "/include/lighting/colors/blocklight_color.glsl"
 #include "/include/misc/end_lighting_fix.glsl"
+#include "/include/sky/projection.glsl"
 #include "/include/surface/material.glsl"
 #include "/include/utility/fast_math.glsl"
 #include "/include/utility/phase_functions.glsl"
@@ -92,9 +93,10 @@ vec3 rtgi_fallback_radiance(
 ) {
     // Reuse the underlying lightmap falloff only where traced diffuse has no
     // compatible support (or for forward translucent callers). Keep the
-    // fallback deterministic and in E/pi units.
+    // fallback deterministic, unified across D4 and forward passes, and in E/pi units.
     float blocklight = light_levels.x;
     float falloff = pow8(blocklight) + 0.18 * sqr(blocklight) + 0.16 * dampen(blocklight);
+    // blocklight_color already includes EMISSION_STRENGTH (blocklight_color.glsl).
     vec3 block = (rcp_pi * blocklight_scale * falloff) * blocklight_color;
 
     float sl = clamp01(light_levels.y);
@@ -102,41 +104,42 @@ vec3 rtgi_fallback_radiance(
     // while darkening under-forest canopies and cavities to match traced PT.
     float sky_vis = sl * sl * sl * sqrt(sl);
 
+#if defined WORLD_OVERWORLD
 #if defined PROGRAM_DEFERRED4
-#if defined WORLD_OVERWORLD
-    // Match path_trace.glsl's sky-map cosine-hemisphere integral on open flat
-    // surfaces and account for stepped-terrain horizon occlusion on shaded sides.
     vec3 sky_up = sky_fallback_color * SKYLIGHT_I;
-    float ground_visibility = max(clamp01(sun_visibility), sky_vis);
-    float lit_bounce = mix(0.12, 1.0, ground_visibility);
-    vec3 ground_bounce = 0.18 * (
-        sky_up * 0.65
-        + max0(light_color) * (lit_bounce * cloud_shadows * max0(light_dir.y) * rcp_pi)
+    vec3 sky_sh = eval_sky_irradiance_sh(
+        sky_fallback_color, sky_sh_side, sky_sh_x, sky_sh_z, flat_normal
+    ) * SKYLIGHT_I;
+#else
+    vec3 raw_sky_up;
+    vec3 sky_sh = sample_sky_irradiance_sh(colortex4, flat_normal, raw_sky_up) * SKYLIGHT_I;
+    vec3 sky_up = raw_sky_up * SKYLIGHT_I;
+#endif
+    // Lower-hemisphere ground bounce complements upper-hemisphere L1 sky SH
+    // with an exact cosine partition: 0 at +Y, 0.5 at walls, 1.0 at overhangs.
+    // Gate sunlit ground bounce by local shadow visibility so shadowed cliffs
+    // and canyons stay matched to traced PT instead of turning warm outside the clipmap.
+    float ground_weight = 0.5 * (1.0 - clamp(flat_normal.y, -1.0, 1.0));
+    float ground_sun_vis = mix(0.18 * sky_vis, 0.85, clamp01(sun_visibility));
+    vec3 ground_bounce = 0.16 * (
+        sky_up * 0.75
+        + max0(light_color) * (ground_sun_vis * cloud_shadows * max0(light_dir.y) * rcp_pi)
     );
-    float up_lin = clamp(0.5 + 0.5 * flat_normal.y, 0.0, 1.0);
-    float up_factor = mix(up_lin, sqr(up_lin), 0.55);
-    float side_mask = 1.0 - max0(flat_normal.y);
-    float anti_sun = clamp01(-dot(flat_normal, light_dir));
-    float shadow_side_dim = 1.0
-        - (1.0 - clamp01(sun_visibility)) * side_mask * (0.18 + 0.17 * anti_sun);
-    vec3 environment = mix(ground_bounce, sky_up, up_factor) * (sky_vis * shadow_side_dim);
+    vec3 environment = (sky_sh + ground_weight * ground_bounce) * sky_vis;
 #elif defined WORLD_NETHER
     vec3 environment = ambient_color;
 #else
-    vec3 environment = sky_fallback_color;
-#endif
+#if defined PROGRAM_DEFERRED4
+    vec3 sky_up = sky_fallback_color;
+    vec3 sky_sh = eval_sky_irradiance_sh(
+        sky_fallback_color, sky_sh_side, sky_sh_x, sky_sh_z, flat_normal
+    );
 #else
-#if defined WORLD_OVERWORLD
-    float up_lin = clamp(0.5 + 0.5 * flat_normal.y, 0.0, 1.0);
-    float side_mask = 1.0 - max0(flat_normal.y);
-    float shadow_side_dim = 1.0 - (1.0 - clamp01(sun_visibility)) * side_mask * 0.25;
-    vec3 environment = ambient_color
-        * (rcp_pi * SKYLIGHT_I * sky_vis * mix(0.35, 1.0, up_lin) * shadow_side_dim);
-#elif defined WORLD_NETHER
-    vec3 environment = ambient_color;
-#else
-    vec3 environment = 0.1 * ambient_color;
+    vec3 sky_up;
+    vec3 sky_sh = sample_sky_irradiance_sh(colortex4, flat_normal, sky_up);
 #endif
+    float ground_weight = 0.5 * (1.0 - clamp(flat_normal.y, -1.0, 1.0));
+    vec3 environment = sky_sh + (0.12 * ground_weight) * sky_up;
 #endif
     return block + environment;
 }
@@ -146,6 +149,68 @@ vec3 rtgi_fallback_radiance(vec2 light_levels) {
 }
 
 #ifdef DIFFUSE_USE_RTGI
+#ifdef RTGI_WORLD_CACHE
+vec3 sample_hand_world_cache(vec3 flat_normal, vec3 fallback) {
+    bool has_split = cameraPositionInt != ivec3(0) || cameraPositionFract != vec3(0.0);
+    ivec3 cam_cell = has_split ? cameraPositionInt : ivec3(floor(cameraPosition));
+    vec3 cam_fwd = -gbufferModelViewInverse[2].xyz;
+    vec2 fwd_h = cam_fwd.xz;
+    float fwd_len = length(fwd_h);
+    ivec3 fwd_step = fwd_len > 1e-4
+        ? ivec3(int(round(fwd_h.x / fwd_len)), 0, int(round(fwd_h.y / fwd_len)))
+        : ivec3(0, 0, -1);
+
+    // Probe surrounding floor, forward floor, and adjacent wall faces around
+    // the camera so held items inherit colored emitters and indoor shading.
+    const ivec3 probe_offsets[10] = ivec3[10](
+        ivec3( 0, -2,  0), ivec3( 0, -1,  0),
+        ivec3( 1, -1,  0), ivec3(-1, -1,  0),
+        ivec3( 0, -1,  1), ivec3( 0, -1, -1),
+        ivec3( 1,  0,  0), ivec3(-1,  0,  0),
+        ivec3( 0,  0,  1), ivec3( 0,  0, -1)
+    );
+    const vec3 probe_normals[10] = vec3[10](
+        vec3( 0.0,  1.0,  0.0), vec3( 0.0,  1.0,  0.0),
+        vec3(-1.0,  0.0,  0.0), vec3( 1.0,  0.0,  0.0),
+        vec3( 0.0,  0.0, -1.0), vec3( 0.0,  0.0,  1.0),
+        vec3(-1.0,  0.0,  0.0), vec3( 1.0,  0.0,  0.0),
+        vec3( 0.0,  0.0, -1.0), vec3( 0.0,  0.0,  1.0)
+    );
+
+    vec3 rad_sum = vec3(0.0);
+    float w_sum = 0.0;
+    for (int i = 0; i < 10; ++i) {
+        vec3 rad;
+        float age;
+        if (world_cache_query_with_age(cam_cell + probe_offsets[i], probe_normals[i], rad, age)) {
+            float align = 0.45 + 0.55 * max0(dot(flat_normal, probe_normals[i]));
+            float dist_w = i < 2 ? 1.0 : 0.8;
+            float w = align * dist_w * min(age * 0.25, 1.0);
+            rad_sum += w * rad;
+            w_sum += w;
+        }
+    }
+    // Also probe 1 and 2 blocks forward at floor level (always inside view frustum).
+    for (int step = 1; step <= 2; ++step) {
+        vec3 rad;
+        float age;
+        ivec3 fwd_floor = cam_cell + fwd_step * step + ivec3(0, -2, 0);
+        if (world_cache_query_with_age(fwd_floor, vec3(0.0, 1.0, 0.0), rad, age)) {
+            float align = 0.45 + 0.55 * max0(flat_normal.y);
+            float w = align * (0.9 / float(step)) * min(age * 0.25, 1.0);
+            rad_sum += w * rad;
+            w_sum += w;
+        }
+    }
+    if (w_sum <= 1e-4) {
+        return fallback;
+    }
+    vec3 cached = rad_sum / w_sum;
+    float conf = clamp01(w_sum * 0.75);
+    return mix(fallback, cached, conf);
+}
+#endif
+
 float rtgi_upsample_weight(
     ivec2 tap, RtgiGrid grid, vec2 jitter, bool even, vec3 view_pos,
     vec3 normal, uint material, float footprint, float max_chord
@@ -174,15 +239,23 @@ vec3 sample_rtgi_diffuse(
     float cloud_shadows, float sun_visibility
 ) {
     vec3 fallback = rtgi_fallback_radiance(light_levels, flat_normal, cloud_shadows, sun_visibility);
+    if (kind == rtgi_hand) {
+#ifdef RTGI_WORLD_CACHE
+        return sample_hand_world_cache(flat_normal, fallback);
+#else
+        return fallback;
+#endif
+    }
     if (kind != rtgi_world || !rtgi_finite(vec4(scene_pos, view_pos.z)) || view_pos.z >= 0.0) {
         return fallback;
     }
 
     vec3 local = scene_to_voxel_space(scene_pos);
     vec3 edge = min(local, rt_voxel_size_f - local);
-    float fade_xz = min(12.0, 0.25 * rt_voxel_size_f.y);
+    float fade_xz = clamp(0.10 * rt_voxel_size_f.x, 12.0, 24.0);
+    float fade_y = min(12.0, 0.25 * rt_voxel_size_f.y);
     float coverage = smoothstep(0.0, fade_xz, min(edge.x, edge.z))
-        * smoothstep(0.0, 8.0, edge.y);
+        * smoothstep(0.0, fade_y, edge.y);
     RtgiGrid grid = rtgi_grid(full_size, textureSize(rtgi_filtered_sampler, 0));
     if (coverage <= 0.0 || !rtgi_in_bounds(pixel, grid.full_active)
         || any(equal(grid.gi_active, ivec2(0)))) {
@@ -344,20 +417,20 @@ vec3 get_diffuse_lighting(
     direct_lighting += mix(diffuse, sss, material.sss_amount) * shadows;
 #endif
 #else
-    // Simple shading for passes without shadow-map sampling (e.g. Voxy LODs)
-    vec3 sss = 0.08 * sss_scale * pi
+    // Simple shading for passes without shadow-map sampling (e.g. Voxy translucents).
+    // Keep the direct terminator aligned with the main path; indirect sky/ground
+    // lighting is supplied by rtgi_fallback_radiance() so no +0.4 floor is added.
+    vec3 diffuse = vec3(
+        lift(max0(NoL), 0.25)
+        * (1.0 - 0.20 * material.sss_amount)
+    );
+    vec3 sss = (0.08 * sss_scale * pi
         + 0.5 * material.sheen_amount * rcp(material.albedo + eps)
             * henyey_greenstein_phase(-LoV, 0.5)
-            * linear_step(-0.8, -0.2, -LoV);
+            * linear_step(-0.8, -0.2, -LoV))
+        * material.sss_amount * float(!sss_blocked);
 
-    vec3 diffuse
-        = vec3(lift(max0(NoL), 0.5) * 0.6 + 0.4)
-        * (shadows * 0.8 + 0.2);
-    diffuse = diffuse + max0(sss * lift(material.sss_amount, 5.0));
-    diffuse *= 1.0 * (0.9 + 0.1 * normal.x) * (0.8 + 0.2 * abs(flat_normal.y));
-    diffuse *= ao * pow4(light_levels.y) * (dampen(light_dir.y) * 0.5 + 0.5);
-
-    direct_lighting += diffuse;
+    direct_lighting += (diffuse + max0(sss)) * shadows;
 #endif
 
     direct_lighting *= light_color;
@@ -379,9 +452,10 @@ vec3 get_diffuse_lighting(
     // Gentle overhead skylight transmission through translucent foliage so
     // shaded tree backsides and undersides stay smooth like stock Photon
     // without extra ray traces (naturally masked out indoors by light_levels.y).
+    // Keep contact AO out of indirect foliage fill so rtgi_world and rtgi_lod match.
     if (material.sss_amount > eps) {
         vec3 foliage_sky_fill = sky_fallback_color
-            * (0.30 * SKYLIGHT_I * material.sss_amount * sqr(light_levels.y) * ao);
+            * (0.26 * SKYLIGHT_I * material.sss_amount * sqr(light_levels.y));
         indirect_radiance = mix(
             indirect_radiance,
             max(indirect_radiance, foliage_sky_fill),
@@ -447,7 +521,7 @@ vec3 get_diffuse_lighting(
             1.0,
 #endif
             max_of(shadows)
-        )
+        ) * RTGI_INTENSITY
     );
 }
 
