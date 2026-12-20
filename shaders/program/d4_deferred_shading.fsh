@@ -602,10 +602,11 @@ void main() {
         float border_fog = border_fog(position_scene, direction_world);
 #if defined WORLD_OVERWORLD
         // Exempt mountain columns and foothills in front of them from border
-        // fog using world-space probes so bases never wash out in front of cliffs.
+        // fog using world-space probes so bases never wash out in front of cliffs,
+        // while flat ocean and shoreline (<= SEA_LEVEL + 6) keep smooth border fog.
         if (border_fog < 0.9999) {
             float max_col_y = position_world.y;
-            if (max_col_y < SEA_LEVEL + 32.0) {
+            if (max_col_y < SEA_LEVEL + 20.0) {
                 float base_dist_xz = length(position_scene.xz);
                 float max_behind = max(160.0, 0.55 * base_dist_xz);
                 vec3 cam_right = gbufferModelViewInverse[0].xyz;
@@ -632,7 +633,7 @@ void main() {
                     vec4 probe_clip = gbufferProjection * vec4(probe_view, 1.0);
                     vec2 probe_uv = probe_clip.xy / probe_clip.w * 0.5 + 0.5;
                     bool clipped_top = probe_uv.y > 1.0;
-                    if (probe_uv.y < 0.0 || probe_uv.x < -0.25 || probe_uv.x > 1.25) {
+                    if (probe_uv.y < 0.0 || probe_uv.x < -0.15 || probe_uv.x > 1.15) {
                         continue;
                     }
                     probe_uv = clamp(probe_uv, vec2(0.002), vec2(0.998));
@@ -652,19 +653,18 @@ void main() {
                     float delta_d = length(hit_scene.xz) - base_dist_xz;
                     if (delta_d >= -48.0 && delta_d <= max_behind) {
                         float hit_world_y = hit_scene.y + cameraPosition.y;
-                        // If an upward probe clipped past the top of the screen
-                        // and still hits rising terrain at the top edge, the
-                        // cliff continues above the viewport; keep it exempt
-                        // without affecting flat ocean/plains.
-                        if (clipped_top && hit_world_y > position_world.y + 6.0) {
-                            hit_world_y += (hit_world_y - position_world.y) * 0.75;
+                        // If an upward probe clipped past the top viewport edge
+                        // onto elevated terrain (above flat ocean/plains), keep
+                        // the mountain column exempt even when the peak is off-screen.
+                        if (clipped_top && hit_world_y > SEA_LEVEL + 8.0) {
+                            hit_world_y = max(hit_world_y, SEA_LEVEL + 20.0);
                         }
                         max_col_y = max(max_col_y, hit_world_y);
                     }
                 }
             }
             float mountain_mask
-                = smoothstep(SEA_LEVEL + 12.0, SEA_LEVEL + 32.0, max_col_y);
+                = smoothstep(SEA_LEVEL + 6.0, SEA_LEVEL + 20.0, max_col_y);
             border_fog = mix(border_fog, 1.0, mountain_mask);
         }
 #endif
