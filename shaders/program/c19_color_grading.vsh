@@ -38,7 +38,8 @@ void main() {
 
 #if GRADE_WHITE_BALANCE != 6500
     vec3 src_xyz = blackbody(float(GRADE_WHITE_BALANCE)) * rec2020_to_xyz;
-    wb = get_chromatic_adaptation_matrix(src_xyz, dst_xyz);
+    vec3 bb6500_xyz = blackbody(6500.0) * rec2020_to_xyz;
+    wb = get_chromatic_adaptation_matrix(src_xyz, bb6500_xyz);
 #endif
 
 #if defined WORLD_OVERWORLD
