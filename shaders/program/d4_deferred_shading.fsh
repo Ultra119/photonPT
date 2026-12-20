@@ -538,27 +538,6 @@ void main() {
             material_mask, surface.kind, light_levels, cloud_shadows,
             max_of(shadows)
         ) * RTGI_INTENSITY;
-#if defined WORLD_OVERWORLD
-        // Conservative fallback for invisible light sources (e.g. minecraft:light)
-        // that never emit geometry into voxel_img. Gate above L7 so intentionally
-        // dim emitters (glow lichen, redstone torch, sculk, amethyst) keep their
-        // tuned RTGI brightness, and fade out wherever traced RTGI already lights
-        // the surface.
-        if (surface.kind == rtgi_world && light_levels.x > 0.50) {
-            float bl = clamp01(light_levels.x);
-            float bl_gate = smoothstep(0.50, 0.75, bl);
-            float bl_falloff = pow8(bl) + 0.18 * sqr(bl) + 0.16 * dampen(bl);
-            vec3 fallback_block
-                = (0.40 * rcp_pi * blocklight_scale * bl_falloff * bl_gate * RTGI_INTENSITY)
-                * blocklight_color;
-            float fb_luma = dot(fallback_block, luminance_weights_rec2020);
-            float rt_luma = dot(max0(indirect_radiance), luminance_weights_rec2020);
-            float unexplained
-                = 1.0 - smoothstep(0.15 * fb_luma, 0.75 * fb_luma, rt_luma);
-            indirect_radiance
-                += max0(fallback_block - indirect_radiance) * unexplained;
-        }
-#endif
         fragment_color = get_diffuse_lighting(
             material,
             position_scene,
