@@ -1041,19 +1041,20 @@ CloudsResult draw_troposphere_clouds(
                 float distinct_upper_blocker = smoothstep(
                     own_top_alt + 850.0, own_top_alt + 2400.0, blocker_alt
                 ) * high_sun * thick_blocker;
-                // prepare1 marches bottom-up and stops once shadow.x <= 0.005,
-                // so at low sun a thick storm deck blocks horizontally near
-                // sample_alt. Gate to undersides beneath a deep overlying deck
-                // so exposed sunlit tops and outer towers are never darkened.
+                // Gate 2D under-deck projection to continuous decks above grazing
+                // sun (avoids stretched streaks); fall back to 3D column cover near sunset.
                 float low_zone = 1.0 - smoothstep(0.16, 0.68, above_base / clouds_params.geometry.y);
-                float oblique_alt = mix(-180.0, 120.0, smoothstep(0.08, 0.30, to_light.y));
+                float deck_regime = smoothstep(0.35, 0.78, max(rainStrength, clouds_params.low_shape.z));
+                float deck_sun_valid = smoothstep(0.14, 0.30, to_light.y);
+                float oblique_alt = mix(40.0, 140.0, deck_sun_valid);
+                float deep_column = smoothstep(200.0, 820.0, deck_above);
                 float under_deck = smoothstep(
                     sample_alt + oblique_alt, sample_alt + oblique_alt + 360.0, blocker_alt
-                ) * low_zone * smoothstep(200.0, 820.0, deck_above)
-                  * max(rainStrength, clouds_params.low_shape.z)
-                  * smoothstep(0.005, 0.03, to_light.y);
+                ) * low_zone * deep_column * deck_regime * deck_sun_valid;
                 float blocker_w = max(distinct_upper_blocker, under_deck);
-                overhead_shadow = blocker_w * macro_occ;
+                float grazing_storm_cover = (1.0 - deck_sun_valid) * low_zone
+                    * deck_cover * deep_column * deck_regime;
+                overhead_shadow = max(blocker_w * macro_occ, 0.85 * grazing_storm_cover);
                 float macro_tau = -log(max(macro_sh.x, 0.002)) * blocker_w;
                 // prepare1 terminates at shadow.x <= 0.005 (tau >= 5.3); deep
                 // storm decks saturating the map carry much higher multi-scatter tau.
