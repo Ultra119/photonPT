@@ -190,18 +190,22 @@ vec3 reproject_clouds(vec2 uv, float distance_to_cloud, bool volumetric_front) {
     return reproject_scene_space(cloud_pos, false, false);
 }
 
-// Compute 3x3 valid low-res neighborhood bounds (variance clip) so moving
-// camera edges never smear or ghost while stationary pixels stay crisp.
+// Compute 3x3 valid low-res neighborhood bounds (variance clip) and a
+// transmittance-aware spatial blur in one pass to suppress motion/disocclusion grain.
 void sample_cloud_neighborhood(
     ivec2 center,
     ivec2 max_texel,
+    vec4 ref_sample,
     out vec4 box_min,
-    out vec4 box_max
+    out vec4 box_max,
+    out vec4 spatial_smooth
 ) {
     vec4 m1 = vec4(0.0);
     vec4 m2 = vec4(0.0);
     vec4 vmin = vec4(1e6);
     vec4 vmax = vec4(-1e6);
+    vec4 blur_sum = vec4(0.0);
+    float blur_wsum = 0.0;
     float count = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
@@ -215,6 +219,14 @@ void sample_cloud_neighborhood(
             vmin = min(vmin, v);
             vmax = max(vmax, v);
             count += 1.0;
+
+            float w_s = (x == 0 && y == 0)
+                ? 1.0
+                : ((x == 0 || y == 0) ? 0.80 : 0.55);
+            float da = v.a - ref_sample.a;
+            float w = w_s * exp(-da * da * 10.0);
+            blur_sum += v * w;
+            blur_wsum += w;
         }
     }
     if (count > 0.5) {
@@ -226,6 +238,7 @@ void sample_cloud_neighborhood(
         box_min = vec4(0.0);
         box_max = vec4(1e6);
     }
+    spatial_smooth = blur_wsum > 1e-4 ? (blur_sum / blur_wsum) : ref_sample;
 }
 
 void main() {
@@ -381,13 +394,22 @@ void main() {
         || any(isnan(history_data)) || any(isinf(history_data));
     disocclusion = disocclusion || world_age_changed;
 
-    // Replace history if a disocclusion was detected. Use smoothly filtered
-    // low-res clouds instead of nearest-neighbor tiles so moving foreground
-    // occluders never expose blocky 4x4 clouds while the checkerboard refills.
+    // Replace history on disocclusion using transmittance-aware 3x3 smoothing
+    // so fast camera turns and newly revealed sky edges never flash 1-spp grain.
+    vec4 box_min, box_max, spatial_smooth;
+    bool need_neighborhood = disocclusion || !still
+        || (fresh && max0(history_data.y) < float(checkerboard_area * 3));
+    vec4 raw_fresh = fresh ? max0(texelFetch(colortex9, src_texel, 0)) : current;
+    if (need_neighborhood) {
+        sample_cloud_neighborhood(
+            src_texel, src_max_texel, current, box_min, box_max, spatial_smooth
+        );
+    } else {
+        spatial_smooth = raw_fresh;
+    }
+
     if (disocclusion) {
-        history = current;
-        // Reset depth and age as well. A zero history weight cannot
-        // discard a non-finite value in the distance accumulator.
+        history = spatial_smooth;
         history_data = vec3(apparent_distance, 0.0, ambient_scattering);
     }
 
@@ -415,37 +437,41 @@ void main() {
         return;
     }
 
-    // Restore normal tracking on the very first frame of motion.
+    // Unbiased running-average weight based on actual fresh rays per pixel
+    // instead of locking in noisy frame-1..4 rays at high history weight.
     float moving_age = min(pixel_age, float(CLOUDS_ACCUMULATION_LIMIT));
-    float history_weight = 1.0 - rcp(max(moving_age - checkerboard_area, 1.0));
+    float approx_samples = max(moving_age / float(checkerboard_area), 1.0);
+    float history_weight = disocclusion ? 0.0 : (1.0 - rcp(approx_samples + 1.0));
     if (accumulating) {
-        history_weight = 1.0 - rcp(max(samples + 1.0, 4.0));
+        float base_samples
+            = max(float(CLOUDS_ACCUMULATION_LIMIT) / float(checkerboard_area), 2.0);
+        history_weight = 1.0 - rcp(base_samples + samples + 1.0);
     }
 
-    // Anti-smear temporal reconstruction:
-    // - Fresh pixels use the exact ray traced at this pixel (never bilinearly
-    //   blurred) so full-resolution cloud detail stays crisp.
-    // - Non-fresh pixels preserve reprojected Catmull-Rom history without
-    //   smearing low-res bilinear current on small camera motion, clamped softly
-    //   to the 3x3 fresh neighborhood to eliminate ghosting during fast turns.
-    vec4 fresh_sample = fresh ? max0(texelFetch(colortex9, src_texel, 0)) : current;
+    // Anti-smear temporal reconstruction with temporary edge-aware prefilter
+    // on disocclusion, fast turns, and early refill (0% blur once settled).
+    float early_blur = disocclusion
+        ? 1.0
+        : (0.90 * (1.0 - smoothstep(
+               float(checkerboard_area),
+               float(checkerboard_area * 3),
+               moving_age
+           )));
+    vec4 fresh_sample = mix(raw_fresh, spatial_smooth, early_blur);
     if (!disocclusion && !still) {
         vec2 motion = (previous_uv - uv) * view_res * taau_render_scale;
         float pixel_shift = length(motion);
-        vec4 box_min, box_max;
-        sample_cloud_neighborhood(src_texel, src_max_texel, box_min, box_max);
-        // Tighter variance clamp during fast motion, looser on gentle drift
         float clamp_strength = smoothstep(0.15, 2.5, pixel_shift);
         vec4 clamped_history = clamp(history, box_min, box_max);
         history = mix(history, clamped_history, clamp_strength);
 
+        float turn_blur = 0.72 * smoothstep(0.75, 8.0, pixel_shift);
+        fresh_sample = mix(raw_fresh, spatial_smooth, max(early_blur, turn_blur));
+
         if (fresh) {
-            // Keep moving cloud edges & thin wisps temporally steady without
-            // trailing ghosting on fast turns.
-            float move_decay = mix(0.90, 0.70, smoothstep(1.0, 10.0, pixel_shift));
+            float move_decay = mix(0.90, 0.72, smoothstep(1.0, 10.0, pixel_shift));
             history_weight = min(history_weight, move_decay);
         } else {
-            // Keep reprojected history sharp; only blend fallback on whip-pans
             float whip_blend = 0.22 * smoothstep(6.0, 20.0, pixel_shift);
             history_weight = 1.0 - whip_blend;
         }
