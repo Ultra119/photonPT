@@ -58,8 +58,9 @@ uniform usampler2D rtgi_guide_even_sampler;
 uniform usampler2D rtgi_guide_odd_sampler;
 #if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
 uniform sampler2D depthtex2;
-uniform usampler2D rtgi_reservoir_even_sampler;
-uniform usampler2D rtgi_reservoir_odd_sampler;
+layout(std430, binding = 3) readonly buffer RtgiRestirDiBuffer {
+    uvec4 di_reservoirs[];
+};
 #endif
 
 uniform mat4 gbufferModelView;
@@ -140,9 +141,10 @@ uvec4 load_guide(ivec2 texel, bool even) {
 }
 
 #if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
-uvec4 load_reservoir(ivec2 texel, bool even) {
-    return even ? texelFetch(rtgi_reservoir_even_sampler, texel, 0)
-                : texelFetch(rtgi_reservoir_odd_sampler, texel, 0);
+uvec4 load_reservoir(ivec2 texel, ivec2 target_res, int bank) {
+    uint stride = uint(target_res.x) * uint(target_res.y);
+    uint idx = uint(bank) * stride + uint(texel.y) * uint(target_res.x) + uint(texel.x);
+    return idx < di_reservoirs.length() ? di_reservoirs[idx] : uvec4(0u);
 }
 #endif
 
@@ -432,7 +434,7 @@ void main() {
 
 #if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
     if (run_di) {
-        RestirReservoir center = restir_unpack(load_reservoir(texel, even));
+        RestirReservoir center = restir_unpack(load_reservoir(texel, target_res, bank));
         uint c_block_id = 0u;
         vec3 c_emission = vec3(0.0);
         vec3 c_lnorm = vec3(0.0);
@@ -462,7 +464,7 @@ void main() {
         float m_neighbors = 0.0;
         int di_limit = min(valid_neighbors, restir_di_spatial_max_neighbors);
         for (int i = 0; i < di_limit; ++i) {
-            uvec4 packed_n = load_reservoir(neighbor_tap[i], even);
+            uvec4 packed_n = load_reservoir(neighbor_tap[i], target_res, bank);
             uint n_cnt = (packed_n.y >> 20u) & 2047u;
             if (n_cnt > 0u) {
                 di_valid_mask |= (1u << uint(i));
@@ -501,7 +503,7 @@ void main() {
                 if ((di_valid_mask & (1u << uint(i))) == 0u) {
                     continue;
                 }
-                RestirReservoir nr = restir_unpack(load_reservoir(neighbor_tap[i], even));
+                RestirReservoir nr = restir_unpack(load_reservoir(neighbor_tap[i], target_res, bank));
                 total_count += nr.count;
                 float alpha_i = float(nr.count) * inv_m_neighbors;
 

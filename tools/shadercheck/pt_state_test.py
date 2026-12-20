@@ -248,21 +248,21 @@ def check_images():
             images = {key.strip()[6:]: value.split() for key, value in images.items()}
             for name, format_name in declared.items():
                 assert images[name][2] == format_name, (name, resolution, debug)
-            assert images["rtgi_reservoir_even_img"][2] == "rgba32ui"
-            assert images["rtgi_reservoir_odd_img"][2] == "rgba32ui"
+            assert "bufferObject.3 = 32 true " in props
+            assert "bufferObject.4 = " in props
             assert images["rtgi_frame_state_img"][4:] == ["false", "false", "5", "2"]
             assert ("rtgi_state_img" in images) == (debug == "GI_DEBUG_RESET")
             assert ("rtgi_filter_inter_img" in images) == (debug == "GI_DEBUG_RAW")
             assert images["voxel_shape_img"][2:] == images["voxel_img"][2:]
-            assert len(images) == (15 if debug == "GI_DEBUG_OFF" else 16)
+            assert len(images) == (12 if debug == "GI_DEBUG_OFF" else 13)
             errors, _ = check_image_directives(source, props, {**defaults, **options})
             assert not errors, errors
 
             props_no_restir = preprocess_properties(options, {"RTGI_RESTIR_DI"})
             imgs_no_restir = {line.split("=", 1)[0].strip()[6:] for line in props_no_restir.splitlines()
                               if line.startswith("image.")}
-            assert "rtgi_reservoir_even_img" not in imgs_no_restir
-            assert len(imgs_no_restir) == (13 if debug == "GI_DEBUG_OFF" else 14)
+            assert "bufferObject.3" not in props_no_restir
+            assert len(imgs_no_restir) == (12 if debug == "GI_DEBUG_OFF" else 13)
 
 
 def main():

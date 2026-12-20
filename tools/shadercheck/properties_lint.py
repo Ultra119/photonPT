@@ -147,8 +147,6 @@ EXPECTED_CUSTOM_IMAGES = [
     "rtgi_stats_odd_img",
     "rtgi_guide_even_img",
     "rtgi_guide_odd_img",
-    "rtgi_reservoir_even_img",
-    "rtgi_reservoir_odd_img",
     "rtgi_frame_state_img",
 ]
 

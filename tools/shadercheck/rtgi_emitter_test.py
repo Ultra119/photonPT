@@ -48,10 +48,7 @@ def check_dispatch():
                 "rtgi_emitter_marks_sampler", "red_integer", "r32ui", "unsigned_int",
                 "true", "false", "512", str((marks + 511) // 512),
             ]
-            assert props["image.rtgi_emitter_index_img"].split() == [
-                "rtgi_emitter_index_sampler", "red_integer", "r32ui", "unsigned_int",
-                "false", "false", "1024", str((words + 1023) // 1024),
-            ]
+            assert props["bufferObject.4"] == str(words * 4)
             for world in WORLDS:
                 observed = []
                 for level, suffix in enumerate(PASSES):
@@ -79,6 +76,7 @@ def check_dispatch():
                 assert observed == list(range(len(levels))), (side, world, observed)
     disabled = parse_properties(preprocess_properties({}, {"RTGI_EMITTER_SAMPLING"}))
     assert not any(key.startswith("image.rtgi_emitter_") for key in disabled)
+    assert "bufferObject.4" not in disabled
     for world in WORLDS:
         assert disabled[f"program.{world}/deferred_a.enabled"] == "false"
     return checked

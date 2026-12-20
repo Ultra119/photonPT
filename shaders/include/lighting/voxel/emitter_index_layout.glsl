@@ -30,10 +30,6 @@ ivec2 emitter_mark_texel(ivec3 leaf) {
     return ivec2(index & 511, index >> 9);
 }
 
-ivec2 emitter_index_texel(int word) {
-    return ivec2(word & 1023, word >> 10);
-}
-
 ivec3 emitter_level_size(int level) {
     int side = 1 << level;
     return (emitter_leaf_size + side - 1) >> level;

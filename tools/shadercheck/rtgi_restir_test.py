@@ -430,14 +430,14 @@ def check_shaders_and_properties():
     disabled_all = preprocess_properties({}, {"RTGI_RESTIR_DI", "RTGI_RESTIR_GI", "RTGI_WORLD_CACHE"})
     disabled_emitter_and_gi = preprocess_properties({}, {"RTGI_EMITTER_SAMPLING", "RTGI_RESTIR_GI", "RTGI_WORLD_CACHE"})
 
-    assert "image.rtgi_reservoir_even_img" in enabled
-    assert "image.rtgi_reservoir_odd_img" in enabled
+    assert "bufferObject.3 = 32 true 0.5 0.5" in enabled
     assert "bufferObject.0 = 64 true 0.5 0.5" in enabled
-    assert "image.rtgi_reservoir_even_img" not in disabled_di
+    assert "bufferObject.3" not in disabled_di
     assert "bufferObject.0" in disabled_di
     assert "bufferObject.0" not in disabled_gi
-    assert "image.rtgi_reservoir_even_img" in disabled_gi
+    assert "bufferObject.3 = 32 true 0.5 0.5" in disabled_gi
     assert "bufferObject.0" not in disabled_all
+    assert "bufferObject.3" not in disabled_all
     for world in WORLDS:
         assert f"program.{world}/deferred1_b.enabled = false" not in disabled_di
         assert f"program.{world}/deferred1_b.enabled = false" not in disabled_gi
