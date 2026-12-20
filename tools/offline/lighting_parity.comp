@@ -1,0 +1,183 @@
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer OutputBuffer { vec4 out_data[]; };
+
+uniform int stage_id;
+uniform ivec2 resolution;
+uniform float exposure;
+uniform float cloud_overcast;
+uniform float test_cloud_shadows;
+uniform float test_blocklight;
+uniform float test_skylight;
+
+vec3 integrate_dome_offline() {
+    const int samples = 128;
+    const float golden_angle = 2.39996323;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < samples; ++i) {
+        float u = (float(i) + 0.5) / float(samples);
+        float y = sqrt(u);
+        float r = sqrt(max0(1.0 - u));
+        float phi = float(i) * golden_angle;
+        vec3 dir = vec3(r * cos(phi), y, r * sin(phi));
+        vec3 s = textureLod(colortex4, project_sky(dir), 0.0).rgb;
+        sum += (!any(isnan(s)) && !any(isinf(s))) ? max0(s) : vec3(0.0);
+    }
+    return apply_night_sky_grade(sum / float(samples), time_midnight);
+}
+
+vec3 integrate_sh_offline(int mode) {
+    const int samples = 128;
+    const float golden_angle = 2.39996323;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < samples; ++i) {
+        float y = (float(i) + 0.5) / float(samples);
+        float r = sqrt(max0(1.0 - y * y));
+        float phi = float(i) * golden_angle;
+        vec3 dir = vec3(r * cos(phi), y, r * sin(phi));
+        vec3 s = textureLod(colortex4, project_sky(dir), 0.0).rgb;
+        s = (!any(isnan(s)) && !any(isinf(s))) ? max0(s) : vec3(0.0);
+        float w = mode == 0 ? r : (mode == 1 ? dir.x : dir.z);
+        sum += s * w;
+    }
+    vec3 res = sum * (mode == 0 ? (2.0 * rcp_pi / float(samples)) : (1.0 / float(samples)));
+    return apply_night_sky_grade(res, time_midnight);
+}
+
+// Reference 512-sample upper-hemisphere cosine integral matching PT voxel_environment().
+vec3 reference_pt_sky(vec3 normal) {
+    const int samples = 512;
+    const float golden_angle = 2.39996323;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < samples; ++i) {
+        float y = (float(i) + 0.5) / float(samples);
+        float r = sqrt(max0(1.0 - y * y));
+        float phi = float(i) * golden_angle;
+        vec3 dir = vec3(r * cos(phi), y, r * sin(phi));
+        float ndl = max0(dot(dir, normal));
+        if (ndl <= 0.0) continue;
+        vec3 s = textureLod(colortex4, project_sky(dir), 0.0).rgb;
+        s = (!any(isnan(s)) && !any(isinf(s))) ? max0(s) : vec3(0.0);
+        s = apply_night_sky_grade(s, time_midnight) * SKYLIGHT_I;
+        sum += s * ndl;
+    }
+    return (2.0 / float(samples)) * sum;
+}
+
+vec3 display_tonemap(vec3 hdr) {
+    vec3 x = max0(hdr * exposure) * rec2020_to_rec709;
+    x = max0(x);
+    x = x / (1.0 + x);
+    return pow(clamp01(x), vec3(1.0 / 2.2));
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    setup_sky();
+
+    if (stage_id == 0) {
+        // Bake colortex4 sky map (192x108) with atmosphere scattering + synthetic overcast.
+        if (idx >= 192u * 108u) return;
+        ivec2 xy = ivec2(int(idx % 192u), int(idx / 192u));
+        vec3 col = vec3(0.0);
+        if (xy.x == sky_map_res.x) {
+            if (xy.y == 0) col = light_color;
+            else if (xy.y == 1) col = ambient_color;
+        } else {
+            vec2 uv = (vec2(xy) + 0.5) / vec2(192.0, 108.0);
+            vec3 dir = unproject_sky(uv);
+            vec3 atmo = atmosphere_scattering(
+                dir, sun_color, sun_dir, moon_color, moon_dir, false
+            );
+            atmo = max0(atmo);
+            if (cloud_overcast > 1e-4) {
+                float lum = dot(atmo, luminance_weights_rec2020);
+                vec3 cloud_gray = mix(atmo, vec3(lum), 0.75) * mix(0.32, 0.55, clamp01(dir.y));
+                col = mix(atmo, cloud_gray, cloud_overcast);
+            } else {
+                col = atmo;
+            }
+        }
+        out_data[idx] = vec4(col, 1.0);
+        return;
+    }
+
+    if (stage_id == 1) {
+        // Bake column 191 L1 SH rows (2, 8, 9, 10) from the sky dome in colortex4.
+        if (idx >= 192u * 108u) return;
+        ivec2 xy = ivec2(int(idx % 192u), int(idx / 192u));
+        vec3 col = texelFetch(colortex4, xy, 0).rgb;
+        if (xy.x == sky_map_res.x) {
+            if (xy.y == sky_sh_up_row) col = integrate_dome_offline();
+            else if (xy.y == sky_sh_side_row) col = integrate_sh_offline(0);
+            else if (xy.y == sky_sh_x_row) col = integrate_sh_offline(1);
+            else if (xy.y == sky_sh_z_row) col = integrate_sh_offline(2);
+        }
+        out_data[idx] = vec4(col, 1.0);
+        return;
+    }
+
+    if (stage_id == 2) {
+        // Verify 6 cube normals x 2 shadow states (sun_visibility = 0, 1) -> 36 vec4 outputs.
+        if (idx >= 36u) return;
+        const vec3 normals[6] = vec3[6](
+            vec3( 0.0,  1.0,  0.0),
+            vec3( 0.0, -1.0,  0.0),
+            vec3( 1.0,  0.0,  0.0),
+            vec3(-1.0,  0.0,  0.0),
+            vec3( 0.0,  0.0,  1.0),
+            vec3( 0.0,  0.0, -1.0)
+        );
+        uint entry = idx / 3u;
+        uint kind = idx % 3u;
+        vec3 n = normals[entry % 6u];
+        float sun_vis = entry < 6u ? 0.0 : 1.0;
+
+        vec3 val = vec3(0.0);
+        if (kind == 0u) {
+            val = reference_pt_sky(n);
+        } else if (kind == 1u) {
+            vec3 sky_up;
+            val = sample_sky_irradiance_sh(colortex4, n, sky_up) * SKYLIGHT_I;
+        } else {
+            val = rtgi_fallback_radiance(
+                vec2(test_blocklight, test_skylight), n, test_cloud_shadows, sun_vis
+            );
+        }
+        out_data[idx] = vec4(val, 1.0);
+        return;
+    }
+
+    if (stage_id == 3) {
+        // Render side-by-side preview: left sphere = PT sky ref, right sphere = L1 SH + fallback.
+        uint total = uint(resolution.x) * uint(resolution.y);
+        if (idx >= total) return;
+        ivec2 px = ivec2(int(idx % uint(resolution.x)), int(idx / uint(resolution.x)));
+        // Top-down image coordinates.
+        vec2 uv = (vec2(px.x, resolution.y - 1 - px.y) + 0.5) / vec2(resolution);
+        bool right_half = uv.x >= 0.5;
+        vec2 local = vec2(fract(uv.x * 2.0), uv.y) * 2.0 - 1.0;
+        local.x *= (0.5 * float(resolution.x)) / float(resolution.y);
+
+        vec3 hdr;
+        float r2 = dot(local, local);
+        if (r2 <= 0.72 * 0.72) {
+            vec2 p = local / 0.72;
+            vec3 n = normalize(vec3(p.x, p.y, sqrt(max0(1.0 - dot(p, p)))));
+            if (!right_half) {
+                hdr = reference_pt_sky(n);
+            } else {
+                vec3 sky_up;
+                hdr = sample_sky_irradiance_sh(colortex4, n, sky_up) * SKYLIGHT_I;
+            }
+        } else if (uv.y < 0.16) {
+            // Bottom parity strip: shaded vs sunlit vertical wall facing -X / +X.
+            vec3 n = right_half ? vec3(1.0, 0.0, 0.0) : vec3(-1.0, 0.0, 0.0);
+            float sun_vis = uv.y < 0.08 ? 1.0 : 0.0;
+            hdr = rtgi_fallback_radiance(vec2(0.0, 1.0), n, test_cloud_shadows, sun_vis);
+        } else {
+            vec3 bg_dir = normalize(vec3(local.x, max(local.y, -0.15), 1.0));
+            hdr = textureLod(colortex4, project_sky(bg_dir), 0.0).rgb;
+        }
+        out_data[idx] = vec4(display_tonemap(hdr), 1.0);
+    }
+}

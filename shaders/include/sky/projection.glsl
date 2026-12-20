@@ -1,6 +1,7 @@
 #if !defined INCLUDE_SKY_PROJECTION
 #define INCLUDE_SKY_PROJECTION
 
+#include "/include/utility/color.glsl"
 #include "/include/utility/fast_math.glsl"
 
 // Sky map projection from https://sebh.github.io/publications/egsr2020.pdf
@@ -8,15 +9,83 @@
 const ivec2 sky_map_res = ivec2(191, 108);
 const vec2 sky_map_pixel_size = rcp(vec2(sky_map_res));
 
-// The final column is reserved for frame data. The clock row stores
-// elapsed seconds with identical camera, projection, time and weather.
+// Reserved column (x = 191) row indices in colortex4:
+//   0: light_color, 1: ambient_color, 2: sky_sh_up (E_up/pi), 3: overcast_mist,
+//   4..6: sky_clock_row (stationarity/weather/deck), 8..10: L1 sky SH,
+//   101: air_fog_ambient_color.
+const int sky_sh_up_row = 2;
 const int sky_clock_row = 4;
+const int sky_sh_side_row = 8;
+const int sky_sh_x_row = 9;
+const int sky_sh_z_row = 10;
+
 bool sky_is_stationary(sampler2D sky_map) {
 #if defined WORLD_OVERWORLD
     return texelFetch(sky_map, ivec2(sky_map_res.x, sky_clock_row), 0).z > 0.125;
 #else
     return false;
 #endif
+}
+
+// Single source of truth for night sky-dome grading shared by traced PT
+// (voxel_environment) and colortex4 hemisphere/SH integration (d0_sky_map).
+// Linear in `sky`, so applying it to hemisphere sums equals per-sample grading.
+vec3 apply_night_sky_grade(vec3 sky, float midnight) {
+    float night = clamp01(midnight);
+    if (night > 0.0) {
+        float sky_luma = dot(sky, luminance_weights_rec2020);
+        vec3 night_sky = mix(sky, vec3(sky_luma), 0.30) * 0.72;
+        sky = mix(sky, night_sky, night);
+    }
+    return sky;
+}
+
+// Evaluate upper-hemisphere diffuse sky irradiance (E/pi) from the 4-texel
+// hemisphere-split L1 basis:
+//   e_up   = (2/N) * sum(L(w) * w.y)             [exact at +Y]
+//   e_side = (2/(pi*N)) * sum(L(w) * r_xz)       [exact azimuthal mean at y=0]
+//   e_x,z  = (1/N) * sum(L(w) * w.xz)            [first-harmonic XZ gradient]
+// Exact for uniform skies at all normals (0 at -Y, 0.5 at walls, 1.0 at +Y)
+// and non-negative under sharp horizon sunset peaks.
+vec3 eval_sky_irradiance_sh(
+    vec3 e_up, vec3 e_side, vec3 e_x, vec3 e_z, vec3 normal
+) {
+    vec3 safe_up = max0(e_up);
+    vec3 safe_side = max0(e_side);
+    float ny = clamp(normal.y, -1.0, 1.0);
+    vec3 base = (1.0 - abs(ny)) * safe_side + max0(ny) * safe_up;
+    float dir_scale = ny >= 0.0 ? 1.0 : (1.0 + ny);
+
+    vec3 horiz_len = sqrt(e_x * e_x + e_z * e_z);
+    vec3 max_len = 0.85 * safe_side;
+    vec3 scale = min(vec3(1.0), max_len / max(horiz_len, vec3(1e-6)));
+    vec3 dir = (e_x * normal.x + e_z * normal.z) * (scale * dir_scale);
+    return max0(base + dir);
+}
+
+vec3 sample_sky_irradiance_sh(
+    sampler2D sky_map, vec3 normal, out vec3 sky_up_out
+) {
+    vec3 e_up = texelFetch(sky_map, ivec2(sky_map_res.x, sky_sh_up_row), 0).rgb;
+    vec3 e_side = texelFetch(sky_map, ivec2(sky_map_res.x, sky_sh_side_row), 0).rgb;
+    vec3 e_x = texelFetch(sky_map, ivec2(sky_map_res.x, sky_sh_x_row), 0).rgb;
+    vec3 e_z = texelFetch(sky_map, ivec2(sky_map_res.x, sky_sh_z_row), 0).rgb;
+
+    e_up = (!any(isnan(e_up)) && !any(isinf(e_up))) ? max0(e_up) : vec3(0.0);
+    e_side = (!any(isnan(e_side)) && !any(isinf(e_side))) ? max0(e_side) : (0.5 * e_up);
+    e_x = (!any(isnan(e_x)) && !any(isinf(e_x))) ? e_x : vec3(0.0);
+    e_z = (!any(isnan(e_z)) && !any(isinf(e_z))) ? e_z : vec3(0.0);
+
+    // On first-frame cold start before rows 8..10 are populated, derive e_side
+    // cleanly from e_up so surfaces never go dark.
+    if (max_of(e_side) <= 1e-6 && max_of(e_up) > 1e-6) {
+        e_side = 0.5 * e_up;
+        e_x = vec3(0.0);
+        e_z = vec3(0.0);
+    }
+
+    sky_up_out = e_up;
+    return eval_sky_irradiance_sh(e_up, e_side, e_x, e_z, normal);
 }
 
 vec2 project_sky(vec3 direction) {

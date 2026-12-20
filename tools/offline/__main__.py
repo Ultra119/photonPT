@@ -15,7 +15,7 @@ import numpy as np
 
 from runtime import ROOT, Renderer, read_png, write_png
 
-SUITES = ("clouds",)
+SUITES = ("clouds", "lighting_parity")
 SCENES = ROOT / "tests/offline"
 
 

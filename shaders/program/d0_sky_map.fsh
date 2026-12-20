@@ -180,6 +180,15 @@ vec3 smooth_sky_metric(ivec2 texel, vec3 target) {
     return mix(prev, target, alpha);
 }
 
+vec3 smooth_signed_sky_metric(ivec2 texel, vec3 target) {
+    vec3 prev = texelFetch(colortex4, texel, 0).rgb;
+    if (frameCounter <= 1 || world_age_changed || any(isnan(prev)) || any(isinf(prev))) {
+        return target;
+    }
+    float alpha = clamp(frameTime * 2.5, 0.01, 0.15);
+    return mix(prev, target, alpha);
+}
+
 vec3 air_fog_ambient_color() {
     // Reuse the previous frame's composite sky+clouds hemisphere integral
     // stored at (191, 101) to avoid looping 32 samples per sky-map pixel.
@@ -188,6 +197,38 @@ vec3 air_fog_ambient_color() {
         return max0(cached);
     }
     return ambient_color;
+}
+#endif
+
+#if defined WORLD_OVERWORLD || defined WORLD_END
+// Integrates one hemisphere-split L1 sky SH component from the previous frame's
+// composite colortex4 dome using uniform upper-hemisphere Fibonacci sampling:
+//   mode 0 -> e_side = (2/(pi*N)) * sum(L(w) * r_xz)
+//   mode 1 -> e_x    = (1/N) * sum(L(w) * w.x)
+//   mode 2 -> e_z    = (1/N) * sum(L(w) * w.z)
+vec3 integrate_sky_map_sh_component(int mode) {
+#if defined WORLD_OVERWORLD
+    const int samples = 128;
+#else
+    const int samples = 32;
+#endif
+    const float golden_angle = 2.39996323;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < samples; ++i) {
+        float y = (float(i) + 0.5) / float(samples);
+        float r = sqrt(max0(1.0 - y * y));
+        float phi = float(i) * golden_angle;
+        vec3 dir = vec3(r * cos(phi), y, r * sin(phi));
+        vec3 s = textureLod(colortex4, project_sky(dir), 0.0).rgb;
+        s = (!any(isnan(s)) && !any(isinf(s))) ? max0(s) : vec3(0.0);
+        float w = mode == 0 ? r : (mode == 1 ? dir.x : dir.z);
+        sum += s * w;
+    }
+    vec3 res = sum * (mode == 0 ? (2.0 * rcp_pi / float(samples)) : (1.0 / float(samples)));
+#if defined WORLD_OVERWORLD
+    res = apply_night_sky_grade(res, time_midnight);
+#endif
+    return res;
 }
 #endif
 
@@ -244,15 +285,9 @@ void main() {
                 sky_map = ambient_color;
                 break;
 
-            case 2: {
+            case sky_sh_up_row: {
 #if defined WORLD_OVERWORLD
-                vec3 avg = integrate_sky_map_dome();
-                float night = clamp01(time_midnight);
-                if (night > 0.0) {
-                    float sky_luma = dot(avg, luminance_weights_rec2020);
-                    vec3 night_sky = mix(avg, vec3(sky_luma), 0.30) * 0.72;
-                    avg = mix(avg, night_sky, night);
-                }
+                vec3 avg = apply_night_sky_grade(integrate_sky_map_dome(), time_midnight);
                 vec3 target = max_of(avg) > 1e-6 ? avg : ambient_color * rcp_pi;
                 sky_map = smooth_sky_metric(texel, target);
 #elif defined WORLD_END
@@ -272,6 +307,39 @@ void main() {
                 sky_map = max_of(avg) > 1e-6 ? avg : ambient_color * rcp_pi;
 #else
                 sky_map = ambient_color;
+#endif
+                break;
+            }
+            case sky_sh_side_row: {
+#if defined WORLD_OVERWORLD
+                vec3 side = integrate_sky_map_sh_component(0);
+                vec3 target = max_of(side) > 1e-6 ? side : (0.5 * ambient_color * rcp_pi);
+                sky_map = smooth_sky_metric(texel, target);
+#elif defined WORLD_END
+                vec3 side = integrate_sky_map_sh_component(0);
+                sky_map = max_of(side) > 1e-6 ? side : (0.5 * ambient_color * rcp_pi);
+#else
+                sky_map = 0.5 * ambient_color;
+#endif
+                break;
+            }
+            case sky_sh_x_row: {
+#if defined WORLD_OVERWORLD
+                sky_map = smooth_signed_sky_metric(texel, integrate_sky_map_sh_component(1));
+#elif defined WORLD_END
+                sky_map = integrate_sky_map_sh_component(1);
+#else
+                sky_map = vec3(0.0);
+#endif
+                break;
+            }
+            case sky_sh_z_row: {
+#if defined WORLD_OVERWORLD
+                sky_map = smooth_signed_sky_metric(texel, integrate_sky_map_sh_component(2));
+#elif defined WORLD_END
+                sky_map = integrate_sky_map_sh_component(2);
+#else
+                sky_map = vec3(0.0);
 #endif
                 break;
             }

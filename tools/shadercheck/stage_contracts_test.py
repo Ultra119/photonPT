@@ -217,6 +217,24 @@ def test_shader_contracts() -> list[str]:
     if "albedo_sqrt" in mat or "vec3(0.75) * isolate_hue" in mat or "vec3(0.20) * (0.1 + 0.9 * hsl.z)" in mat:
         failures.append("I4: hardcoded emission in material.glsl must be tinted with material.albedo")
 
+    # Lighting parity: shared night sky grade, colortex4 L1 SH rows, unified D4/forward fallback, no End 0.1x split.
+    proj = read("include/sky/projection.glsl")
+    d0 = read("program/d0_sky_map.fsh")
+    d4_vsh = read("program/d4_deferred_shading.vsh")
+    diffuse = read("include/lighting/diffuse_lighting.glsl")
+    if "vec3 apply_night_sky_grade(" not in proj or "apply_night_sky_grade(" not in pt or "apply_night_sky_grade(" not in d0:
+        failures.append("Parity: apply_night_sky_grade must be shared by projection.glsl, d0_sky_map.fsh, and path_trace.glsl")
+    if "integrate_sky_map_hemisphere(" in d4_vsh:
+        failures.append("Parity: d4_deferred_shading.vsh must read baked colortex4 L1 SH instead of re-integrating")
+    if "0.1 * ambient_color" in diffuse:
+        failures.append("Parity: End fallback must not diverge with 0.1 * ambient_color in forward passes")
+    if "lift(max0(NoL), 0.5) * 0.6 + 0.4" in diffuse:
+        failures.append("Parity: NO_SHADOW_MAP direct lighting must not add a +0.4 terminator floor")
+    if "sample_hand_world_cache(" not in diffuse:
+        failures.append("Parity: rtgi_hand must query world cache with L1 SH fallback")
+    if ") * RTGI_INTENSITY" not in diffuse.split("vec3 get_diffuse_lighting(", 2)[-1]:
+        failures.append("Parity: forward diffuse fallback must scale by RTGI_INTENSITY")
+
     return failures
 
 

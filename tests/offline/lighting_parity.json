@@ -1,0 +1,6 @@
+[
+  {"name": "noon-clear", "time": 6000, "weather": "clear", "camera": [0, 96, 0, 0, 0]},
+  {"name": "sunset-clear", "time": 12400, "weather": "clear", "camera": [0, 96, 0, 0, 0]},
+  {"name": "sunset-overcast", "time": 12400, "weather": "rain", "camera": [0, 96, 0, 0, 0]},
+  {"name": "midnight-clear", "time": 18000, "weather": "clear", "camera": [0, 96, 0, 0, 0]}
+]
