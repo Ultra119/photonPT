@@ -18,7 +18,6 @@ bool raymarch_shadow(
     out float sss_depth
 ) {
     const uint step_count = uint(SHADOW_SSRT_STEPS);
-    const float step_ratio = 1.38; // dense canopy coverage + distant ridge reach
 
     // Project a distance-scaled endpoint and interpolate 1/z linearly in screen
     // space to avoid float32 catastrophic cancellation near depth = 1.0.
@@ -44,14 +43,22 @@ bool raymarch_shadow(
     float inv_z1 = rcp(z1);
     float d_inv_z_per_xy = (inv_z1 - inv_z0) * rcp(delta_xy_len);
 
-    // Parametric exit distance in screen XY [0, 1]^2
+    // Parametric exit distance in screen XY [0, 1]^2, bounded by a generous
+    // world-space reach rather than a short screen-UV cap so tall mountains
+    // cast complete shadows across valleys without camera-locked cutoffs.
     vec2 box_target = step(vec2(0.0), dir_xy);
     bvec2 active_axis = greaterThan(abs(dir_xy), vec2(eps));
     vec2 safe_dir = mix(vec2(1.0), dir_xy, active_axis);
     vec2 box_dist
         = mix(vec2(1e6), (box_target - ray_origin_screen.xy) / safe_dir, active_axis);
     float ray_length = max0(min_of(box_dist));
-    ray_length = min(ray_length, 0.28);
+
+    float max_world_dist = min(max(256.0, 2.0 * z0), max_probe);
+    float z_at_max_world = max(z0 - max_world_dist * ray_dir_view.z, max(near, 0.01));
+    float s_world_max
+        = delta_xy_len * (max_world_dist * rcp(probe_dist)) * (z1 * rcp(z_at_max_world));
+    ray_length = min(ray_length, s_world_max);
+
     if (d_inv_z_per_xy < -eps) {
         ray_length = min(ray_length, (inv_z0 * 0.999) * rcp(-d_inv_z_per_xy));
     } else if (d_inv_z_per_xy > eps) {
@@ -62,12 +69,6 @@ bool raymarch_shadow(
         );
     }
 
-    const float initial_step_scale = step_ratio == 1.0
-        ? rcp(float(step_count))
-        : (step_ratio - 1.0) / (pow(step_ratio, float(step_count)) - 1.0);
-    float step_length = ray_length * initial_step_scale;
-    float s = length(view_pixel_size);
-
     ivec2 depth_size = textureSize(depth_sampler, 0);
     ivec2 max_texel = clamp(
         ivec2(ceil(vec2(depth_size) * taau_render_scale - 0.5)),
@@ -75,6 +76,16 @@ bool raymarch_shadow(
         depth_size
     ) - 1;
     vec2 active_extent = vec2(depth_size) * taau_render_scale;
+
+    // Exact 1-pixel step along dir_xy (aspect-ratio and TAAU invariant).
+    float pixel_step = rcp(max(length(dir_xy * active_extent), 1.0));
+    float s_start = 1.5 * pixel_step;
+    if (ray_length <= s_start) {
+        sss_depth = 0.0;
+        return false;
+    }
+    float ray_span = ray_length - s_start;
+    float rcp_steps = rcp(float(step_count));
 
     bool hit = false;
     bool hit_after_sss = false;
@@ -84,9 +95,10 @@ bool raymarch_shadow(
     float exit_z = z0;
 
     for (int i = 0; i < step_count; ++i) {
-        float s_dithered = s + dither * step_length;
-        s += step_length;
-        step_length *= step_ratio;
+        // Quadratic step distribution concentrates fine taps near the receiver
+        // (trees, ledges, 1-block ridges) while capping far step width to 2/N.
+        float u = (float(i) + dither) * rcp_steps;
+        float s_dithered = s_start + ray_span * (u * u);
 
         vec2 sample_xy = ray_origin_screen.xy + s_dithered * dir_xy;
         if (clamp01(sample_xy) != sample_xy) {
@@ -114,13 +126,20 @@ bool raymarch_shadow(
             float dz = z_ray - z_sample;
             // Cover 24-bit depth quantization and 1-pixel slope steps on
             // distant terrain so surfaces never self-shadow in depth bands.
-            float z_bias = 0.03 + 0.0025 * z_ray;
-            // Scale assumed occluder thickness smoothly by world distance
-            // traveled along the ray (pitch-invariant): thin ~1.8-2.2 block
-            // tolerance near tree canopies prevents solid fill directly beneath
-            // floating leaves, while growing gently for distant ridges/mountains.
+            float z_bias = 0.04 + 0.0025 * z_ray;
+            // Scale assumed occluder thickness by world distance traveled along
+            // the ray: thin near floating tree canopies (t < 6 blocks), then
+            // expanding smoothly to full ridge/mountain thickness while
+            // rejecting unrelated foreground geometry close to the camera.
             float t_world = probe_dist * (s_dithered * rcp(delta_xy_len)) * (z_ray * inv_z1);
-            float z_tol = clamp(1.4 + 0.14 * t_world, 1.4, 20.0);
+            float mountain_ramp = smoothstep(5.0, 18.0, t_world);
+            float z_tol = 1.4 + 0.25 * t_world
+                + 1.35 * max0(t_world - 5.0) * mountain_ramp;
+            float min_valid_z_away = z0 - min(36.0, 0.28 * z0);
+            float min_valid_z_toward = 0.45 * z_ray;
+            float away_weight = smoothstep(-0.08 * z0, 0.08 * z0, z_ray - z0);
+            float min_valid_z = mix(min_valid_z_toward, min_valid_z_away, away_weight);
+            z_tol = min(z_tol, max0(z_ray - min_valid_z));
             inside = dz > z_bias && dz < z_tol;
         }
         hit = inside || hit;
@@ -163,7 +182,7 @@ float get_screen_space_shadows_dithered(
 ) {
     // Slightly randomise ray direction to create soft shadows
     vec3 ray_dir
-        = normalize(view_light_dir + 0.03 * uniform_sphere_sample(hash));
+        = normalize(view_light_dir + 0.015 * uniform_sphere_sample(hash));
 
 #ifdef LOD_MOD_ACTIVE
     // Which depth map to raymarch depends on distance
