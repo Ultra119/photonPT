@@ -248,19 +248,69 @@ vec3 blend_layers_with_fog(
         + translucent_color.rgb;
 }
 
-// https://iquilezles.org/www/articles/texture/texture.htm
-vec4 smooth_filter(sampler2D sampler, vec2 coord) {
-    vec2 res = vec2(textureSize(sampler, 0));
+#if defined VL
+// Depth-aware 3x3 bilateral upsample for half-res VL fog (colortex6/7).
+void sample_vl_bilateral(
+    vec2 coord,
+    float center_guide,
+    bool center_is_sky,
+    out vec3 out_transmittance,
+    out vec3 out_scattering
+) {
+    ivec2 vl_size = textureSize(colortex6, 0);
+    ivec2 vl_max = vl_size - 1;
+    vec2 vl_pos = coord * vec2(vl_size) - 0.5;
+    ivec2 center = clamp(ivec2(floor(vl_pos + 0.5)), ivec2(0), vl_max);
 
-    coord = coord * res + 0.5;
+    vec3 trans_sum = vec3(0.0);
+    vec3 scat_sum = vec3(0.0);
+    float weight_sum = 0.0;
 
-    vec2 i, f = modf(coord, i);
-    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    coord = i + f;
+    float best_diff = 1e6;
+    vec3 best_trans = vec3(1.0);
+    vec3 best_scat = vec3(0.0);
 
-    coord = (coord - 0.5) / res;
-    return texture(sampler, coord);
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            ivec2 tap = clamp(center + ivec2(dx, dy), ivec2(0), vl_max);
+            vec4 t6 = texelFetch(colortex6, tap, 0);
+            vec3 t7 = texelFetch(colortex7, tap, 0).rgb;
+            float tap_guide = t6.a;
+            bool tap_is_sky = tap_guide > 0.995;
+
+            float diff = abs(tap_guide - center_guide);
+            if (diff < best_diff) {
+                best_diff = diff;
+                best_trans = t6.rgb;
+                best_scat = t7;
+            }
+
+            vec2 delta = vec2(tap) - vl_pos;
+            float w_spatial = exp(-0.75 * dot(delta, delta));
+            float w_depth;
+            if (center_is_sky) {
+                w_depth = tap_is_sky ? 1.0 : 0.0;
+            } else {
+                w_depth = tap_is_sky ? 0.0 : exp(-diff * diff * 1600.0);
+            }
+
+            float w = w_spatial * w_depth;
+            trans_sum += t6.rgb * w;
+            scat_sum += t7 * w;
+            weight_sum += w;
+        }
+    }
+
+    if (weight_sum > 1e-4) {
+        float inv_w = rcp(weight_sum);
+        out_transmittance = trans_sum * inv_w;
+        out_scattering = scat_sum * inv_w;
+    } else {
+        out_transmittance = best_trans;
+        out_scattering = best_scat;
+    }
 }
+#endif
 
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
@@ -273,11 +323,6 @@ void main() {
     vec4 refraction_data = texelFetch(colortex3, texel, 0);
     vec4 glass_filter_data = texelFetch(colortex2, texel, 0);
     vec4 translucent_color = texelFetch(colortex13, texel, 0);
-
-#if defined VL
-    vec3 fog_transmittance = smooth_filter(colortex6, uv).rgb;
-    vec3 fog_scattering = smooth_filter(colortex7, uv).rgb;
-#endif
 
     // LoD mod support
 
@@ -336,6 +381,18 @@ void main() {
         direction_world,
         view_distance
     );
+
+#if defined VL
+    bool front_is_sky = front_depth == 1.0 && !front_is_lod_terrain;
+    float front_vl_dist = length(front_position_view);
+    float front_vl_guide = front_is_sky
+        ? 1.0
+        : min(front_vl_dist / (front_vl_dist + 64.0), 0.99);
+    vec3 fog_transmittance, fog_scattering;
+    sample_vl_bilateral(
+        uv, front_vl_guide, front_is_sky, fog_transmittance, fog_scattering
+    );
+#endif
 
     // Refraction
 

@@ -11,7 +11,7 @@
 
 #include "/include/global.glsl"
 
-layout(location = 0) out vec3 fog_transmittance;
+layout(location = 0) out vec4 fog_transmittance;
 layout(location = 1) out vec3 fog_scattering;
 
 /* RENDERTARGETS: 6,7 */
@@ -193,6 +193,11 @@ void main() {
     vec3 world_start_pos = gbufferModelViewInverse[3].xyz + cameraPosition;
     vec3 world_end_pos = world_pos;
 
+    float vl_view_dist = length(view_pos);
+    float vl_depth_guide = (depth0 == 1.0)
+        ? 1.0
+        : min(vl_view_dist / (vl_view_dist + 64.0), 0.99);
+
     // Volumetric lighting
 
 #if defined VL
@@ -218,7 +223,7 @@ void main() {
 #endif
 
             fog_scattering = fog[0];
-            fog_transmittance = fog[1];
+            fog_transmittance = vec4(fog[1], vl_depth_guide);
 
             break;
 
@@ -231,13 +236,13 @@ void main() {
             );
 
             fog_scattering = water_fog[0];
-            fog_transmittance = water_fog[1];
+            fog_transmittance = vec4(water_fog[1], vl_depth_guide);
 
             break;
 
         default:
             fog_scattering = vec3(0.0);
-            fog_transmittance = vec3(1.0);
+            fog_transmittance = vec4(vec3(1.0), vl_depth_guide);
 
             break;
 
@@ -247,7 +252,7 @@ void main() {
     }
 #else
     fog_scattering = vec3(0.0);
-    fog_transmittance = vec3(1.0);
+    fog_transmittance = vec4(vec3(1.0), vl_depth_guide);
 #endif
 
 }
