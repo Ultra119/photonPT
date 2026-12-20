@@ -28,8 +28,8 @@ const ivec3 workGroups = ivec3(64, 16, 64);
 const ivec3 workGroups = ivec3(32, 16, 32);
 #endif
 
-uniform usampler2D rtgi_emitter_marks_sampler;
-uniform usampler3D voxel_sampler;
+layout(r32ui) readonly uniform uimage2D rtgi_emitter_marks_img;
+layout(r32ui) readonly uniform uimage3D voxel_img;
 layout(r32ui) writeonly uniform uimage2D rtgi_emitter_index_img;
 shared uint membership[512];
 shared uint word_counts[16];
@@ -54,7 +54,7 @@ bool emitter_cell_buried(ivec3 cell, EmitterBox box) {
         if (!is_inside_voxel_grid(nb)) {
             return false;
         }
-        uint p = texelFetch(voxel_sampler, nb, 0).r;
+        uint p = imageLoad(voxel_img, nb).r;
         uint bid = voxel_block_id(p);
         if (bid <= 5u || bid == 14u || bid == 15u || bid == 58u || bid == 80u
             || (81u <= bid && bid <= 96u)
@@ -86,7 +86,9 @@ void main() {
     int lane = int(gl_LocalInvocationIndex);
     int leaf_index = emitter_flatten(leaf, emitter_leaf_size);
     int count_word = emitter_level_offset(0) + leaf_index;
-    if ((texelFetch(rtgi_emitter_marks_sampler, emitter_mark_texel(leaf), 0).r & 1u) == 0u) {
+    // Use imageLoad rather than texelFetch so deferred_a always sees vertex-stage
+    // imageAtomicOr/CompSwap writes to rtgi_emitter_marks_img and voxel_img.
+    if ((imageLoad(rtgi_emitter_marks_img, emitter_mark_texel(leaf)).r & 1u) == 0u) {
         if (lane == 0) {
             imageStore(rtgi_emitter_index_img, emitter_index_texel(count_word), uvec4(0u));
         }
@@ -98,7 +100,7 @@ void main() {
     ivec3 first = leaf * 8;
     for (int z = 0; z < 8; ++z) {
         ivec3 cell = first + ivec3(lane & 7, lane >> 3, z);
-        uint payload = texelFetch(voxel_sampler, cell, 0).r;
+        uint payload = imageLoad(voxel_img, cell).r;
         bool member = emitter_index_member(payload);
         if (member) {
             EmitterBox box = voxel_emitter_box_from_payload(payload);
