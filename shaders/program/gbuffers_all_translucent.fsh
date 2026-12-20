@@ -724,10 +724,17 @@ void main() {
             fragment_color.a = fresnel_dielectric(NoV, material.f0.x).x;
         } else {
             float water_fresnel = fresnel_dielectric(NoV, material.f0.x).x;
+            float water_dist = layer_dist;
+            if (isEyeInWater != 1 && tbn[2].y < 0.01) {
+                float sheet_cos = abs(tbn[2].y) < 0.01
+                    ? length(direction_world.xz)
+                    : abs(direction_world.y);
+                water_dist = min(layer_dist, rcp(max(sheet_cos, 0.7)));
+            }
             fragment_color = water_absorption_approx(
                 fragment_color,
                 water_shadow,
-                layer_dist,
+                water_dist,
                 LoV,
                 flat_NoV,
                 water_fresnel,
