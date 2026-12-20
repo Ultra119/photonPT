@@ -17,7 +17,7 @@ layout(location = 0) out vec3 scene_color;
 
 in vec2 uv;
 
-#if GRADE_WHITE_BALANCE != 6500
+#if GRADE_WHITE_BALANCE != 6500 || defined WORLD_OVERWORLD
 flat in mat3 white_balance_matrix;
 #endif
 
@@ -80,11 +80,9 @@ vec3 grade_input(vec3 rgb) {
     float lum = dot(rgb, luminance_weights);
     rgb = max0(mix(vec3(lum), rgb, saturation));
 
-    // White balance
-#if GRADE_WHITE_BALANCE != 6500
-    rgb = rgb * rec2020_to_xyz;
+    // White balance (pre-baked Rec.2020 Bradford adaptation matrix)
+#if GRADE_WHITE_BALANCE != 6500 || defined WORLD_OVERWORLD
     rgb = rgb * white_balance_matrix;
-    rgb = rgb * xyz_to_rec2020;
 #endif
 
     rgb = max0(rgb);
