@@ -23,21 +23,34 @@ vec3 get_voxel_light_color(uint block_id) {
     return peak > 0.0 ? color / peak : vec3(1.0);
 }
 
+float emitter_coverage_scale(uint block_id) {
+    switch (block_id) {
+        case 34u: return 0.41; // glow_lichen (41% opaque lacy wall decal)
+        case 37u: return 0.22; // cave_vines lit (berries ~10% of crossed sheets)
+        case 41u: return 0.51; // brewing_stand / trial_spawner (51% opaque frame)
+        case 47u: return 0.69; // spawner (69% opaque iron cage)
+        case 49u: return 0.22; // crimson/warped_fungus (20-23% opaque)
+        case 55u: return 0.30; // amethyst cluster/buds (12-55% opaque)
+        case 59u: return 0.21; // open_eyeblossom / torchflower (21-38% opaque)
+        default:  return 1.0;
+    }
+}
+
 vec3 get_voxel_emission(uint block_id, EmitterBox box) {
     if (!voxel_emitter_id(block_id)) {
         return vec3(0.0);
     }
     uint palette_id = emitter_palette_id(block_id);
-    float level = voxel_light_level_table[palette_id - 32u];
+    float level = (block_id == voxel_magma_block_id)
+        ? 3.0
+        : voxel_light_level_table[palette_id - 32u];
     vec3 color = max0(get_voxel_light_color(palette_id) * rec709_to_rec2020);
     vec3 areas = emitter_face_areas(box);
-    // Full-face emitters keep 1.0x surface radiance so wall-recessed blocks never
-    // brighten; compact sub-voxel emitters conserve approximate flux (capped at 48x
-    // so trimmed 2/16 x 3/16 x 2/16 torch flames keep full lumen output).
-    float area_scale = max_of(areas) >= 0.99
+    float coverage = emitter_coverage_scale(block_id);
+    float area_scale = (max_of(areas) >= 0.85 || coverage < 1.0)
         ? 1.0
         : clamp(3.0 / max(dot(areas, vec3(1.0)), 1e-4), 1.0, 48.0);
-    return color * (voxel_emission_anchor * EMISSION_STRENGTH * voxel_light_response(level) * area_scale);
+    return color * (voxel_emission_anchor * EMISSION_STRENGTH * voxel_light_response(level) * area_scale * coverage);
 }
 
 vec3 get_voxel_emission(uint payload) {
