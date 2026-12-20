@@ -18,8 +18,7 @@ bool raymarch_shadow(
     out float sss_depth
 ) {
     const uint step_count = uint(SHADOW_SSRT_STEPS);
-    const float step_ratio = 1.45; // balanced near-tree and far-mountain coverage
-    const float z_tolerance = 10.0; // assumed minimum thickness in blocks
+    const float step_ratio = 1.38; // dense canopy coverage + distant ridge reach
 
     // Project a distance-scaled endpoint and interpolate 1/z linearly in screen
     // space to avoid float32 catastrophic cancellation near depth = 1.0.
@@ -52,7 +51,7 @@ bool raymarch_shadow(
     vec2 box_dist
         = mix(vec2(1e6), (box_target - ray_origin_screen.xy) / safe_dir, active_axis);
     float ray_length = max0(min_of(box_dist));
-    ray_length = min(ray_length, 0.32);
+    ray_length = min(ray_length, 0.28);
     if (d_inv_z_per_xy < -eps) {
         ray_length = min(ray_length, (inv_z0 * 0.999) * rcp(-d_inv_z_per_xy));
     } else if (d_inv_z_per_xy > eps) {
@@ -116,21 +115,12 @@ bool raymarch_shadow(
             // Cover 24-bit depth quantization and 1-pixel slope steps on
             // distant terrain so surfaces never self-shadow in depth bands.
             float z_bias = 0.03 + 0.0025 * z_ray;
-            float z_tol;
-            if (z_ray > z0) {
-                // Ray marches away from the camera: samples closer than z0 are
-                // foreground objects in front of the receiver and must not cast
-                // backward shadows onto cliffs/peaks behind them. True behind-
-                // receiver terrain gets a distance-scaled thickness so ridges
-                // and mountains cast continuous shadows beyond shadowDistance.
-                float fg_gap = max0(z0 - z_sample);
-                float terrain_tol = max(z_tolerance, 0.22 * (z_ray - z0) + 0.06 * z_ray);
-                z_tol = fg_gap > 0.0
-                    ? min(terrain_tol, max0(4.0 - 1.6 * fg_gap))
-                    : terrain_tol;
-            } else {
-                z_tol = max(z_tolerance, 0.12 * z_ray);
-            }
+            // Scale assumed occluder thickness smoothly by world distance
+            // traveled along the ray (pitch-invariant): thin ~1.8-2.2 block
+            // tolerance near tree canopies prevents solid fill directly beneath
+            // floating leaves, while growing gently for distant ridges/mountains.
+            float t_world = probe_dist * (s_dithered * rcp(delta_xy_len)) * (z_ray * inv_z1);
+            float z_tol = clamp(1.4 + 0.14 * t_world, 1.4, 20.0);
             inside = dz > z_bias && dz < z_tol;
         }
         hit = inside || hit;

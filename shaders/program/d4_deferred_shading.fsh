@@ -631,9 +631,11 @@ void main() {
                     }
                     vec4 probe_clip = gbufferProjection * vec4(probe_view, 1.0);
                     vec2 probe_uv = probe_clip.xy / probe_clip.w * 0.5 + 0.5;
-                    if (clamp01(probe_uv) != probe_uv) {
+                    bool clipped_top = probe_uv.y > 1.0;
+                    if (probe_uv.y < 0.0 || probe_uv.x < -0.25 || probe_uv.x > 1.25) {
                         continue;
                     }
+                    probe_uv = clamp(probe_uv, vec2(0.002), vec2(0.998));
                     ivec2 probe_texel = clamp(
                         ivec2(probe_uv * vec2(full_size) * taau_render_scale),
                         ivec2(0),
@@ -649,7 +651,15 @@ void main() {
                     vec3 hit_scene = view_to_scene_space(hit_view);
                     float delta_d = length(hit_scene.xz) - base_dist_xz;
                     if (delta_d >= -48.0 && delta_d <= max_behind) {
-                        max_col_y = max(max_col_y, hit_scene.y + cameraPosition.y);
+                        float hit_world_y = hit_scene.y + cameraPosition.y;
+                        // If an upward probe clipped past the top of the screen
+                        // and still hits rising terrain at the top edge, the
+                        // cliff continues above the viewport; keep it exempt
+                        // without affecting flat ocean/plains.
+                        if (clipped_top && hit_world_y > position_world.y + 6.0) {
+                            hit_world_y += (hit_world_y - position_world.y) * 0.75;
+                        }
+                        max_col_y = max(max_col_y, hit_world_y);
                     }
                 }
             }
