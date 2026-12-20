@@ -69,12 +69,24 @@ vec3 voxel_environment(
     sampler2D sky_map, vec3 direction, vec3 endpoint, float receiver_skylight
 ) {
     // The sky map models incoming radiance beyond the represented segment.
-    // Inside a subterranean volume, avoid exposing the sky below the surface.
+    // block false sky leaks below sea level or beneath the shadow-map roof.
 #if defined WORLD_OVERWORLD
-    float exit_world_y = voxel_to_scene_space(endpoint).y + cameraPosition.y;
-    if (receiver_skylight < 0.01 && eye_skylight < 0.01
-        && exit_world_y < SEA_LEVEL - 4.0 && direction.y < 0.15) {
-        return vec3(0.0);
+    if (receiver_skylight < 0.01) {
+        vec3 exit_scene = voxel_to_scene_space(endpoint);
+        float exit_world_y = exit_scene.y + cameraPosition.y;
+        if (exit_world_y < SEA_LEVEL - 4.0) {
+            return vec3(0.0);
+        }
+#ifdef VOXEL_DDA_USE_SHADOWMAP
+        vec3 shadow_clip = project_ortho(shadowProjection, transform(shadowModelView, exit_scene));
+        if (all(lessThan(abs(shadow_clip), vec3(0.99)))) {
+            vec3 screen = distort_shadow_space(shadow_clip) * 0.5 + 0.5;
+            float depth_bias = 0.5 * abs(shadowProjection[2].z) * (SHADOW_DEPTH_SCALE * 0.5);
+            if (texture(shadowtex1, vec3(screen.xy, screen.z - depth_bias)) < 0.01) {
+                return vec3(0.0);
+            }
+        }
+#endif
     }
 #endif
     vec3 sky = texture(sky_map, project_sky(direction)).rgb;
