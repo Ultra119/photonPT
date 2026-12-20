@@ -243,15 +243,21 @@ void main() {
     // Crepuscular rays
 
 #ifdef CREPUSCULAR_RAYS
-    vec4 crepuscular_rays = draw_crepuscular_rays(
+    float terrain_dist_blocks = distance_to_terrain >= 0.0
+        ? distance_to_terrain * rcp(CLOUDS_SCALE)
+        : 1e6;
+    float cloud_dist_blocks
+        = result.apparent_distance < clouds_not_hit.apparent_distance
+        ? distance_blocks
+        : 1e6;
+    vec3 crepuscular_rays = draw_crepuscular_rays(
         colortex8,
         ray_dir,
-        distance_to_terrain > 0.0,
+        min(terrain_dist_blocks, cloud_dist_blocks),
         dither
     );
-    clouds *= crepuscular_rays.w;
     // When looking down from the cloud deck the shafts are behind it.
-    clouds.rgb += crepuscular_rays.xyz
+    clouds.rgb += crepuscular_rays
         * (ray_origin.y >= clouds_params.geometry.x ? result.transmittance : 1.0);
 #endif
 

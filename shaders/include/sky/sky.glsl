@@ -21,10 +21,6 @@
 
 #if defined PROGRAM_DEFERRED0
 #include "/include/sky/clouds.glsl"
-
-#ifdef CREPUSCULAR_RAYS
-#include "/include/sky/crepuscular_rays.glsl"
-#endif
 #endif
 
 const float sun_luminance = rcp(
@@ -289,16 +285,6 @@ vec4 get_clouds_and_aurora(
         result.scattering.xyz + aurora * result.transmittance,
         result.transmittance
     );
-
-    // Crepuscular rays
-
-#ifdef CREPUSCULAR_RAYS
-    vec4 crepuscular_rays
-        = draw_crepuscular_rays(colortex8, ray_dir, false, 0.5);
-    clouds_and_aurora *= crepuscular_rays.w;
-    clouds_and_aurora.rgb += crepuscular_rays.xyz
-        * (air_viewer_pos.y >= clouds_params.geometry.x ? result.transmittance : 1.0);
-#endif
 
     return clouds_and_aurora;
 }
