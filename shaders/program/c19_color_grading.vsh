@@ -55,10 +55,10 @@ void main() {
         // cloud edges do not pop the global white balance.
         float cs = (
             textureLod(colortex8, vec2(0.50, 0.50), 0.0).x
-            + textureLod(colortex8, vec2(0.47, 0.50), 0.0).x
-            + textureLod(colortex8, vec2(0.53, 0.50), 0.0).x
-            + textureLod(colortex8, vec2(0.50, 0.47), 0.0).x
-            + textureLod(colortex8, vec2(0.50, 0.53), 0.0).x
+            + textureLod(colortex8, vec2(0.40, 0.50), 0.0).x
+            + textureLod(colortex8, vec2(0.60, 0.50), 0.0).x
+            + textureLod(colortex8, vec2(0.50, 0.40), 0.0).x
+            + textureLod(colortex8, vec2(0.50, 0.60), 0.0).x
         ) * 0.2;
         float fade = smoothstep(0.001, 0.015, light_dir.y);
         cloud_vis = 1.0 - (1.0 - clamp01(cs)) * fade * CLOUD_SHADOWS_INTENSITY;

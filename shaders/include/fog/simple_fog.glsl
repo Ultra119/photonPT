@@ -47,7 +47,8 @@ float border_fog(vec3 scene_pos, vec3 world_dir) {
     float vertical_cutoff_distance = far;
 #else
     float fog = length(scene_pos.xz) / float(lod_render_distance);
-    fog = exp2(-2.4 * sqr(fog));
+    float fog2 = sqr(fog);
+    fog = exp2(-6.5 * fog2 * fog2 * fog2);
 #endif
 
 #ifndef LOD_MOD_ACTIVE

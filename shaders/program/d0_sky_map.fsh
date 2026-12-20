@@ -101,6 +101,7 @@ uniform vec2 view_res;
 uniform vec2 view_pixel_size;
 uniform vec2 taa_offset;
 
+uniform bool world_age_changed;
 uniform float world_age;
 uniform float eye_skylight;
 
@@ -154,7 +155,7 @@ vec3 cloud_deck_state() {
 }
 
 vec3 integrate_sky_map_dome() {
-    const int samples = 32;
+    const int samples = 128;
     const float golden_angle = 2.39996323;
     vec3 sum = vec3(0.0);
     for (int i = 0; i < samples; ++i) {
@@ -167,6 +168,16 @@ vec3 integrate_sky_map_dome() {
         sum += (!any(isnan(s)) && !any(isinf(s))) ? max0(s) : vec3(0.0);
     }
     return sum / float(samples);
+}
+
+vec3 smooth_sky_metric(ivec2 texel, vec3 target) {
+    vec3 prev = texelFetch(colortex4, texel, 0).rgb;
+    if (world_age_changed || any(isnan(prev)) || any(isinf(prev))
+        || max_of(prev) <= 1e-6) {
+        return target;
+    }
+    float alpha = clamp(frameTime * 2.5, 0.01, 0.15);
+    return mix(prev, target, alpha);
 }
 
 vec3 air_fog_ambient_color() {
@@ -217,12 +228,10 @@ void main() {
 #endif
             case 101:
 #if defined WORLD_OVERWORLD
-                // Under-cloud air-fog ambient from the actual composite
-                // sky+clouds hemisphere integral (converted to 2*pi units so
-                // 2 * isotropic_phase * air_fog_ambient_color == sky dome radiance).
                 {
                     vec3 dome = integrate_sky_map_dome();
-                    sky_map = max_of(dome) > 1e-6 ? (tau * dome) : ambient_color;
+                    vec3 target = max_of(dome) > 1e-6 ? (tau * dome) : ambient_color;
+                    sky_map = smooth_sky_metric(texel, target);
                 }
 #endif
                 break;
@@ -236,9 +245,6 @@ void main() {
                 break;
 
             case 2: {
-                // 32-sample cosine-weighted upper-hemisphere average of the
-                // previous frame's sky map (1 texel/frame = 32 fetches total).
-                // Supplies neutral sky+clouds ambient for water fog and RTGI fallback.
 #if defined WORLD_OVERWORLD
                 vec3 avg = integrate_sky_map_dome();
                 float night = clamp01(time_midnight);
@@ -247,7 +253,8 @@ void main() {
                     vec3 night_sky = mix(avg, vec3(sky_luma), 0.30) * 0.72;
                     avg = mix(avg, night_sky, night);
                 }
-                sky_map = max_of(avg) > 1e-6 ? avg : ambient_color * rcp_pi;
+                vec3 target = max_of(avg) > 1e-6 ? avg : ambient_color * rcp_pi;
+                sky_map = smooth_sky_metric(texel, target);
 #elif defined WORLD_END
                 const int samples = 32;
                 const float golden_angle = 2.39996323;
@@ -270,11 +277,8 @@ void main() {
             }
             case 3: {
 #if defined WORLD_OVERWORLD
-                // Frame-constant under-cloud horizon radiance from the actual
-                // composite sky+clouds dome (1 texel/frame), shared by draw_sky
-                // and cloud aerial perspective.
                 vec3 dome = integrate_sky_map_dome();
-                sky_map = max_of(dome) > 1e-6
+                vec3 target = max_of(dome) > 1e-6
                     ? dome
                     : overcast_horizon_mist(
                           sky_color,
@@ -282,6 +286,7 @@ void main() {
                           moon_color,
                           vec3(0.0, 1.0, 0.0)
                       );
+                sky_map = smooth_sky_metric(texel, target);
 #else
                 sky_map = ambient_color;
 #endif
