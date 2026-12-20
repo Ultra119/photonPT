@@ -369,13 +369,11 @@ void main() {
     vec3 history_data = still ? texelFetch(colortex12, dst_texel, 0).xyz
         : textureLod(colortex12, previous_uv_clamped * taau_render_scale, 0.0).xyz;
 
-    // Depth at the previous position (colortex14 shares the TAAU-scaled AO lattice)
-    float history_depth = 1.0
-        - max_of(textureGather(
-            colortex14,
-            previous_uv_clamped * taau_render_scale,
-            0
-        ));
+    // Depth at the previous position (d3_ao fills the full colortex14 target
+    // over full_active under TAAU, so sample with unscaled previous_uv).
+    ivec2 ao_size = textureSize(colortex14, 0);
+    vec2 ao_uv = clamp(previous_uv, vec2(0.0), vec2(ao_size - 1) / vec2(ao_size));
+    float history_depth = 1.0 - max_of(textureGather(colortex14, ao_uv, 0));
 
     // Get distance to terrain in the previous frame
     float distance_to_terrain_squared = length_squared(screen_to_view_space(
