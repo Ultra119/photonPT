@@ -44,11 +44,14 @@ vec3 stable_star_field(vec2 coord, float star_threshold) {
 }
 
 vec3 draw_stars(vec3 ray_dir, float galaxy_luminance) {
-    // Adjust star threshold so that brightest stars appear first
+    // Reveal stars only after the sun dips below the horizon.
 #if defined WORLD_OVERWORLD
+    float night_stars = smoothstep(0.01, 0.16, -sun_dir.y);
+    if (night_stars <= 0.0) {
+        return vec3(0.0);
+    }
     float star_threshold = 1.0
-        - 0.05 * STARS_COVERAGE * smoothstep(-0.2, 0.05, -sun_dir.y)
-        - 0.5 * cube(galaxy_luminance);
+        - (0.05 * STARS_COVERAGE + 0.5 * cube(galaxy_luminance)) * night_stars;
 #else
     float star_threshold = 1.0 - 0.008 * STARS_COVERAGE;
 #endif
