@@ -269,9 +269,8 @@ CloudsResult draw_cirrus_clouds(
     float mu = dot(sphere_pos, light_dir) * rcp_r;
 
     vec3 light_color
-        = sunlight_color * atmosphere_transmittance(sphere_pos, light_dir);
-    light_color = atmosphere_post_processing(light_color);
-    light_color *= moonlit ? moon_color : sun_color;
+        = sunlight_color * atmosphere_transmittance(sphere_pos, light_dir)
+        * (moonlit ? moon_color : sun_color);
 
     // Remap the transmittance so that min_transmittance is 0
     vec3 clouds_scattering

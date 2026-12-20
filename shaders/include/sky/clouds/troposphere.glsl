@@ -1051,7 +1051,7 @@ CloudsResult draw_troposphere_clouds(
                     sample_alt + oblique_alt, sample_alt + oblique_alt + 360.0, blocker_alt
                 ) * low_zone * smoothstep(200.0, 820.0, deck_above)
                   * max(rainStrength, clouds_params.low_shape.z)
-                  * smoothstep(0.025, 0.08, to_light.y);
+                  * smoothstep(0.005, 0.03, to_light.y);
                 float blocker_w = max(distinct_upper_blocker, under_deck);
                 overhead_shadow = blocker_w * macro_occ;
                 float macro_tau = -log(max(macro_sh.x, 0.002)) * blocker_w;
@@ -1148,38 +1148,25 @@ CloudsResult draw_troposphere_clouds(
     }
 
     vec3 base_light_col = sunlight_color
-        * atmosphere_transmittance(ray_origin, to_light);
-    base_light_col = atmosphere_post_processing(base_light_col)
+        * atmosphere_transmittance(ray_origin, to_light)
         * (moonlit ? moon_color : sun_color);
 
     vec3 top_light_col = base_light_col;
     if (low_sun > 0.01 && max_depth > 1800.0) {
         vec3 high_origin = ray_origin + vec3(0.0, max_depth * 0.72, 0.0);
         top_light_col = sunlight_color
-            * atmosphere_transmittance(high_origin, to_light);
-        top_light_col = atmosphere_post_processing(top_light_col)
+            * atmosphere_transmittance(high_origin, to_light)
             * (moonlit ? moon_color : sun_color);
     }
 
-    vec3 scattering_direct = scatter_direct_base * base_light_col
-        + scatter_direct_top * top_light_col;
+    vec3 scattering_direct = (scatter_direct_base * base_light_col
+        + scatter_direct_top * top_light_col) * 0.85;
 
-    // Calibrate direct & sky-fill balance for accurate surface-skin integration
-    // so sunlit crests stay rich/warm instead of clipping bright white and
-    // shaded valleys preserve deep cool contrast.
-    scattering_direct *= 0.80;
-    float daylight = smoothstep(0.18, 0.65, sun_dir.y);
-    float dir_luma = dot(scattering_direct, luminance_weights_rec2020);
-    scattering_direct = mix(scattering_direct, vec3(dir_luma), 0.45 * daylight);
-
-    // Multi-scattered ambient sky fill: preserve overall luminance/presence
-    // while tempering excessive zenith-Rayleigh blue cast on cumulus undersides,
-    // evening twilight, and night clouds so they match the scene's color grade.
+    // Multi-scattered ambient sky fill from the clear upper-sky hemisphere
+    // integral (linear Rec.2020 without forced desaturation).
     float twilight_night = 1.0 - smoothstep(-0.04, 0.24, sun_dir.y);
-    float sky_fill_boost = mix(1.46, 1.24, rainStrength) * mix(1.0, 0.92, twilight_night);
+    float sky_fill_boost = mix(1.22, 1.08, rainStrength) * mix(1.0, 0.92, twilight_night);
     vec3 sky_fill = scattering_sky * sky_color * sky_fill_boost;
-    float sky_fill_luma = dot(sky_fill, luminance_weights_rec2020);
-    sky_fill = mix(sky_fill, vec3(sky_fill_luma), mix(0.30, 0.78, twilight_night));
     vec3 cloud_hit_pos = air_viewer_pos + ray_dir * distance_to_cloud;
     vec3 radiance = clouds_aerial_perspective(
         scattering_direct + sky_fill,

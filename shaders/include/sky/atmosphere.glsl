@@ -103,15 +103,17 @@ vec3 atmosphere_mie_phase_moon(float nu) {
     return nvidiaRGB * moonIntensity;
 }
 
-// Post-processing applied to the atmosphere color
+// Post-processing applied to the atmosphere color (no-op at physical defaults)
 vec3 atmosphere_post_processing(vec3 atmosphere) {
-    // Atmosphere saturation boost and rain saturation influence
-    atmosphere = mix(
-        vec3(dot(atmosphere, luminance_weights_rec2020)),
-        atmosphere,
-        (1 + ATMOSPHERE_SATURATION_BOOST_INTENSITY * atmosphere_saturation_boost_amount)
-            * (1 - rainStrength * ATMOSPHERE_RAIN_DESATURATION_INTENSITY)
-    );
+    float sat = (1.0 + ATMOSPHERE_SATURATION_BOOST_INTENSITY * atmosphere_saturation_boost_amount)
+        * (1.0 - rainStrength * ATMOSPHERE_RAIN_DESATURATION_INTENSITY);
+    if (abs(sat - 1.0) > 1e-4) {
+        atmosphere = mix(
+            vec3(dot(atmosphere, luminance_weights_rec2020)),
+            atmosphere,
+            sat
+        );
+    }
 
     return max0(atmosphere);
 }
@@ -518,6 +520,35 @@ vec3 atmosphere_scattering(
         1.0,
         0.0
     );
+}
+
+// 12-sample cosine-weighted upper-hemisphere integral of clear atmospheric
+// scattering in 2*pi (tau) irradiance units for cloud illumination.
+vec3 atmosphere_upper_hemisphere_irradiance(
+    vec3 sun_color,
+    vec3 sun_dir,
+    vec3 moon_color,
+    vec3 moon_dir
+) {
+    const int samples = 12;
+    const float golden_angle = 2.39996323;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < samples; ++i) {
+        float u = (float(i) + 0.5) / float(samples);
+        float y = sqrt(u);
+        float r = sqrt(max0(1.0 - u));
+        float phi = float(i) * golden_angle;
+        vec3 dir = vec3(r * cos(phi), y, r * sin(phi));
+        sum += atmosphere_scattering(
+            dir,
+            sun_color,
+            sun_dir,
+            moon_color,
+            moon_dir,
+            /* use_klein_nishina_phase */ false
+        );
+    }
+    return (tau / float(samples)) * sum;
 }
 #else
 vec3 atmosphere_scattering(vec3 ray_dir, vec3 light_dir) { return vec3(0.0); }
