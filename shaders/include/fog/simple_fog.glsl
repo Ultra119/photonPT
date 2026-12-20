@@ -43,7 +43,7 @@ float spherical_fog(
 float border_fog(vec3 scene_pos, vec3 world_dir) {
 #ifndef LOD_MOD_ACTIVE
     float fog = cubic_length(scene_pos.xz) / far;
-    fog = exp2(-8.0 * pow8(fog));
+    fog = exp2(-8.0 * sqr(pow8(fog)));
     float vertical_cutoff_distance = far;
 #else
     float fog = length(scene_pos.xz) / float(lod_render_distance);
