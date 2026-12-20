@@ -301,11 +301,11 @@ void main() {
 #endif
 
                 float shadow_distant = 0.0;
-                if (shadow_distance_fade >= eps) {
+                if (shadow_distance_fade >= eps && (NoL_flat > 1e-3 || has_sss)) {
 #ifdef SHADOW_SSRT
                     vec2 uv_screen = (vec2(texel) + 0.5) * view_pixel_size * rcp(taau_render_scale);
 #ifdef LOD_MOD_ACTIVE
-                    float depth_lod = texelFetch(lod_depth_tex, texel, 0).x;
+                    float depth_lod = rtgi_lod_depth(texel);
 #endif
                     shadow_distant = get_screen_space_shadows_dithered(
                         uv_screen,
@@ -323,6 +323,9 @@ void main() {
 #else
                     shadow_distant = get_lightmap_shadows(light_levels.y);
 #endif
+                    if (NoL_flat < 1e-3) {
+                        shadow_distant = 0.0;
+                    }
                 }
 
                 raw_shadow = mix(
