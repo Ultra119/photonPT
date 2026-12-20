@@ -372,19 +372,20 @@ float get_overcast_factor(CloudsParameters params) {
 
 float get_overcast_direct_attenuation(float overcast) {
 #ifdef CLOUD_SHADOWS
-    float dry_haze = mix(1.0, 0.70, smoothstep(0.30, 0.95, overcast));
+    // Real volumetric cloud optical depth in colortex8 attenuates direct
+    // sunlight down to the horizon, preserving clear sunlit breaks in storms.
+    return 1.0;
 #else
     float dry_haze = mix(1.0, 0.16, smoothstep(0.15, 0.90, overcast));
-#endif
     float rain_atten = 1.0 - 0.94 * smoothstep(0.0, 0.85, rainStrength);
     return dry_haze * rain_atten;
+#endif
 }
 
 float get_overcast_cloud_light_scale(float overcast) {
-    // Cloud tops remain bathed in near-full clear-sky sunlight even during rain;
-    // storm undersides darken naturally from volumetric optical depth.
-    return mix(1.0, 0.94, smoothstep(0.25, 0.95, overcast))
-        * mix(1.0, 0.86, smoothstep(0.0, 0.90, rainStrength));
+    // Cloud tops receive full upper-atmosphere sunlight; cloud undersides
+    // darken physically through volumetric optical depth.
+    return 1.0;
 }
 
 vec3 apply_overcast_sky_color(

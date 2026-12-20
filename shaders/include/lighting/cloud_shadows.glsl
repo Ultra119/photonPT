@@ -33,7 +33,7 @@ float cloud_visibility(vec2 shadow, vec3 scene_pos) {
     float height = cloud_intercept_height(shadow);
     float half_depth = 0.4 * CLOUDS_VOLUMETRIC_ALTITUDE * CLOUDS_VOLUMETRIC_THICKNESS;
     float above = smoothstep(height - half_depth, height + half_depth, altitude);
-    float fade = smoothstep(0.02, 0.10, light_dir.y) * (1.0 - above);
+    float fade = smoothstep(0.001, 0.015, light_dir.y) * (1.0 - above);
     return 1.0 - blocked * fade * CLOUD_SHADOWS_INTENSITY;
 }
 
@@ -72,7 +72,7 @@ void cloud_shadow_step(inout vec2 shadow, float optical_depth, float altitude) {
 
 vec2 render_cloud_shadow_map(vec2 uv) {
     vec2 shadow = vec2(1.0, 0.0);
-    if (light_dir.y <= 0.02 || length_squared(uv * 2.0 - 1.0) >= 1.0) {
+    if (light_dir.y <= 0.001 || length_squared(uv * 2.0 - 1.0) >= 1.0) {
         return shadow;
     }
 
@@ -88,7 +88,7 @@ vec2 render_cloud_shadow_map(vec2 uv) {
         float first = intersect_sphere(origin, light_dir, bottom).y;
         float last = intersect_sphere(origin, light_dir, bottom + depth).y;
         float bend = clouds_params.geometry.z / max(depth, 1.0);
-        float oblique = clamp(0.32 / max(light_dir.y, 0.07), 1.0, 2.5);
+        float oblique = clamp(0.32 / max(light_dir.y, 0.05), 1.0, 2.8);
         int steps = int(round((14.0 + 18.0 * bend) * oblique));
         vec3 local_origin = origin - vec3(0.0, bottom, 0.0);
         float start = first;

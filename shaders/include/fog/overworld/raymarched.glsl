@@ -34,6 +34,15 @@ vec2 air_fog_density(vec3 world_pos) {
     return density * (0.5 * OVERWORLD_FOG_INTENSITY);
 }
 
+vec2 air_fog_sun_airmass(float y, float mu_light) {
+    const vec2 H = air_fog_falloff_half_life * rcp(log(2.0));
+    vec2 below = max0(air_fog_falloff_start - y);
+    vec2 above = max0(y - air_fog_falloff_start);
+    vec2 col = (below + H * exp2(-above * rcp(air_fog_falloff_half_life)))
+        * (0.5 * OVERWORLD_FOG_INTENSITY);
+    return col * rcp(max(mu_light, 0.04));
+}
+
 mat2x3 raymarch_air_fog(
     vec3 world_start_pos,
     vec3 world_end_pos,
@@ -170,9 +179,15 @@ mat2x3 raymarch_air_fog(
 #else
         const float step_cloud_shadow = 1.0;
 #endif
+        vec2 sun_am = air_fog_sun_airmass(world_pos.y, light_dir.y);
+        vec3 sun_fog_trans = exp(
+            -0.75 * (fog_params.rayleigh_scattering_coeff * sun_am.x
+                     + fog_params.mie_extinction_coeff * sun_am.y)
+        );
+        vec3 step_sun_vis = visible_scattering * shadow * step_cloud_shadow * sun_fog_trans;
 
-        light_sun[0] += visible_scattering * density.x * shadow * step_cloud_shadow;
-        light_sun[1] += visible_scattering * density.y * shadow * step_cloud_shadow;
+        light_sun[0] += step_sun_vis * density.x;
+        light_sun[1] += step_sun_vis * density.y;
         light_sky[0] += visible_scattering * density.x;
         light_sky[1] += visible_scattering * density.y;
 
@@ -222,9 +237,10 @@ mat2x3 raymarch_air_fog(
 
     scattering *= clamp01(1.0 - blindness - darknessFactor);
 
-    // Artifically brighten fog in the early morning and evening (looks nice)
+    // Gently brighten clear-sky twilight fog (disabled in rain)
     float evening_glow
-        = 0.75 * linear_step(0.05, 1.0, exp(-300.0 * sqr(sun_dir.y + 0.02)));
+        = 0.75 * (1.0 - rainStrength)
+        * linear_step(0.05, 1.0, exp(-300.0 * sqr(sun_dir.y + 0.02)));
     scattering += scattering * evening_glow;
 
     return mat2x3(scattering, transmittance);

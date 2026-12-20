@@ -117,6 +117,7 @@ uniform float biome_may_snow;
 // ------------
 
 #define ATMOSPHERE_SCATTERING_LUT depthtex0
+#define CLOUDS_USE_SKY_MAP_HORIZON
 #ifdef CLOUDS_VOLUMETRIC_PRECOMPUTE_LOCAL_COVERAGE
 #define CLOUDS_USE_LOCAL_COVERAGE_MAP
 #endif
@@ -152,20 +153,30 @@ vec3 cloud_deck_state() {
     return round(256.0 * vec3(clouds_params.low_shape.yz, clouds_params.convection.x));
 }
 
+vec3 integrate_sky_map_dome() {
+    const int samples = 32;
+    const float golden_angle = 2.39996323;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < samples; ++i) {
+        float u = (float(i) + 0.5) / float(samples);
+        float y = sqrt(u);
+        float r = sqrt(max0(1.0 - u));
+        float phi = float(i) * golden_angle;
+        vec3 dir = vec3(r * cos(phi), y, r * sin(phi));
+        vec3 s = textureLod(colortex4, project_sky(dir), 0.0).rgb;
+        sum += (!any(isnan(s)) && !any(isinf(s))) ? max0(s) : vec3(0.0);
+    }
+    return sum / float(samples);
+}
+
 vec3 air_fog_ambient_color() {
-    // Use the same cloud-transmitted sun/moon and diffuse sky mixture as the
-    // horizon. The stock rain/zenith color alone leaves local fog deep blue
-    // even after the visible overcast horizon has become neutral.
-    float overcast = clouds_overcast_factor();
-    float overcast_haze = clamp01(
-        max(0.85 * smoothstep(0.45, 0.90, overcast), rainStrength)
-    );
-    vec3 mist = overcast_horizon_mist(
-        sky_color, sun_color, moon_color, vec3(0.0, 1.0, 0.0)
-    );
-    // Fog integrates an isotropic upper hemisphere: convert radiance to the
-    // same 2*pi normalization used by ambient_color before blending.
-    return mix(ambient_color, tau * mist, overcast_haze);
+    // Reuse the previous frame's composite sky+clouds hemisphere integral
+    // stored at (191, 101) to avoid looping 32 samples per sky-map pixel.
+    vec3 cached = texelFetch(colortex4, ivec2(191, 101), 0).rgb;
+    if (!any(isnan(cached)) && !any(isinf(cached)) && max_of(cached) > 1e-6) {
+        return max0(cached);
+    }
+    return ambient_color;
 }
 #endif
 
@@ -206,8 +217,13 @@ void main() {
 #endif
             case 101:
 #if defined WORLD_OVERWORLD
-                // Air-fog lighting, separate from surface/water ambient.
-                sky_map = air_fog_ambient_color();
+                // Under-cloud air-fog ambient from the actual composite
+                // sky+clouds hemisphere integral (converted to 2*pi units so
+                // 2 * isotropic_phase * air_fog_ambient_color == sky dome radiance).
+                {
+                    vec3 dome = integrate_sky_map_dome();
+                    sky_map = max_of(dome) > 1e-6 ? (tau * dome) : ambient_color;
+                }
 #endif
                 break;
 
@@ -222,9 +238,17 @@ void main() {
             case 2: {
                 // 32-sample cosine-weighted upper-hemisphere average of the
                 // previous frame's sky map (1 texel/frame = 32 fetches total).
-                // Supplies neutral sky+clouds ambient for water fog (matching
-                // stock Photon's SH skylight_up) without disturbing air fog.
-#if defined WORLD_OVERWORLD || defined WORLD_END
+                // Supplies neutral sky+clouds ambient for water fog and RTGI fallback.
+#if defined WORLD_OVERWORLD
+                vec3 avg = integrate_sky_map_dome();
+                float night = clamp01(time_midnight);
+                if (night > 0.0) {
+                    float sky_luma = dot(avg, luminance_weights_rec2020);
+                    vec3 night_sky = mix(avg, vec3(sky_luma), 0.30) * 0.72;
+                    avg = mix(avg, night_sky, night);
+                }
+                sky_map = max_of(avg) > 1e-6 ? avg : ambient_color * rcp_pi;
+#elif defined WORLD_END
                 const int samples = 32;
                 const float golden_angle = 2.39996323;
                 vec3 sum = vec3(0.0);
@@ -238,14 +262,6 @@ void main() {
                     sum += (!any(isnan(s)) && !any(isinf(s))) ? max0(s) : vec3(0.0);
                 }
                 vec3 avg = sum / float(samples);
-#if defined WORLD_OVERWORLD
-                float night = clamp01(time_midnight);
-                if (night > 0.0) {
-                    float sky_luma = dot(avg, luminance_weights_rec2020);
-                    vec3 night_sky = mix(avg, vec3(sky_luma), 0.30) * 0.72;
-                    avg = mix(avg, night_sky, night);
-                }
-#endif
                 sky_map = max_of(avg) > 1e-6 ? avg : ambient_color * rcp_pi;
 #else
                 sky_map = ambient_color;
@@ -254,14 +270,18 @@ void main() {
             }
             case 3: {
 #if defined WORLD_OVERWORLD
-                // Frame-constant overcast horizon mist (1 texel/frame) for
-                // deferred4 draw_sky so sky pixels need zero extra VGPRs.
-                sky_map = overcast_horizon_mist(
-                    sky_color,
-                    sun_color,
-                    moon_color,
-                    vec3(0.0, 1.0, 0.0)
-                );
+                // Frame-constant under-cloud horizon radiance from the actual
+                // composite sky+clouds dome (1 texel/frame), shared by draw_sky
+                // and cloud aerial perspective.
+                vec3 dome = integrate_sky_map_dome();
+                sky_map = max_of(dome) > 1e-6
+                    ? dome
+                    : overcast_horizon_mist(
+                          sky_color,
+                          sun_color,
+                          moon_color,
+                          vec3(0.0, 1.0, 0.0)
+                      );
 #else
                 sky_map = ambient_color;
 #endif

@@ -40,6 +40,7 @@ uniform sampler3D colortex7; // 3D cloud detail (3D curl + fine Worley)
 #define SAMPLER_CLOUD_DETAIL colortex7
 uniform sampler3D stbn_tex; // 64^3 Spatiotemporal Blue Noise
 
+uniform sampler2D colortex4; // sky map (reserved horizon radiance texel)
 uniform sampler2D colortex8; // cloud shadow map
 
 uniform sampler3D depthtex0; // atmospheric scattering LUT
@@ -104,6 +105,7 @@ uniform float biome_humidity;
 
 #define ATMOSPHERE_SCATTERING_LUT depthtex0
 #define MIE_PHASE_CLAMP
+#define CLOUDS_USE_SKY_MAP_HORIZON
 
 #ifdef CLOUDS_VOLUMETRIC_PRECOMPUTE_LOCAL_COVERAGE
 #define CLOUDS_USE_LOCAL_COVERAGE_MAP
