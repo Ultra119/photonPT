@@ -1,6 +1,6 @@
 # Offscreen shader checks
 
-Run from the project root in Linux or WSL. No running game, Viewfinder,
+Run from the project root on Linux. No running game, Viewfinder,
 screen capture or shader reload is needed. The runner uses EGL, OpenGL 4.3
 compute shaders and the pack assets from the current checkout. It starts
 one GL context per run. The default renderer is Mesa software rendering.
@@ -16,8 +16,7 @@ bash tools/offline/run.sh clouds --only tops base shelf --size 384 216 --samples
 bash tools/offline/run.sh clouds --only tops base shelf --size 384 216 --samples 6 --verify --compare "$run/before" --output "$run/after"
 ```
 
-Open `after/index.html` locally for an interactive comparison. In WSL use a
-fresh output directory under `/mnt/c/` for a gallery to share in Windows.
+Open `after/index.html` locally for an interactive comparison.
 The gallery copies the reference images and works without a server.
 An existing output directory is rejected. For final review use
 `--size 960 540 --samples 32` on both runs. A handful of samples is useful
@@ -37,8 +36,8 @@ It also checks that a comparison with a different camera is rejected.
 ## Setup on a new machine
 
 Fetch the Git LFS assets under `shaders/image`. Use Python 3.10+ with
-Mesa EGL and the DRI software driver. On Ubuntu the packages
-are `python3-venv libegl1 libegl-mesa0 libgl1-mesa-dri`.
+Mesa EGL and the DRI software driver. On Arch Linux the packages are
+`python` and `mesa` (on Debian/Ubuntu: `python3-venv libegl1 libegl-mesa0 libgl1-mesa-dri`).
 If the system Python lacks the required modules, create an isolated environment.
 
 ```sh

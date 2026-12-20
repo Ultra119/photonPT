@@ -73,7 +73,7 @@ vec3 n_view = screen_to_view_space(vec3(taau_projection_uv(n_uv), depth), true);
 
 ## 6. Compiling & Validating Shaders Locally
 
-Use `tools/shadercheck/check.py`'s `build(shader_path, stage, defs)` helper to expand `#include`s and Iris uniforms, then validate across `world0` (Overworld), `world-1` (Nether), and `world1` (End). On Windows without `glslang`, `ctypes.windll.opengl32` (`wglCreateContext` + `glCompileShader` for `GL_COMPUTE_SHADER=0x91B9`, `GL_FRAGMENT_SHADER=0x8B30`, `GL_VERTEX_SHADER=0x8B31`) compiles assembled shaders directly against the GPU driver in milliseconds.
+Use `tools/shadercheck/check.py`'s `build(shader_path, stage, defs)` helper to expand `#include`s and Iris uniforms, then validate across `world0` (Overworld), `world-1` (Nether), and `world1` (End) using `glslangValidator` (`bash tools/shadercheck/run_checks.sh`).
 
 ## Learnings
 

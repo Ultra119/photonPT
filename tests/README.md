@@ -4,7 +4,7 @@ Utilities for measuring live GPU power draw, clocks, VRAM growth across shader r
 
 ## Scripts
 
-- [`gpu_telemetry.py`](gpu_telemetry.py): Polls AMD `atiadlxx.dll` (ADL2) plus the Windows GPU dedicated memory counter for live ASIC power (W), GFX/MEM clocks (MHz), GFX/MEM activity (%), hotspot temperature, and dedicated VRAM (MB).
+- [`gpu_telemetry.py`](gpu_telemetry.py): Legacy Windows-only script that polls AMD `atiadlxx.dll` (ADL2) plus the Windows GPU dedicated memory counter for live ASIC power (W), GFX/MEM clocks (MHz), GFX/MEM activity (%), hotspot temperature, and dedicated VRAM (MB). On Linux/Arch, use native tools such as `amdgpu_top`, `rocm-smi`, or `/sys/class/drm/card*/device/hwmon/` instead.
   ```sh
   python tests/gpu_telemetry.py 3.0
   python tests/gpu_telemetry.py 2.5 --out=telemetry.json

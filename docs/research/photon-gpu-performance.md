@@ -93,9 +93,9 @@ Clear glass itself added only **0.29 ms** of covered GPU work; clear glass (voxe
 
 ## Reproduction
 
-```powershell
-python tools/viewfinder_benchmark.py --list-cases
-python tools/viewfinder_benchmark.py --scenes C:/bench/scenes.json --output C:/bench/photon-run --warmup 120 --windows 4 --pid 12345 --max-shared-gib 0.30 --capture
+```sh
+python3 tools/viewfinder_benchmark.py --list-cases
+python3 tools/viewfinder_benchmark.py --scenes /tmp/bench/scenes.json --output /tmp/bench/photon-run --warmup 120 --windows 4 --pid 12345 --max-shared-gib 0.30 --capture
 ```
 
 Omit `--scenes` to benchmark the current camera pose. Pass `--leave-frozen` to preserve a previously frozen tick state. [Harness source](../../tools/viewfinder_benchmark.py)
