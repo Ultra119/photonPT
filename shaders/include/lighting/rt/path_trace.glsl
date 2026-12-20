@@ -110,9 +110,15 @@ vec3 clamp_bounce_radiance(vec3 rad, int bounce) {
     }
     // Progressive indirect luminance cap (path regularization) so rare bounce-2/3
     // outliers cannot hijack ReSTIR GI, while leaving direct light unconstrained.
-    float cap = bounce == 0 ? 0.25 * RTGI_MAX_RADIANCE
-              : bounce == 1 ? 0.14 * RTGI_MAX_RADIANCE
-                            : 0.07 * RTGI_MAX_RADIANCE;
+    // Scale headroom in Overworld auto-exposure mode for 4x physical sun bounces.
+#if defined WORLD_OVERWORLD && AUTO_EXPOSURE != AUTO_EXPOSURE_OFF
+    float max_rad = RTGI_MAX_RADIANCE * 2.5;
+#else
+    float max_rad = RTGI_MAX_RADIANCE;
+#endif
+    float cap = bounce == 0 ? 0.25 * max_rad
+              : bounce == 1 ? 0.14 * max_rad
+                            : 0.07 * max_rad;
     float lum = dot(rad, luminance_weights);
     return lum > cap ? rad * (cap / lum) : rad;
 }

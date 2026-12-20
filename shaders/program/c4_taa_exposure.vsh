@@ -38,12 +38,16 @@ uniform vec2 taa_offset;
 
 const float K = 12.5; // Light-meter calibration constant
 const float sensitivity = 100.0; // ISO
-const float calibration = exp2(AUTO_EXPOSURE_BIAS) * K / sensitivity / 1.2;
+// Target display middle-grey luminance anchored so clear midday matches stock
+// Photon brightness 1:1 under the 4x physical Overworld solar scale (exp ~0.25).
+const float scene_radiance_scale = 2.38;
+const float calibration
+    = exp2(AUTO_EXPOSURE_BIAS) * scene_radiance_scale * K / sensitivity / 1.2;
 
-const float min_luminance
-    = get_luminance_from_exposure(get_exposure_from_ev_100(AUTO_EXPOSURE_MIN));
-const float max_luminance
-    = get_luminance_from_exposure(get_exposure_from_ev_100(AUTO_EXPOSURE_MAX));
+// Full-range histogram bounds span caves/night through bright sunlit sky/snow
+// independently of the output EV exposure clamps.
+const float min_luminance = 0.015;
+const float max_luminance = 4.0;
 const float min_log_luminance = log2(min_luminance);
 const float max_log_luminance = log2(max_luminance);
 
@@ -75,7 +79,7 @@ float get_bin_from_luminance(float luminance) {
 float get_luminance_from_bin(int bin) {
     const float log_luminance_range = max_log_luminance - min_log_luminance;
 
-    float log_luminance = bin * rcp(float(HISTOGRAM_BINS));
+    float log_luminance = (float(bin) + 0.5) * rcp(float(HISTOGRAM_BINS));
 
     return exp2(log_luminance * log_luminance_range + min_log_luminance);
 }
@@ -162,7 +166,21 @@ void main() {
     );
 #endif
 
-    float target_exposure = get_exposure_from_luminance(luminance);
+    // Partial visual adaptation (Stevens power law) anchored to midday outdoor
+    // exposure (0.25 under 4x physical Overworld sun, 1.0 in Nether/End):
+    // keeps midday 1:1, opens 4-5x indoors for physical multi-bounce sun GI,
+    // and keeps storms/night perceptibly moodier than noon.
+#if defined WORLD_OVERWORLD
+    const float ref_exposure = 0.25;
+#else
+    const float ref_exposure = 1.0;
+#endif
+    float full_exposure = calibration / max(luminance, 1e-5);
+    float target_exposure = clamp(
+        ref_exposure * pow(full_exposure / ref_exposure, 0.65),
+        get_exposure_from_ev_100(AUTO_EXPOSURE_MAX),
+        get_exposure_from_ev_100(AUTO_EXPOSURE_MIN)
+    );
 
     if (isnan(previous_exposure) || isinf(previous_exposure)
         || previous_exposure <= 0.0) {

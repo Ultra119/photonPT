@@ -6,8 +6,13 @@
 
 uniform float moon_phase_brightness;
 
-// Magic brightness adjustment so that auto exposure isn't needed
+// Solar irradiance scale. With auto exposure enabled, use a 4x higher physical
+// daytime solar/sky irradiance scale so sunlit multi-bounce GI fills interiors
+// and cave openings naturally at SUN_INDIRECT_BOOST = 1.00 and properly
+// dominates over torches in daylight, while auto exposure keeps midday output
+// 1:1 and opens up indoors/at night.
 float get_sun_exposure() {
+#if AUTO_EXPOSURE == AUTO_EXPOSURE_OFF
     const float base_scale = 7.0 * SUN_I;
 
     float blue_hour
@@ -17,23 +22,17 @@ float get_sun_exposure() {
         = 1.0 + 0.5 * (time_sunset + time_sunrise) + 40.0 * blue_hour;
 
     return base_scale * daytime_mul;
+#else
+    const float base_scale = 28.0 * SUN_I;
+
+    float twilight = smoothstep(-0.01, -0.09, sun_dir.y)
+        * smoothstep(-0.24, -0.10, sun_dir.y);
+    return base_scale * (1.0 + 1.0 * twilight);
+#endif
 }
 
 vec3 get_sun_tint() {
-    float blue_hour
-        = linear_step(0.05, 1.0, exp(-190.0 * sqr(sun_dir.y + 0.09604)));
-
-    vec3 morning_evening_tint = vec3(1.05, 0.84, 0.93) * 1.2;
-    morning_evening_tint = mix(
-        vec3(1.0),
-        morning_evening_tint,
-        sqr(pulse(sun_dir.y, 0.17, 0.40))
-    );
-
-    vec3 blue_hour_tint = vec3(0.95, 0.80, 1.0);
-    blue_hour_tint = mix(vec3(1.0), blue_hour_tint, blue_hour);
-
-    return morning_evening_tint * blue_hour_tint;
+    return vec3(1.0);
 }
 
 float get_moon_exposure() {
@@ -53,7 +52,6 @@ vec3 get_moon_tint() {
 vec3 get_light_color() {
     vec3 light_color
         = sunlight_color * atmosphere_transmittance(light_dir.y, planet_radius);
-    light_color = atmosphere_post_processing(light_color);
     light_color *= mix(
         get_sun_exposure() * get_sun_tint(),
         get_moon_exposure() * get_moon_tint(),
@@ -62,9 +60,8 @@ vec3 get_light_color() {
     light_color *= clamp01(
         rcp(0.02) * light_dir.y
     ); // fade away during day/night transition
-    light_color *= 1.0 - 0.25 * pulse(abs(light_dir.y), 0.15, 0.11);
 
-    return light_color;
+    return max0(light_color);
 }
 
 float get_skylight_boost() {
