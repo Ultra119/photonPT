@@ -12,7 +12,7 @@ uniform float sunAngle;
 void main() {
     // The weather field in BA has a different projection. Copy it exactly.
     cloud_map = texelFetch(colortex8, ivec2(gl_FragCoord.xy), 0);
-    if (light_dir.y <= 0.02 || length_squared(uv * 2.0 - 1.0) >= 1.0) {
+    if (light_dir.y <= 0.001 || length_squared(uv * 2.0 - 1.0) >= 1.0) {
         return;
     }
 

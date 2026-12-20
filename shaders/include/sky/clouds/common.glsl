@@ -121,10 +121,9 @@ float clouds_overcast_factor() {
     return clamp01(max(dry_overcast * 0.85, rainStrength));
 }
 
-// Physical overcast horizon mist driven by both diffuse skylight and
-// cloud-transmitted direct sun/moon light, desaturated like thick multi-scattered
-// stratus so dawn/sunset stays warm-taupe, midday stays silver-grey, and night
-// stays dark slate without a blue band.
+// Analytic under-cloud horizon mist fallback (used on frame 0 and offline
+// renders without colortex4). Attenuates direct sun scatter strongly through
+// thick overcast decks so rainy sunsets stay naturally neutral instead of orange.
 vec3 overcast_horizon_mist(
     vec3 sky_col,
     vec3 sun_col,
@@ -139,23 +138,20 @@ vec3 overcast_horizon_mist(
         * atmosphere_transmittance(
             max(active_light_dir.y, 0.02),
             clouds_params.geometry.x
-        );
-    cloud_direct = atmosphere_post_processing(cloud_direct) * active_light_col;
+        ) * active_light_col;
 
+    float overcast = clouds_overcast_factor();
+    float deck_direct_trans = exp(-4.5 * overcast);
     float day_blend = smoothstep(-0.04, 0.04, sun_dir.y);
-    float base_dir_scatter = mix(
-        mix(0.04, 0.085, day_blend),
-        0.025,
-        rainStrength
-    );
-    float dir_scatter = base_dir_scatter
+    float dir_scatter = mix(0.03, 0.06, day_blend) * deck_direct_trans
         * mix(0.85, 1.25, 0.5 + 0.5 * dot(ray_dir, active_light_dir))
         * smoothstep(-0.02, 0.15, active_light_dir.y);
 
-    vec3 mist = sky_col * (rcp(tau) * mix(0.50, 0.85, rainStrength))
-        + cloud_direct * (dir_scatter * rcp(tau));
-    float mist_luma = dot(mist, luminance_weights_rec2020);
-    return mix(vec3(mist_luma), mist, 0.45);
+    float sky_trans = mix(0.65, 0.35, rainStrength);
+    return max0(
+        sky_col * (rcp(tau) * sky_trans)
+        + cloud_direct * (dir_scatter * rcp(tau))
+    );
 }
 
 vec3 clouds_aerial_perspective(
@@ -232,13 +228,17 @@ vec3 clouds_aerial_perspective(
     float overcast_haze = clamp01(
         max(0.55 * smoothstep(0.55, 0.95, overcast), rainStrength)
     ) * below_clouds;
+#if defined CLOUDS_USE_SKY_MAP_HORIZON
+    vec3 overcast_mist = texelFetch(colortex4, ivec2(191, 3), 0).rgb;
+    if (any(isnan(overcast_mist)) || any(isinf(overcast_mist))
+        || max_of(overcast_mist) <= 1e-6) {
+        overcast_mist = overcast_horizon_mist(sky_color, sun_color, moon_color, ray_dir);
+    }
+#else
     vec3 overcast_mist
         = overcast_horizon_mist(sky_color, sun_color, moon_color, ray_dir);
-    aerial_sky = mix(
-        aerial_sky,
-        overcast_mist,
-        overcast_haze * mix(1.0, 0.9, time_sunrise + time_sunset)
-    );
+#endif
+    aerial_sky = mix(aerial_sky, overcast_mist, overcast_haze);
     air_transmittance
         = mix(air_transmittance, vec3(air_transmittance.x), 0.8 * overcast_haze);
 

@@ -153,16 +153,21 @@ vec3 sky_with_horizon_haze(vec3 ray_dir, vec3 atmosphere, float overcast) {
         max(0.85 * smoothstep(0.45, 0.90, overcast), rainStrength)
     ) * below_clouds;
     float horizon_gap = 1.0 - smoothstep(0.0, 0.10, max0(ray_dir.y));
-#if defined PROGRAM_DEFERRED0
-    vec3 overcast_horizon
-        = overcast_horizon_mist(ambient_color, sun_color, moon_color, ray_dir);
-#else
     vec3 overcast_horizon = texelFetch(colortex4, ivec2(191, 3), 0).rgb;
+    if (any(isnan(overcast_horizon)) || any(isinf(overcast_horizon))
+        || max_of(overcast_horizon) <= 1e-6) {
+#if defined PROGRAM_DEFERRED0
+        overcast_horizon = overcast_horizon_mist(
+            ambient_color, sun_color, moon_color, ray_dir
+        );
+#else
+        overcast_horizon = ambient_color * rcp(tau);
 #endif
+    }
     return mix(
         atmosphere,
         overcast_horizon,
-        overcast_haze * horizon_gap * mix(1.0, 0.9, time_sunrise + time_sunset)
+        overcast_haze * horizon_gap
     );
 }
 

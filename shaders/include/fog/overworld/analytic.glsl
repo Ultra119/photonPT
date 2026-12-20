@@ -98,6 +98,17 @@ mat2x3 air_fog_analytic(
     scattering += 2.0 * (rayleigh_scattering + mie_scattering) * isotropic_phase
         * air_fog_ambient_color();
 
+    vec2 sun_am_H = air_fog_falloff_half_life * rcp(log(2.0));
+    float y_mid = 0.5 * (ray_origin_world.y + min(ray_origin_world.y + ray_length * ray_direction_world.y, air_fog_volume_top));
+    vec2 sun_am_below = max0(air_fog_falloff_start - y_mid);
+    vec2 sun_am_above = max0(y_mid - air_fog_falloff_start);
+    vec2 sun_am = (sun_am_below + sun_am_H * exp2(-sun_am_above * rcp(air_fog_falloff_half_life)))
+        * (0.5 * OVERWORLD_FOG_INTENSITY) * rcp(max(light_dir.y, 0.04));
+    vec3 sun_fog_trans = exp(
+        -0.75 * (fog_params.rayleigh_scattering_coeff * sun_am.x
+                 + fog_params.mie_extinction_coeff * sun_am.y)
+    );
+
     for (int i = 0; i < 4; ++i) {
         float mie_phase = 0.7 * henyey_greenstein_phase(LoV, 0.5 * anisotropy)
             + 0.3 * henyey_greenstein_phase(LoV, -0.2 * anisotropy);
@@ -105,7 +116,7 @@ mat2x3 air_fog_analytic(
         scattering += scatter_amount
             * (rayleigh_scattering * isotropic_phase
                + mie_scattering * mie_phase)
-            * light_color * shadow;
+            * light_color * shadow * sun_fog_trans;
 
         scatter_amount *= 0.5;
         anisotropy *= 0.7;
@@ -115,9 +126,10 @@ mat2x3 air_fog_analytic(
     scattering *= max(skylight, eye_skylight);
     scattering *= clamp01(1.0 - blindness - darknessFactor);
 
-    // Artifically brighten fog in the early morning and evening (looks nice)
+    // Gently brighten clear-sky twilight fog (disabled in rain)
     float evening_glow
-        = 0.75 * linear_step(0.05, 1.0, exp(-300.0 * sqr(sun_dir.y + 0.02)));
+        = 0.75 * (1.0 - rainStrength)
+        * linear_step(0.05, 1.0, exp(-300.0 * sqr(sun_dir.y + 0.02)));
     scattering += scattering * evening_glow;
 
     return mat2x3(max0(scattering), max0(transmittance));

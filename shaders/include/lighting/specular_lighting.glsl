@@ -226,6 +226,9 @@ vec3 get_underwater_reflection_fallback(vec3 ray_dir, float skylight) {
     vec3 uw_ambient = ambient_color;
 #endif
     vec3 uw_light = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
+#if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
+    uw_light *= get_cloud_shadows_fast(colortex8, vec3(0.0));
+#endif
 
     float LoV = dot(ray_dir, light_dir);
     float phase = 0.7 * henyey_greenstein_phase(LoV, 0.45) + 0.3 * isotropic_phase;
