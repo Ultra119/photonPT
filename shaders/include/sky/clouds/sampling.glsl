@@ -12,15 +12,19 @@ vec4 read_clouds_and_aurora(vec2 uv, out float apparent_distance) {
     // settle to full native mip 0 once stationary Fibonacci accumulation kicks in.
     const float checkerboard_frames
         = float(CLOUDS_TEMPORAL_UPSCALING * CLOUDS_TEMPORAL_UPSCALING);
-    const float moving_lod = 0.22 * log2(float(CLOUDS_TEMPORAL_UPSCALING));
-    float settle = clamp01(pixel_age / max(checkerboard_frames * 2.0, 4.0));
+    const float moving_lod = 0.55 * log2(float(CLOUDS_TEMPORAL_UPSCALING));
+    float settle = smoothstep(
+        checkerboard_frames,
+        max(checkerboard_frames * 4.0, 8.0),
+        pixel_age
+    );
     float still_settle = smoothstep(
         float(CLOUDS_ACCUMULATION_LIMIT),
-        float(CLOUDS_ACCUMULATION_LIMIT) + 6.0,
+        float(CLOUDS_ACCUMULATION_LIMIT) + 12.0,
         pixel_age
     );
     float target_lod = mix(moving_lod, 0.0, still_settle);
-    float ld = mix(1.6, target_lod, dampen(settle));
+    float ld = mix(1.35, target_lod, settle);
 
     apparent_distance
         = min_of(textureGather(colortex12, uv * taau_render_scale, 0));
