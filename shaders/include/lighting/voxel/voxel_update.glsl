@@ -60,7 +60,7 @@ uint get_voxel_fixed_shape(uint block_id, out bool is_fixed_shape) {
     if (block_id == 5u || block_id == 7u || block_id == 8u || block_id == 11u
         || block_id == 13u || block_id == 17u
         || (block_id >= 19u && block_id <= 27u)
-        || block_id == 29u || block_id == 31u || block_id == 103u) {
+        || block_id == 29u || block_id == 103u) {
         return VOXEL_SHAPE_CUBE;
     }
     is_fixed_shape = false;
@@ -70,7 +70,9 @@ uint get_voxel_fixed_shape(uint block_id, out bool is_fixed_shape) {
 bool should_voxelize(uint block_id) {
     bool is_transparent_block = (block_id == 1u || block_id == 63u || block_id == 80u);
     bool is_emitter = voxel_emitter_id(block_id);
-    bool is_non_solid = (block_id == 2u || block_id == 3u || block_id == 4u || block_id == 14u || block_id == 15u || block_id == 58u);
+    bool is_non_solid = (block_id == 2u || block_id == 3u || block_id == 4u
+        || block_id == 14u || block_id == 15u || block_id == 58u
+        || block_id == 102u || block_id == 127u);
     bool is_stained_glass = (block_id >= 81u && block_id <= 96u);
 
     return (!is_non_solid || is_emitter || is_stained_glass)
@@ -268,7 +270,9 @@ void update_rt_voxel_grid(
         return;
     }
 
-    bool is_translucent = (block_id == 5u || block_id == 14u || block_id == 15u || (80u <= block_id && block_id <= 96u));
+    bool is_translucent = (block_id == 5u || block_id == 14u || block_id == 15u
+        || block_id == 31u || block_id == 126u
+        || (80u <= block_id && block_id <= 96u));
 
     vec2 sample_uv = (mid_tex_coord != vec2(0.0)) ? mid_tex_coord : tex_coord;
     vec4 tex_sample = textureLod(tex, sample_uv, 0.0);

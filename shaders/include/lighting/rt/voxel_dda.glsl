@@ -191,7 +191,8 @@ vec3 voxel_boundary_times(VoxelRay ray, ivec3 cell) {
 
 bool voxel_empty_for_transport(uint block_id) {
     return block_id <= 4u || block_id == 14u || block_id == 15u
-        || block_id == 58u || block_id == 80u;
+        || block_id == 58u || block_id == 80u
+        || block_id == 102u || block_id == 127u;
 }
 
 // Paper-thin wall/floor/ceiling decals (glow lichen) have zero physical edge
@@ -221,6 +222,7 @@ bool voxel_occludes_emitter_face(
     uint payload = texelFetch(grid, neighbor, 0).r;
     uint block_id = voxel_block_id(payload);
     if (voxel_empty_for_transport(block_id) || block_id == 5u
+        || block_id == 31u || block_id == 126u
         || (81u <= block_id && block_id <= 96u)
         || voxel_thin_plant_emitter(block_id)) {
         return false;
@@ -422,6 +424,9 @@ VoxelHit trace_voxel_segment(
                     bool glass = 81u <= block_id && block_id <= 96u;
                     bool leaf = block_id == 5u && mode != voxel_ray_ao
                         && max_of(result.transmittance) > 0.20;
+                    bool porous = (block_id == 31u || block_id == 126u)
+                        && mode != voxel_ray_ao
+                        && max_of(result.transmittance) > 0.15;
                     if (glass) {
                         if (mode != voxel_ray_ao) {
                             uint gshape = (payload >> 19u) & 15u;
@@ -455,6 +460,8 @@ VoxelHit trace_voxel_segment(
                         } else {
                             result.transmittance *= 0.76;
                         }
+                    } else if (porous) {
+                        result.transmittance *= (block_id == 31u) ? 0.50 : 0.40;
                     } else if (mode != voxel_ray_ao
                         || ((payload >> 31u) == 0u
                             ? (payload & (1u << 23u)) == 0u

@@ -218,11 +218,34 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color, EmitterBox 
             mat.is_solid = true;
             break;
 
-        // Solid weak SSS (10031: mangrove roots)
+        // Solid weak SSS (10031: mangrove roots, porous in DDA)
         case 31u:
             mat.albedo = (max_of(fallback_color) > 0.01) ? fallback_color : vec3(0.26, 0.20, 0.14);
             mat.roughness = 0.85;
-            mat.is_solid = true;
+            mat.is_solid = false;
+            mat.is_translucent = true;
+            break;
+
+        // Non-solid, non-SSS thin/cross/structural decor (10102: dripstone, scaffolding, pots)
+        case 102u:
+            mat.albedo = (max_of(fallback_color) > 0.01) ? fallback_color : vec3(0.55);
+            mat.roughness = 0.85;
+            mat.is_solid = false;
+            break;
+
+        // Porous copper grates (10126: pass-through attenuation in DDA)
+        case 126u:
+            mat.albedo = (max_of(fallback_color) > 0.01) ? fallback_color : vec3(0.60, 0.35, 0.25);
+            mat.roughness = 0.50;
+            mat.is_solid = false;
+            mat.is_translucent = true;
+            break;
+
+        // Non-solid sculk vein decal (10127)
+        case 127u:
+            mat.albedo = clamp(fallback_color, vec3(0.05), vec3(0.35));
+            mat.roughness = 0.80;
+            mat.is_solid = false;
             break;
 
         // Redstone logic components and wire

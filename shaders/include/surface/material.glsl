@@ -144,6 +144,11 @@ Material material_from(
     inout vec2 light_levels
 ) {
     material_mask = emitter_palette_id(material_mask);
+    if (material_mask == 126u) {
+        material_mask = 28u; // Copper grates keep copper specular
+    } else if (material_mask == 127u) {
+        material_mask = 46u; // Sculk veins keep dim sculk glow
+    }
     vec3 block_pos = fract(world_pos);
 
     // Create material with default values
