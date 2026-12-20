@@ -17,9 +17,9 @@ const float snow_fog_start = 0.5;
 const float snow_fog_density = 1.0;
 const vec3 snow_fog_color = from_srgb(vec3(0.957, 0.988, 0.988)) * 0.3;
 
-const float cave_fog_start = 1.0;
-const float cave_fog_density = 0.0033;
-const vec3 cave_fog_color = vec3(0.033);
+const float cave_fog_start = 4.0;
+const float cave_fog_density = 0.0045;
+const vec3 cave_fog_tint = vec3(0.78, 0.88, 1.0) * rec709_to_working_color;
 
 const float nether_fog_start = 0.0;
 const float nether_fog_density = 0.01 * NETHER_FOG_INTENSITY;
@@ -62,6 +62,19 @@ float border_fog(vec3 scene_pos, vec3 world_dir) {
 vec4 common_fog(float view_dist, const bool sky) {
     vec4 fog = vec4(vec3(0.0), 1.0);
 
+#if defined WORLD_OVERWORLD && defined CAVE_FOG
+    float cave_fog = spherical_fog(
+        view_dist,
+        cave_fog_start,
+        cave_fog_density * biome_cave * float(!sky && isEyeInWater == 0)
+    );
+    vec3 cave_fog_color = cave_fog_tint
+        * (0.008 * CAVE_LIGHTING_I * (1.0 - 0.7 * darknessFactor)
+           + 0.004 * nightVision);
+    fog.rgb += cave_fog_color - cave_fog_color * cave_fog;
+    fog.a *= cave_fog;
+#endif
+
     // Lava fog
     float lava_fog = spherical_fog(
         view_dist,
@@ -101,17 +114,6 @@ vec4 common_fog(float view_dist, const bool sky) {
         ),
         darknessFactor
     );
-
-#if defined WORLD_OVERWORLD && defined CAVE_FOG
-    // Cave fog
-    float cave_fog = spherical_fog(
-        view_dist,
-        cave_fog_start,
-        cave_fog_density * biome_cave * float(!sky)
-    );
-    fog.rgb += cave_fog_color - cave_fog_color * cave_fog;
-    fog.a *= cave_fog;
-#endif
 
 #if defined WORLD_NETHER
     // Nether fog
@@ -154,7 +156,7 @@ float common_fog_alpha(float view_dist, bool sky) {
     fog *= spherical_fog(
         view_dist,
         cave_fog_start,
-        cave_fog_density * biome_cave * float(!sky)
+        cave_fog_density * biome_cave * float(!sky && isEyeInWater == 0)
     ); // Cave fog
 #endif
 
