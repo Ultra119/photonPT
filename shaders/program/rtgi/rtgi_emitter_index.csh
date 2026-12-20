@@ -56,7 +56,8 @@ bool emitter_cell_buried(ivec3 cell, EmitterBox box) {
         }
         uint p = imageLoad(voxel_img, nb).r;
         uint bid = voxel_block_id(p);
-        if (bid <= 5u || bid == 14u || bid == 15u || bid == 58u || bid == 80u
+        if (bid <= 5u || bid == 14u || bid == 15u || bid == 31u || bid == 58u
+            || bid == 80u || bid == 102u || bid == 126u || bid == 127u
             || (81u <= bid && bid <= 96u)
             || voxel_thin_plant_emitter(bid)) {
             return false;
