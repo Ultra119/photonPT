@@ -477,7 +477,12 @@ void main() {
 
             // Calculate distant shadows
             if (shadow_distance_fade >= eps) {
+                float NoL_flat = dot(flat_normal, light_dir);
 #ifdef SHADOW_SSRT
+                bool is_thin_plant = material_mask == 2u || material_mask == 3u
+                    || material_mask == 4u || material_mask == 14u
+                    || material_mask == 15u || material_mask == 37u
+                    || material_mask == 59u;
                 shadow_distant = get_screen_space_shadows(
                     uv,
                     position_view,
@@ -486,12 +491,17 @@ void main() {
                     depth_lod,
 #endif
                     light_levels.y,
+                    NoL_flat,
                     material.sss_amount > eps,
+                    is_thin_plant,
                     sss_depth_distant
                 );
 #else
                 shadow_distant = get_lightmap_shadows(light_levels.y);
 #endif
+                if (NoL_flat < 1e-3) {
+                    shadow_distant = 0.0;
+                }
             }
 
             shadows = mix(

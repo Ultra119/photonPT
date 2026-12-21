@@ -70,7 +70,7 @@ vec2 blocker_search(
     const int base_blocker_steps = 8;
 #endif
     int step_count = has_sss
-        ? SSS_STEPS
+        ? (steps_override > 0 ? min(SSS_STEPS, steps_override + 1) : SSS_STEPS)
         : (steps_override > 0 ? steps_override : base_blocker_steps);
 
     float ref_z = shadow_clip_pos.z * (SHADOW_DEPTH_SCALE * 0.5) + 0.5;
@@ -190,7 +190,7 @@ vec3 shadow_pcf(
     float penumbra_size,
     float dither,
     int steps_override,
-    bool use_color_caustics
+    float color_caustics_weight
 ) {
     // Match the shadow distortion Jacobian so the anti-aliasing floor spans
     // ~1.4 shadow texels in both radial and tangential directions at all
@@ -235,13 +235,14 @@ vec3 shadow_pcf(
     int step_count = steps_override > 0 ? steps_override : default_pcf_steps;
 
     float opaque_sum = 0.0;
-    vec3 shadow_sum = vec3(0.0);
 #if defined SHADOW_COLOR || defined WATER_CAUSTICS
-    float water_depth_sum = 0.0;
-    float water_hit_weight = 0.0;
+    vec2 color_uv = vec2(0.0);
+    float color_tap_z = 0.0;
+    bool has_color_tap = false;
+    int color_pick = min(int(dither * float(step_count)), step_count - 1);
 #endif
 
-    // Combine opaque visibility and transmittance per tap (avg(V * T)); cap
+    // Keep the PCF inner loop purely on hardware-compared shadowtex1; cap
     // uphill slope bias strictly below 1-block roof/wall thickness.
     for (int i = 0; i < step_count; ++i) {
         vec2 offset
@@ -262,56 +263,56 @@ vec3 shadow_pcf(
         opaque_sum += vis;
 
 #if defined SHADOW_COLOR || defined WATER_CAUSTICS
-        vec3 color = vec3(1.0);
-        if (use_color_caustics && vis > eps && in_bounds) {
-            ivec2 texel = clamp(
-                ivec2(uv * shadow_map_res),
-                ivec2(0),
-                ivec2(shadow_map_res - 1)
-            );
-
-            float depth = texelFetch(shadowtex0, texel, 0).x;
-            if (depth < tap_z) {
-                vec4 sc = texelFetch(shadowcolor0, texel, 0);
-                if (sc.a > 0.5) {
-                    float water_depth = max0(tap_z - depth) * depth_to_world;
-                    vec3 water_ext = sc.rgb * 2.0 + vec3(WATER_SCATTERING);
-                    color = exp(-water_ext * water_depth);
-                    water_depth_sum += vis * water_depth;
-                    water_hit_weight += vis;
-                }
-#ifdef SHADOW_COLOR
-                else {
-                    color = 4.0 * sc.rgb;
-                }
-#endif
-            }
+        if (color_caustics_weight > eps && vis > eps && in_bounds
+            && (!has_color_tap || i == color_pick)) {
+            color_uv = uv;
+            color_tap_z = tap_z;
+            has_color_tap = true;
         }
-        shadow_sum += vis * color;
-#else
-        shadow_sum += vec3(vis);
 #endif
     }
 
-    float rcp_steps = rcp(float(step_count));
-    float avg_opaque = opaque_sum * rcp_steps;
+    float avg_opaque = opaque_sum * rcp(float(step_count));
     if (avg_opaque <= eps) {
         return vec3(0.0);
     }
 
-    vec3 avg_shadow = shadow_sum * rcp_steps;
+    vec3 avg_shadow = vec3(avg_opaque);
 
-#ifdef WATER_CAUSTICS
-    // Evaluate projected caustics once per sunlit underwater pixel (outside PCF).
-    if (use_color_caustics && water_hit_weight > eps) {
-        float avg_water_depth = water_depth_sum / water_hit_weight;
-        float water_frac = clamp01(water_hit_weight / max(opaque_sum, eps));
-        vec3 caustics = get_projected_water_caustics(
-            world_pos,
-            light_dir,
-            avg_water_depth
+#if defined SHADOW_COLOR || defined WATER_CAUSTICS
+    // Single STBN-selected translucent/water check per lit pixel (guaranteed
+    // non-opaque tap), avoiding 4..6x shadowtex0 fetches on dry opaque terrain.
+    if (color_caustics_weight > eps && has_color_tap) {
+        ivec2 texel = clamp(
+            ivec2(color_uv * shadow_map_res),
+            ivec2(0),
+            ivec2(shadow_map_res - 1)
         );
-        avg_shadow *= mix(vec3(1.0), caustics, water_frac);
+        float depth = texelFetch(shadowtex0, texel, 0).x;
+        if (depth < color_tap_z) {
+            vec4 sc = texelFetch(shadowcolor0, texel, 0);
+            if (sc.a > 0.5) {
+                float water_depth = max0(color_tap_z - depth) * depth_to_world;
+                vec3 water_ext = sc.rgb * 2.0 + vec3(WATER_SCATTERING);
+                vec3 water_trans = exp(-water_ext * water_depth);
+#ifdef WATER_CAUSTICS
+                vec3 caustics = get_projected_water_caustics(
+                    world_pos,
+                    light_dir,
+                    water_depth
+                );
+                vec3 water_mod = water_trans * mix(vec3(1.0), caustics, color_caustics_weight);
+#else
+                vec3 water_mod = water_trans;
+#endif
+                avg_shadow *= mix(vec3(1.0), water_mod, color_caustics_weight);
+            }
+#ifdef SHADOW_COLOR
+            else {
+                avg_shadow *= mix(vec3(1.0), 4.0 * sc.rgb, color_caustics_weight);
+            }
+#endif
+        }
     }
 #endif
 
@@ -371,9 +372,9 @@ vec3 get_filtered_shadows_core(
                 ivec2(shadow_map_res - 1)
             );
             float depth0 = texelFetch(shadowtex0, texel, 0).x;
-            float far_depth_to_world
-                = 2.0 * abs(shadowProjectionInverse[2].z) * rcp(SHADOW_DEPTH_SCALE);
-            sss_depth = max0(shadow_screen_pos.z - depth0) * far_depth_to_world;
+            float far_sss_scale
+                = abs(shadowProjectionInverse[2].z) * rcp(SHADOW_DEPTH_SCALE);
+            sss_depth = max0(shadow_screen_pos.z - depth0) * far_sss_scale;
         }
         if (NoL < 1e-3) {
             return vec3(0.0);
@@ -385,7 +386,8 @@ vec3 get_filtered_shadows_core(
     }
 
     bool is_mid_tier = scene_dist_sq >= sqr(64.0);
-    bool use_color_caustics = scene_dist_sq < sqr(96.0);
+    float color_caustics_weight
+        = 1.0 - smoothstep(sqr(80.0), sqr(128.0), scene_dist_sq);
 
     // Exact shadow-screen depth slope dz/d(shadow_clip_xy) along the receiver
     // plane so uphill PCF / blocker taps never self-shadow grazing walls.
@@ -506,7 +508,7 @@ vec3 get_filtered_shadows_core(
                 ivec2(shadow_map_res - 1)
             );
             float depth0 = texelFetch(shadowtex0, texel, 0).x;
-            sss_depth = max0(shadow_screen_pos.z - depth0) * depth_to_world;
+            sss_depth = max0(shadow_screen_pos.z - depth0) * (0.5 * depth_to_world);
         }
         if (NoL < 1e-3) {
             return vec3(0.0);
@@ -550,7 +552,7 @@ vec3 get_filtered_shadows_core(
         penumbra_size,
         dither_pair.y,
         effective_pcf_steps,
-        use_color_caustics
+        color_caustics_weight
     );
 #else
     vec3 shadow = shadow_basic(shadow_screen_pos, world_pos, depth_to_world);
