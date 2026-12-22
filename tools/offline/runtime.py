@@ -36,12 +36,14 @@ class Renderer:
     """One context per invocation. A suite compiles once and reuses its textures."""
 
     def __init__(self, source):
-        os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+        if os.environ.get("PHOTON_GPU", "0") != "1":
+            os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
         self.ctx = gl.create_standalone_context(backend="egl", require=430)
         self.name = self.ctx.info["GL_RENDERER"]
         self.program = self.ctx.compute_shader(source)
         self.textures = {}
         self.output = None
+        self.accum = None
 
     def uniforms(self, **values):
         for name, value in values.items():
@@ -68,7 +70,7 @@ class Renderer:
         self.uniforms(**{name: unit})
         return tex
 
-    def dispatch(self, count, **uniforms):
+    def dispatch(self, count, read=True, **uniforms):
         """Read one vec4 per invocation from binding 0, with 64-wide workgroups."""
         size = ((count + 63) // 64) * 64
         if self.output is None or self.output.size < size * 16:
@@ -79,9 +81,27 @@ class Renderer:
         self.uniforms(**uniforms)
         self.program.run(group_x=size // 64)
         self.ctx.memory_barrier()
+        if not read:
+            return None
         values = np.frombuffer(self.output.read(count * 16), dtype="f4").reshape(count, 4)
         if not np.isfinite(values).all():
             raise ValueError("Non-finite shader output")
+        return values
+
+    def zero_accum(self, count):
+        """Allocate and zero a vec4 accumulation SSBO bound at binding 1."""
+        size = ((count + 63) // 64) * 64
+        if self.accum is None or self.accum.size < size * 16:
+            if self.accum is not None:
+                self.accum.release()
+            self.accum = self.ctx.buffer(reserve=size * 16)
+            self.accum.bind_to_storage_buffer(1)
+        self.accum.clear()
+
+    def read_accum(self, count):
+        values = np.frombuffer(self.accum.read(count * 16), dtype="f4").reshape(count, 4)
+        if not np.isfinite(values).all():
+            raise ValueError("Non-finite shader accumulation")
         return values
 
     def close(self):
@@ -89,5 +109,7 @@ class Renderer:
             tex.release()
         if self.output is not None:
             self.output.release()
+        if self.accum is not None:
+            self.accum.release()
         self.program.release()
         self.ctx.release()

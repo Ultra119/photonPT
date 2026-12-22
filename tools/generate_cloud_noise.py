@@ -1,15 +1,15 @@
 """Generate seamless 3D volumetric cloud noise textures for Photon PT/RT.
 
-Outputs:
+Nubis^3-inspired channel layout (Jendersie/Schneider/Hillaire physical pipeline):
   shaders/image/cloud_shape.dat   (128x128x128 RGBA8, 8.0 MiB)
-    R: Cohesive Perlin-Worley macro convective body (rounded buoyant turrets)
-    G: Hemispherical inverted Worley FBM large domes (periods 6, 12, 24)
-    B: Hemispherical inverted Worley FBM medium florets (periods 12, 24, 48)
-    A: Hemispherical inverted Worley FBM tight popcorn (periods 24, 48)
+    R: Cohesive Perlin-Worley macro body (smooth buoyant convective volumes)
+    G: Billowy Low  — Nubis Alligator-style erosion (high = dent, periods 6,12,24)
+    B: Billowy High — crisp upper-dome florets (high = dent, periods 12,24,48)
+    A: Wispy Low    — Curly-Alligator (3D curl-warped inverted Worley, high = tear)
 
-  shaders/image/cloud_detail.dat  (64x64x64 RGBA8, 1.0 MiB)
+  shaders/image/cloud_detail.dat  (128x128x128 RGBA8, 8.0 MiB)
     RGB: Divergence-free 3D curl noise packed into [0, 1] (0.5 + 0.5 * curl)
-    A:   High-frequency hemispherical Worley FBM (periods 6, 12, 24)
+    A:   High-frequency Alligator/Worley erosion (high = fine billow dent, 6,12,24,48)
 """
 
 from pathlib import Path
@@ -135,16 +135,69 @@ def normalize_percentile(arr: np.ndarray, lo: float = 0.2, hi: float = 99.8) -> 
     return np.clip((arr - a) / max(b - a, 1e-6), 0.0, 1.0).astype(np.float32)
 
 
+def periodic_curl_3d(
+    size: int,
+    periods: tuple[int, ...],
+    weights: tuple[float, ...],
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Seamless divergence-free 3D curl field normalized to roughly [-1, 1]."""
+    psi_x = periodic_perlin_fbm_3d(size, periods, weights, rng)
+    psi_y = periodic_perlin_fbm_3d(size, periods, weights, rng)
+    psi_z = periodic_perlin_fbm_3d(size, periods, weights, rng)
+
+    def dz(f): return 0.5 * (np.roll(f, -1, axis=0) - np.roll(f, 1, axis=0))
+    def dy(f): return 0.5 * (np.roll(f, -1, axis=1) - np.roll(f, 1, axis=1))
+    def dx(f): return 0.5 * (np.roll(f, -1, axis=2) - np.roll(f, 1, axis=2))
+
+    cx = dy(psi_z) - dz(psi_y)
+    cy = dz(psi_x) - dx(psi_z)
+    cz = dx(psi_y) - dy(psi_x)
+
+    div = dx(cx) + dy(cy) + dz(cz)
+    print(f"  curl ({size}^3) max |div| = {np.max(np.abs(div)):.2e}")
+
+    curl = np.stack([cx, cy, cz], axis=-1)
+    scale = np.percentile(np.abs(curl), 99.6)
+    return np.clip(curl / max(scale, 1e-6), -1.0, 1.0).astype(np.float32)
+
+
+def sample_periodic_trilinear(vol: np.ndarray, z: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Periodic trilinear sampling of a (N, N, N) float32 array at grid coordinates."""
+    n = vol.shape[0]
+    z0 = np.floor(z).astype(np.int32)
+    y0 = np.floor(y).astype(np.int32)
+    x0 = np.floor(x).astype(np.int32)
+    fz = (z - z0).astype(np.float32)
+    fy = (y - y0).astype(np.float32)
+    fx = (x - x0).astype(np.float32)
+    z0 %= n; y0 %= n; x0 %= n
+    z1 = (z0 + 1) % n; y1 = (y0 + 1) % n; x1 = (x0 + 1) % n
+
+    c000 = vol[z0, y0, x0]; c001 = vol[z0, y0, x1]
+    c010 = vol[z0, y1, x0]; c011 = vol[z0, y1, x1]
+    c100 = vol[z1, y0, x0]; c101 = vol[z1, y0, x1]
+    c110 = vol[z1, y1, x0]; c111 = vol[z1, y1, x1]
+
+    c00 = c000 + fx * (c001 - c000)
+    c01 = c010 + fx * (c011 - c010)
+    c10 = c100 + fx * (c101 - c100)
+    c11 = c110 + fx * (c111 - c110)
+
+    c0 = c00 + fy * (c01 - c00)
+    c1 = c10 + fy * (c11 - c10)
+    return (c0 + fz * (c1 - c0)).astype(np.float32)
+
+
 def generate_shape_volume(size: int = 128, seed: int = 20261213) -> np.ndarray:
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
 
-    # Channel R: Cohesive Perlin-Worley macro convective body.
-    # Eroding cohesive Perlin FBM by hemispherical Worley domes sculpts massive
-    # rounded convective turrets and deep canyons while keeping zero detached
-    # floating spheres in clear air.
+    # Channel R: Cohesive Perlin-Worley macro convective body (1 = dense core).
+    # Smooth Perlin FBM dilated gently by broad Worley lobes produces connected
+    # buoyant cloud massifs without isolated floating spheres.
     perlin_lo = periodic_perlin_fbm_3d(
-        size, (4, 8, 16, 32), (0.50, 0.28, 0.14, 0.08), rng
+        size, (4, 8, 16), (0.56, 0.30, 0.14), rng
     )
     perlin_n = normalize_percentile(perlin_lo, 0.4, 99.6)
 
@@ -156,14 +209,34 @@ def generate_shape_volume(size: int = 128, seed: int = 20261213) -> np.ndarray:
     w24 = periodic_worley_3d(size, 24, rng)
     w48 = periodic_worley_3d(size, 48, rng)
 
-    w_macro = normalize_percentile(0.56 * w4 + 0.30 * w8 + 0.14 * w16, 0.3, 99.7)
-    r = normalize_percentile(perlin_n - 0.46 * (1.0 - w_macro), 0.5, 99.5)
+    w_macro = normalize_percentile(0.58 * w4 + 0.28 * w8 + 0.14 * w16, 0.3, 99.7)
+    # Nubis/HZD Perlin-Worley dilation: broad Worley lifts Perlin into plump domes
+    r = normalize_percentile(0.68 * perlin_n + 0.32 * w_macro, 0.5, 99.5)
 
-    # G, B, A: Nested hemispherical cauliflower octaves (max period 48 on 128^3
-    # keeps >=2.67 texels/cell so trilinear filtering preserves razor-crisp domes)
-    g = normalize_percentile(0.58 * w6 + 0.28 * w12 + 0.14 * w24, 0.2, 99.8)
-    b = normalize_percentile(0.56 * w12 + 0.30 * w24 + 0.14 * w48, 0.2, 99.8)
-    a = normalize_percentile(0.60 * w24 + 0.40 * w48, 0.2, 99.8)
+    # Channels G & B: Nubis^3 Alligator-style billowy erosion fields for ValueErosion
+    # (0 = smooth plump dome apex, 1 = sharp pinched cleft; mean ~0.38).
+    # Max period 48 on 128^3 keeps >=2.67 texels/cell for razor-crisp domes.
+    billow_lo_solid = normalize_percentile(0.58 * w6 + 0.28 * w12 + 0.14 * w24, 0.2, 99.8)
+    billow_hi_solid = normalize_percentile(0.56 * w12 + 0.30 * w24 + 0.14 * w48, 0.2, 99.8)
+    g = np.clip(np.power(1.0 - billow_lo_solid, 1.35), 0.0, 1.0).astype(np.float32)
+    b = np.clip(np.power(1.0 - billow_hi_solid, 1.35), 0.0, 1.0).astype(np.float32)
+
+    # Channel A: Nubis^3 Curly-Alligator wispy erosion field (surface-detail.md §2.3).
+    # Curl-advected Worley stretched and powered so wisps stay sparse (mean ~0.15,
+    # std ~0.18) with long fibrous tears for undersides and leeward fringes.
+    curl_wisp = periodic_curl_3d(size, (4, 8, 16), (0.58, 0.28, 0.14), rng)
+    base_idx = np.arange(size, dtype=np.float32)
+    gz, gy, gx = np.meshgrid(base_idx, base_idx, base_idx, indexing="ij")
+    amp = 0.065 * size  # ~8.3 texels periodic curl swirl
+    wz = gz + curl_wisp[..., 2] * amp
+    wy = gy + curl_wisp[..., 1] * amp
+    wx = gx + curl_wisp[..., 0] * amp
+
+    wisp_src = normalize_percentile(0.54 * w6 + 0.32 * w12 + 0.14 * w24, 0.2, 99.8)
+    wisp_warped = sample_periodic_trilinear(wisp_src, wz, wy, wx)
+    # Invert so dome interiors stay solid (0) and curled ridges tear wisps (up to 1)
+    a = np.clip((1.0 - wisp_warped - 0.18) / 0.72, 0.0, 1.0)
+    a = np.power(a, 2.2).astype(np.float32)
 
     vol = np.stack([r, g, b, a], axis=-1)
     dt = time.perf_counter() - t0
@@ -174,38 +247,26 @@ def generate_shape_volume(size: int = 128, seed: int = 20261213) -> np.ndarray:
     return np.clip(np.round(vol * 255.0), 0, 255).astype(np.uint8)
 
 
-def generate_detail_volume(size: int = 64, seed: int = 20261214) -> np.ndarray:
+def generate_detail_volume(size: int = 128, seed: int = 20261214) -> np.ndarray:
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
 
-    # 3 independent periodic vector-potential components for divergence-free 3D curl
-    psi_x = periodic_perlin_fbm_3d(size, (4, 8, 16), (0.60, 0.28, 0.12), rng)
-    psi_y = periodic_perlin_fbm_3d(size, (4, 8, 16), (0.60, 0.28, 0.12), rng)
-    psi_z = periodic_perlin_fbm_3d(size, (4, 8, 16), (0.60, 0.28, 0.12), rng)
+    curl = periodic_curl_3d(size, (4, 8, 16, 32), (0.60, 0.26, 0.11, 0.03), rng)
+    curl_packed = np.clip(0.5 + 0.5 * curl, 0.0, 1.0).astype(np.float32)
 
-    # Periodic central differences (axes: 0=z, 1=y, 2=x)
-    def dz(f): return 0.5 * (np.roll(f, -1, axis=0) - np.roll(f, 1, axis=0))
-    def dy(f): return 0.5 * (np.roll(f, -1, axis=1) - np.roll(f, 1, axis=1))
-    def dx(f): return 0.5 * (np.roll(f, -1, axis=2) - np.roll(f, 1, axis=2))
+    # Keep the large lobes. Warp the finer creases along the periodic curl
+    # field, limiting the highest band to 48 cells (2.67 texels per cell).
+    body = worley_fbm_3d(size, (6, 12), (0.66, 0.34), rng)
+    fine = worley_fbm_3d(size, (24, 48), (0.65, 0.35), rng)
+    z, y, x = np.ogrid[:size, :size, :size]
+    warp = curl * (0.018 * size)
+    wisps = sample_periodic_trilinear(
+        fine, z + warp[..., 2], y + warp[..., 1], x + warp[..., 0]
+    )
+    fine_solid = normalize_percentile(0.62 * body + 0.24 * fine + 0.14 * wisps)
+    fine_erode = np.clip(np.power(1.0 - fine_solid, 1.35), 0.0, 1.0).astype(np.float32)
 
-    cx = dy(psi_z) - dz(psi_y)
-    cy = dz(psi_x) - dx(psi_z)
-    cz = dx(psi_y) - dy(psi_x)
-
-    # Verify divergence-free property
-    div = dx(cx) + dy(cy) + dz(cz)
-    print(f"  curl max |div| = {np.max(np.abs(div)):.2e}")
-
-    curl = np.stack([cx, cy, cz], axis=-1)
-    scale = np.percentile(np.abs(curl), 99.6)
-    curl_packed = np.clip(0.5 + 0.5 * (curl / max(scale, 1e-6)), 0.0, 1.0).astype(np.float32)
-
-    # Channel A: High-frequency hemispherical Worley FBM (periods 6, 12, 24 on
-    # 64^3 keep >=2.67 texels/cell for crisp boiling cauliflower florets)
-    fine_worley = worley_fbm_3d(size, (6, 12, 24), (0.56, 0.30, 0.14), rng)
-    fine_worley = normalize_percentile(fine_worley, 0.2, 99.8)
-
-    vol = np.concatenate([curl_packed, fine_worley[..., None]], axis=-1)
+    vol = np.concatenate([curl_packed, fine_erode[..., None]], axis=-1)
     dt = time.perf_counter() - t0
     print(f"cloud_detail ({size}^3 RGBA8) generated in {dt:.2f}s")
     for idx, name in enumerate("RGBA"):
@@ -235,7 +296,7 @@ def main() -> None:
     (OUT_DIR / "cloud_shape.dat.mcmeta").write_text(MCMETA, encoding="utf-8")
     print(f"Wrote {shape_path} ({shape_path.stat().st_size:,} bytes)")
 
-    detail = generate_detail_volume(64)
+    detail = generate_detail_volume()
     verify_wrap(detail, "cloud_detail")
     detail_path = OUT_DIR / "cloud_detail.dat"
     detail.tofile(detail_path)

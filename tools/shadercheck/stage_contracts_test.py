@@ -179,7 +179,15 @@ def test_shader_contracts() -> list[str]:
     if "shadow_sum += vis * color;" not in pcss:
         failures.append("I14: shadow_pcf must combine visibility and colored transmission per tap")
     ssrt = read("include/lighting/shadows/ssrt.glsl")
-    if "ray_box_exit_unit" not in ssrt or "vec3 exit_pos = ray_origin_view;" in ssrt:
+    # The reciprocal-depth marcher clips in screen XY before applying its Z limit.
+    screen_clip = all(expr in ssrt for expr in (
+        "box_target = step(vec2(0.0), dir_xy)",
+        "active_axis = greaterThan(abs(dir_xy), vec2(eps))",
+        "safe_dir = mix(vec2(1.0), dir_xy, active_axis)",
+        "mix(vec2(1e6), (box_target - ray_origin_screen.xy) / safe_dir, active_axis)",
+        "ray_length = max0(min_of(box_dist))",
+    ))
+    if not screen_clip or re.search(r"\bexit_pos\s*=\s*ray_origin_view\b", ssrt):
         failures.append("I14: ssrt box exit or exit_pos domain bug remains")
 
     # TAA: no double Reinhard in neighborhood_clipping, proper RENDERTARGETS order.
@@ -191,7 +199,10 @@ def test_shader_contracts() -> list[str]:
 
     # Clouds: smooth disocclusion fallback, no history.z blue corruption, D3 always writes cloud occluder depth.
     d2 = read("program/d2_clouds_upscaling.fsh")
-    if "history.z = ambient_scattering;" in d2 or "current_smooth" not in d2:
+    reset = re.search(r"if\s*\(disocclusion\)\s*\{([^{}]*)\}", d2)
+    if (not reset or "history = spatial_smooth;" not in reset[1]
+            or "history_data = vec3(apparent_distance, 0.0, ambient_scattering);" not in reset[1]
+            or "history.z = ambient_scattering;" in d2):
         failures.append("Clouds: d2_clouds_upscaling must use smooth fallback and write history_data.z on disocclusion")
     d3 = read("program/d3_ao.fsh")
     if d3.find("ambient_history_data.x =") > d3.find("if (RT_AO_STRENGTH <= 0.0"):

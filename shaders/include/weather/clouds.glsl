@@ -302,7 +302,9 @@ CloudsParameters get_clouds_parameters() {
     float convective = profile.towers.x;
     float anvil = profile.towers.y;
     float threshold = profile.towers.z;
-    float wind_shear = (0.14 + 0.12 * anvil) * sqr(weather.wind);
+    // Gentle vertical wind shear so cumulus rise calmly upward rather than
+    // collapsing into diagonal sheared ridges.
+    float wind_shear = (0.09 + 0.11 * anvil) * mix(0.25, 1.0, sqr(weather.wind));
 
     // A single conservative bound for camera, sky map and shadow marches.
     float tower_height = CLOUDS_ANVIL_HEIGHT * convective;
@@ -315,7 +317,7 @@ CloudsParameters get_clouds_parameters() {
     params.convection = vec4(convective, anvil, profile.body.z, wind_shear);
     float streets = clamp01(
         max(
-            smoothstep(0.28, 0.82, weather.wind) * development,
+            0.35 * smoothstep(0.58, 0.94, weather.wind) * development,
             profile.pattern.z * (0.45 + 0.55 * development)
         )
     );
@@ -327,13 +329,19 @@ CloudsParameters get_clouds_parameters() {
         pack_cloud_morph(vec4(profile.layers.xy, profile.extra))
     );
 
-    float extinction = mix(0.072, 0.044, stratus) * profile.body.y
+    // Physical extinction (~0.054-0.058 m^-1 for daytime cumulus cores,
+    // ~0.056-0.068 m^-1 for thick nimbostratus/storm decks) paired with fine
+    // adaptive initial steps (12-18 m) gives crisp optical surfaces and realistic
+    // multi-scattered whiteness (tau ~ 35-70 in cumulus, tau ~ 80-120 in rain).
+    float extinction = mix(0.055, 0.050, stratus) * profile.body.y
         * CLOUDS_VOLUMETRIC_DENSITY;
     float wind_torn = linear_step(0.62, 0.90, weather.wind) * (1.0 - stratus);
     float detail = profile.body.w * CLOUDS_VOLUMETRIC_DETAIL_STRENGTH;
     // Surface smoothness in profile.form.z now drives the smooth-vs-crisp detail
     // balance universally across all weather types instead of tying it to stratus.
-    float micro_detail = 0.36 * (1.0 + 0.22 * wind_torn) * detail;
+    // Keep a fine erosion band even in the low-detail rain profiles.
+    float micro_detail = 0.44 * (1.0 + 0.22 * wind_torn)
+        * max(detail, 0.62 * stratus * CLOUDS_VOLUMETRIC_DETAIL_STRENGTH);
     params.optics = vec4(
         extinction,
         pack_cloud_morph(profile.form),

@@ -2,16 +2,66 @@
 // The adapter selects the normalized colortex8 format from the pack.
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) buffer Output { vec4 pixels[]; };
+layout(std430, binding = 1) buffer Accum { vec4 accum[]; };
 uniform int stage_id, samples;
 uniform ivec2 resolution;
 uniform vec2 reference_camera;
 uniform float half_width, exposure;
 uniform vec3 forward, right, up;
 uniform sampler2D cloud_seeds;
+uniform float grid_extent_m;
+uniform int grid_size;
 
 void main() {
     setup_clouds();
     int i = int(gl_GlobalInvocationID.x);
+    if (stage_id == 8) {
+        // Eye heights in blocks for the current weather and shader settings.
+        if (i == 0) pixels[0] = vec4(
+            SEA_LEVEL + (troposphere_bottom() - planet_radius) / CLOUDS_SCALE,
+            SEA_LEVEL + (clouds_params.geometry.x - planet_radius) / CLOUDS_SCALE,
+            CLOUDS_SCALE, clouds_base_relief
+        );
+        return;
+    }
+    if (stage_id == 6) {
+        // 3D column geometry probe across a grid_size x grid_size horizontal grid
+        // spanning [-grid_extent_m/2, +grid_extent_m/2]^2 in atmospheric metres.
+        // Output per column: (z_base_norm, z_top_norm, max_density, coverage).
+        if (i >= grid_size * grid_size) return;
+        ivec2 gx = ivec2(i % grid_size, i / grid_size);
+        vec2 rel = ((vec2(gx) + 0.5) / float(grid_size) - 0.5) * grid_extent_m;
+        float max_depth = troposphere_max_depth();
+        const int NZ = 48;
+        float z_base = 2.0;
+        float z_top = -1.0;
+        float max_d = 0.0;
+        vec2 col0 = troposphere_column(rel);
+        for (int k = 0; k < NZ; ++k) {
+            float hn = (float(k) + 0.5) / float(NZ);
+            float h = hn * max_depth;
+            vec3 pos = vec3(rel.x, h, rel.y);
+            vec2 shear, column;
+            if (!troposphere_is_empty(pos, h, shear, column)) {
+                vec4 bf;
+                float hf, ab, af, ct, cr;
+                float d = clouds_troposphere_density(
+                    pos, h, shear, column, 0.0,
+                #ifdef CLOUDS_BASE_LIFT
+                    troposphere_base_lift(pos.xz),
+                #endif
+                    hf, ab, af, ct, cr, bf
+                );
+                if (d > 0.01) {
+                    z_base = min(z_base, hn);
+                    z_top = max(z_top, hn);
+                    max_d = max(max_d, d);
+                }
+            }
+        }
+        pixels[i] = vec4(z_base > 1.5 ? -1.0 : z_base, z_top, max_d, col0.x);
+        return;
+    }
     if (stage_id == 4 || stage_id == 5) {
         // Fixed world points. Use the test input to construct the ray offset
         // independently of the shader's camera origin reconstruction.
@@ -51,6 +101,7 @@ void main() {
     vec3 dir = normalize(forward + pos.x * right - pos.y * up);
     vec3 eye = vec3(0.0, planet_radius + CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL), 0.0);
     vec3 sky = atmosphere_scattering(dir, sun_color, sun_dir, moon_color, moon_dir, false);
+    vec3 background = cloud_background(dir, sky, eye);
     vec3 seed = texelFetch(cloud_seeds, ivec2(xy) & 63, 0).rgb;
     vec4 color = vec4(0.0);
     for (int j = 0; j < samples; ++j) {
@@ -60,9 +111,13 @@ void main() {
     #else
         CloudsResult c = draw_clouds(eye, dir, sky, -1.0, dither);
     #endif
-        color += vec4(c.scattering.rgb + sky * c.transmittance, 1.0 - c.transmittance);
+        color += vec4(c.scattering.rgb + background * c.transmittance, 1.0 - c.transmittance);
     }
     color /= float(samples);
+    if (stage_id == 7) {
+        // Also write linear Rec.2020 radiance + opacity to binding 1 for metrics.
+        accum[i] = color;
+    }
     // Fixed display transform for comparing runs, with opacity left linear.
     vec3 v = max(vec3(0.0), (color.rgb * rec2020_to_rec709) * exposure);
     v = clamp01(v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14));

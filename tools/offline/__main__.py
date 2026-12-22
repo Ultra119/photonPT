@@ -35,6 +35,8 @@ def arguments():
     p.add_argument("--fov", type=float, default=96, help="horizontal field of view in degrees")
     p.add_argument("--time", type=int, help="absolute world ticks")
     p.add_argument("--weather", choices=["clear", "rain", "thunder"])
+    p.add_argument("--mode", choices=["realtime", "pt-reference", "high-steps"], default="realtime",
+                   help="clouds render mode (realtime, pt-reference, or high-steps)")
     p.add_argument("--frames", type=int, default=1)
     p.add_argument("--step", type=int, default=100, help="ticks between captures")
     p.add_argument("--move", type=float, nargs=3, metavar=("DX", "DY", "DZ"),
@@ -86,13 +88,17 @@ def main():
     args, scenes = arguments()
     os.environ.setdefault("NO_INJECT", "shadowtex0")
     suite = importlib.import_module(args.suite)
-    source = suite.source(args.define)
+    if args.suite == "clouds" and args.mode != "realtime":
+        source = suite.source(args.define, mode=args.mode)
+    else:
+        source = suite.source(args.define)
     out = args.output
     out.mkdir(parents=True)
     renderer = Renderer(source)
-    report = dict(suite=args.suite, renderer=renderer.name, defines=args.define, frames=args.frames,
+    report = dict(suite=args.suite, mode=args.mode, renderer=renderer.name, defines=args.define,
+                  frames=args.frames,
                   shader_sha256=hashlib.sha256(source.encode()).hexdigest(), scenes=scenes, results={})
-    print(args.suite, renderer.name, flush=True)
+    print(args.suite, args.mode, renderer.name, flush=True)
     try:
         driver = suite.Suite(renderer)
         if args.verify:
@@ -100,7 +106,11 @@ def main():
             print("Checks passed", report["checks"], flush=True)
         for scene in scenes:
             name = scene["name"]
-            image = driver.render(scene)
+            if args.suite == "clouds" and args.mode != "realtime":
+                image, linear = driver.render(scene, mode=args.mode, return_linear=True)
+                np.savez_compressed(out / f"{name}_linear.npz", linear=linear.astype(np.float32))
+            else:
+                image = driver.render(scene)
             width, height = scene["size"]
             if image.shape != (height, width, 4) or not np.isfinite(image).all():
                 raise ValueError(f"Invalid image returned for {name}")

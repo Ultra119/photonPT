@@ -313,6 +313,11 @@ if __name__=='__main__':
     full=build(src,stage,defs)
     tag=pathlib.Path(src).stem+'_'+(('_'.join(d.replace('=','-').replace('!','no') for d in defs)) or 'default')
     out=pathlib.Path('/tmp')/f'check_{tag}.{stage}'
+    # Long option profiles can exceed the filesystem's per-name byte limit.
+    if len(os.fsencode(out.name)) > os.pathconf(out.parent, "PC_NAME_MAX"):
+        with tempfile.NamedTemporaryFile(dir=out.parent, prefix=f"check_{pathlib.Path(src).stem}_",
+                                         suffix=f".{stage}", delete=False) as temp:
+            out = pathlib.Path(temp.name)
     out.write_text(full)
     p=subprocess.run([GLSLANG,'-S',stage,str(out)],capture_output=True,text=True)
     print(p.stdout+p.stderr)

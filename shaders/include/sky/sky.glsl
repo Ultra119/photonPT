@@ -15,6 +15,7 @@
 #include "/include/misc/lightning_flash.glsl"
 #include "/include/sky/atmosphere.glsl"
 #include "/include/sky/projection.glsl"
+#include "/include/sky/horizon.glsl"
 #include "/include/sky/rainbow.glsl"
 #include "/include/sky/stars.glsl"
 #include "/include/utility/geometry.glsl"
@@ -140,15 +141,7 @@ vec3 draw_galaxy(vec3 ray_dir, out float galaxy_luminance) {
 // separately along the actual view ray, once on each side of the border.
 vec3 sky_with_horizon_haze(vec3 ray_dir, vec3 atmosphere, float overcast) {
     float viewer_cloud_alt = CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL);
-    float below_clouds = 1.0 - smoothstep(
-        CLOUDS_VOLUMETRIC_ALTITUDE * 0.70,
-        CLOUDS_VOLUMETRIC_ALTITUDE * 1.15,
-        viewer_cloud_alt
-    );
-    float overcast_haze = clamp01(
-        max(0.85 * smoothstep(0.45, 0.90, overcast), rainStrength)
-    ) * below_clouds;
-    float horizon_gap = 1.0 - smoothstep(0.0, 0.10, max0(ray_dir.y));
+    float haze = horizon_mist_weight(ray_dir.y, overcast, viewer_cloud_alt);
     vec3 overcast_horizon = texelFetch(colortex4, ivec2(191, 3), 0).rgb;
     if (any(isnan(overcast_horizon)) || any(isinf(overcast_horizon))
         || max_of(overcast_horizon) <= 1e-6) {
@@ -163,7 +156,7 @@ vec3 sky_with_horizon_haze(vec3 ray_dir, vec3 atmosphere, float overcast) {
     return mix(
         atmosphere,
         overcast_horizon,
-        overcast_haze * horizon_gap
+        haze
     );
 }
 
@@ -217,7 +210,10 @@ vec3 draw_sky(
     atmosphere = sky_with_horizon_haze(ray_dir, atmosphere, overcast);
 
     sky *= atmosphere_transmittance(ray_dir.y, planet_radius);
-#ifndef CLOUDS_VOLUMETRIC
+#ifdef CLOUDS_VOLUMETRIC
+    // The solar/lunar discs are behind the same weather as the atmosphere.
+    sky *= 1.0 - horizon_mist_weight(ray_dir.y, overcast, CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL));
+#else
     sky *= 1.0 - rainStrength;
 #endif
     sky += atmosphere;

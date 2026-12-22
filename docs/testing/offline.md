@@ -106,3 +106,51 @@ indices. Add `tests/offline/<suite>.json` with unique names, weather, time
 and camera. Keep pass-specific inputs in the adapter. Reuse the pack's GLSL
 instead of copying shader algorithms into tests. Run the suite twice on
 the same checkout to confirm identical frames, then test a known change.
+
+## Cloud calibration and live comparisons
+
+Run the eight fixed views in [scenes.py](../../tools/cloud_eval/scenes.py)
+on a hardware EGL context. Keep the image size and RT sample count fixed
+when comparing slopes. The PT reference uses HG+Draine single scattering
+and a similarity approximation for multiple scattering. It shares the
+density and aerial perspective code with the pack. The 256-step render
+measures sensitivity to the view and light marches. Both omit terrain
+and temporal reconstruction.
+
+```sh
+export PHOTON_GPU=1 SHADER_ROOT="$PWD/shaders" NO_INJECT=shadowtex0
+py="${PHOTON_PYTHON:-$HOME/.cache/photon-offline/bin/python}"
+"$py" tools/cloud_eval/eval.py --tag current --pt-spp 384 --rt-spp 16 --hs-spp 4
+```
+
+The two precipitation views use at least 512 PT samples. The cache key
+covers resolved PT code, assets and scene parameters. Use `--force-pt`
+to refresh the cache even with an unchanged key. For an explicit tuning
+run, the following command performs 96 evaluations and updates
+`best_params.json` and `optimize_summary.json`.
+
+```sh
+"$py" tools/cloud_eval/optimize.py --phase AB --pt-spp 384 --rt-spp 12 \
+    --budget-a 48 --budget-b 26 --budget-polish 22
+```
+
+AB operates on an in-memory shader. Apply accepted `opt_*` values to the
+corresponding `cloud_*` constants in `clouds/common.glsl`, then run the
+evaluation again on the pack. The report includes these diagnostic views.
+
+* `base_chroma` compares the darkest 35% of solid cloud pixels in the
+  three daytime views. Negative shifts in Lab b* indicate bluer shadows.
+  The views provide a distance proxy, not a per-pixel depth segmentation.
+* `rain_horizon` looks toward the sun in thunder. The open fraction counts
+  rays with opacity below 0.70 from 0 to 3 degrees above the horizon.
+* `fly_at_base` uses eye altitude in blocks. Stage 8 reads the current
+  weather-dependent shell and mean LCL from GLSL. At the default scale
+  40 atmospheric metres correspond to four blocks. Also check the LCL
+  itself in-game, since the numerical shell begins well below the vapour.
+
+For live performance, freeze ticks and keep time, weather, position,
+orientation, FOV and render target fixed. Let the checkerboard history
+settle before sampling. Check which passes Viewfinder reports. A sum of
+per-pass medians excludes any unreported work. An isolated GPU timer
+around stage 3 measures just the offscreen cloud dispatch with cached
+coverage and shadows.

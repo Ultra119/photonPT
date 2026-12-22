@@ -49,24 +49,33 @@ vec2 clouds_world_weather_field(vec2 pos) {
     // 1. The moisture front travels more slowly than individual clouds.
     // Cells condense on entry and dissipate as they outrun the front.
     vec2 p_front = (0.00000095 / size) * (pos - 0.32 * drift);
-    vec2 front_stretch = p_front - 0.45 * clouds_wind_dir * dot(p_front, clouds_wind_dir);
+    vec2 front_stretch = p_front - 0.22 * clouds_wind_dir * dot(p_front, clouds_wind_dir);
     vec2 front_n = textureLod(noisetex, front_stretch + 0.13, 0.0).xy;
     float front_band = smoothstep(0.24, 0.78, 0.68 * front_n.x + 0.32 * front_n.y);
 
-    // 2. Regional humidity & wind-aligned cloud streets / banks
-    vec2 p_region = (0.0000024 / size) * (pos - 0.10 * drift);
-    vec2 p_cell = (0.000019 / size) * pos;
-    vec3 region = textureLod(noisetex, p_region + 0.07 * (front_n - 0.5), 0.0).xyw;
+    // 2. Multi-scale weather hierarchy: synoptic clearings -> giant cumulus
+    //    massifs (~4-8 km) -> medium cells (~1.5 km) -> small cumulus fractus
+    //    scraps along margins (eliminates uniform single-scale popcorn soup).
+    vec2 p_region = (0.0000022 / size) * (pos - 0.10 * drift);
+    vec2 p_cell = (0.000018 / size) * pos;
+    vec3 region = textureLod(noisetex, p_region + 0.08 * (front_n - 0.5), 0.0).xyw;
 
     vec2 along = clouds_wind_dir * dot(p_cell, clouds_wind_dir);
-    vec2 stretch = p_cell - 0.32 * along;
+    // Very mild wind stretch (0.05) keeps cumulus as organic rounded groups
+    // rather than long straight horizontal sausages/loaves.
+    vec2 stretch = p_cell - 0.05 * along;
     vec2 warp = region.yz - vec2(0.43, 0.535);
-    vec3 bank = textureLod(noisetex, 0.30 * stretch + 0.065 * warp, 0.0).xyw;
+    vec3 bank = textureLod(noisetex, 0.20 * stretch + 0.055 * warp, 0.0).xyw;
     vec3 cell = textureLod(
         noisetex,
-        0.92 * stretch + 0.080 * warp + 0.055 * (bank.xy - vec2(0.5, 0.43)),
+        0.58 * stretch + 0.048 * warp + 0.032 * (bank.xy - vec2(0.5, 0.43)),
         0.0
     ).xyw;
+    float fractus = textureLod(
+        noisetex,
+        1.45 * stretch + 0.07 * (cell.xy - vec2(0.5, 0.43)),
+        0.0
+    ).w;
 
     // Keep the noise coordinates fixed in moving air. Blending wind-aligned
     // rolls with broken banks avoids stretching the world when wind changes.
@@ -91,22 +100,35 @@ vec2 clouds_world_weather_field(vec2 pos) {
         * mix(smoothstep(0.24, 0.74, region.x), 1.0, 0.55 * undul);
     float openings = org_ice.y * (1.0 - streets);
     float rim = 1.0 - smoothstep(0.01, 0.16, abs(bank.x - 0.5));
-    float moisture = 0.62 * (region.y - 0.43)
-        + mix(0.56 * (bank.x - 0.50), 0.26 * (rim - 0.52), openings);
-    moisture += streets * mix(1.0, 1.48, smoothstep(0.55, 0.98, undul)) * roll_band;
-    // Horizontal mass shifts footprints from small isolated cells toward
-    // broad, cohesive slabs/banks while keeping fine cell breakup on the rims.
-    float bank_w = clamp01(mix(0.22, 0.62, horiz_mass) + 0.34 * front_band);
-    float cells = mix(cell.z, bank.z, bank_w) + moisture;
-    float fine_bump = mix(0.14, 0.07, horiz_mass) * (cell.y - 0.43);
-    float shape = mix(mix(cell.z, bank.z, 0.45 * horiz_mass), cells + fine_bump, development);
+    float moisture = 0.54 * (region.y - 0.43)
+        + mix(0.46 * (bank.x - 0.50), 0.24 * (rim - 0.52), openings);
+    moisture += streets * mix(0.72, 1.35, smoothstep(0.55, 0.98, undul)) * roll_band;
 
-    // 3. Reserve the upper part of the second map channel for deep cores.
-    // Ordinary billows vary in height without triggering tower breakout.
-    float lift_field = 0.56 * (bank.y - 0.43) + 0.52 * (cell.x - 0.50);
-    float billow = smoothstep(0.30, 0.76, cells + lift_field);
-    float cap = smoothstep(0.33, 0.74, region.z + 0.30 * (front_band - 0.5));
-    float convection = mix(0.12, 0.32 + 0.22 * cap, billow);
+    // Calm size hierarchy: broad coherent cumulus massifs with wide clear-sky
+    // corridors and subtle fractus wisps along rims (minimal popcorn clutter).
+    float bank_w = clamp01(mix(0.56, 0.80, horiz_mass) + 0.18 * front_band);
+    float massif = mix(cell.z, bank.z, bank_w);
+    float margin_fractus = smoothstep(0.52, 0.88, fractus)
+        * (1.0 - smoothstep(0.30, 0.64, bank.z))
+        * smoothstep(0.24, 0.64, region.x)
+        * (1.0 - stratus) * 0.12;
+    float cells = massif + moisture + margin_fractus;
+    float fine_bump = mix(0.065, 0.030, horiz_mass) * (cell.y - 0.43);
+    float shape = mix(mix(cell.z, bank.z, 0.25 + 0.55 * horiz_mass), cells + fine_bump, development);
+
+    // 3. Independent isotropic top-height modulation for fair-weather cumulus
+    //    so domes vary naturally from shallow humilis (0.35x) to tall billowing
+    //    towers (0.95x) instead of clipping against one flat ceiling shelf,
+    //    while preserving storm tower/anvil lift thresholds when convective > 0.
+    float lift_field = 0.60 * (bank.y - 0.43) + 0.42 * (cell.x - 0.50);
+    float massif_size = smoothstep(0.24, 0.78, bank.z + 0.25 * (region.z - 0.5));
+    float billow = smoothstep(0.24, 0.78, cells + lift_field);
+    float cap = smoothstep(0.28, 0.74, region.z + 0.34 * (front_band - 0.5));
+    vec2 height_n = textureLod(noisetex, 0.34 * p_cell + 0.045 * warp + 0.27, 0.0).xy;
+    float dome_var = smoothstep(0.16, 0.86, 0.58 * height_n.x + 0.24 * height_n.y + 0.18 * cell.z);
+    float dry_conv = mix(0.04, 0.92, dome_var * mix(0.32, 1.0, massif_size));
+    float storm_conv = mix(0.08, 0.28 + 0.28 * cap, billow * mix(0.45, 1.0, massif_size));
+    float convection = mix(dry_conv, storm_conv, smoothstep(0.0, 0.35, convective));
     float core = 0.0;
     float bank_cover = 0.0;
     if (convective > 0.0) {
@@ -148,23 +170,22 @@ vec2 clouds_world_weather_field(vec2 pos) {
         }
     }
 
-    // 4. Cumulus / frontal coverage
+    // 4. Cumulus / frontal coverage with wide clear-sky corridors
     float coverage_cu = 0.0;
     if (stratus < 1.0 - eps) {
-        float regional = mix(region.x, 0.45 * region.x + 0.55 * front_band, front_contrast);
-        // Subsidence clearings around active fronts: carve open blue corridors
-        // so towering convective walls and anvils stand out dramatically in 3D
-        // instead of merging into a flat overhead blanket.
+        float regional = mix(region.x, 0.42 * region.x + 0.58 * front_band, front_contrast);
+        // Synoptic subsidence clearings carve wide blue-sky corridors between
+        // massive cumulus banks rather than scattering uniform popcorn everywhere.
         regional = mix(
             regional,
-            smoothstep(0.24, 0.86, regional),
-            0.62 * front_contrast
+            smoothstep(0.20, 0.84, regional),
+            0.72 * front_contrast
         );
         float base_cov = mix(low.x, low.y, regional);
         coverage_cu = clamp01((shape + base_cov - 1.0) / max(base_cov, eps));
     }
 
-    // 5. Continuous stratus / overcast deck
+    // 5. Continuous stratus / overcast / nimbostratus deck
     float coverage_st = 0.0;
     if (stratus > eps) {
         coverage_st = cubic_smooth(linear_step(
@@ -174,10 +195,19 @@ vec2 clouds_world_weather_field(vec2 pos) {
         ));
         vec2 p3 = (0.000026 / size) * pos;
         float st_detail = textureLod(noisetex, p3, 0.0).w;
-        float wave_slit = smoothstep(0.45, 0.98, undul) * (1.0 - storm);
+        // Broad horizontally stretched waves for rain nimbostratus (eliminates
+        // patchy spotlight holes and lumpy cow-spot contrast overhead).
+        vec2 nimbo_p = (0.0000095 / size) * (pos - 0.35 * clouds_wind_dir * dot(pos, clouds_wind_dir));
+        float st_broad = textureLod(noisetex, nimbo_p + 0.19, 0.0).x;
+        float wave_slit = smoothstep(0.45, 0.98, undul) * (1.0 - storm) * (1.0 - rainStrength);
         st_detail = mix(st_detail, 0.5 + 0.95 * roll_band, 0.58 * wave_slit);
-        coverage_st *= 0.50 + linear_step(0.30, 0.60, st_detail);
+        float dry_mod = 0.50 + linear_step(0.30, 0.60, st_detail);
+        float rain_mod = mix(0.86, 1.12, smoothstep(0.15, 0.85, st_broad));
+        coverage_st *= mix(dry_mod, rain_mod, rainStrength);
         coverage_st = coverage_st / (coverage_st + 1.0);
+        // Keep rain nimbostratus cohesive with gentle thickness waves (no white holes)
+        float nimbo_floor = mix(0.62, 0.78, st_broad) * low.y;
+        coverage_st = mix(coverage_st, max(coverage_st, nimbo_floor), rainStrength * (1.0 - 0.45 * storm));
     }
 
     // Condense the pedestal in the same field as the tower. This keeps

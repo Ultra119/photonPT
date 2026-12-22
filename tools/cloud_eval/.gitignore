@@ -1,0 +1,11 @@
+# Generated PT data, screenshots and local review packages.
+/cache_pt/
+/live/
+/comparison/
+/contact_sheet.png
+/*_contact_sheet.png
+/*_metrics.json
+/*_profile.json
+/optimize_summary.json
+/report.html
+/validation.txt

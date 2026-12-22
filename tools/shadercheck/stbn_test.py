@@ -161,19 +161,21 @@ def check_monte_carlo_unbiasedness_and_error(rgba: np.ndarray):
 
 
 def check_properties_and_compiles() -> int:
-    enabled = preprocess_properties({})
-    disabled = preprocess_properties({}, {"RTGI_STBN"})
-    assert "customTexture.stbn_tex = image/stbn_64.dat TEXTURE_3D RGBA8 64 64 64 RGBA UNSIGNED_BYTE" in enabled
-    assert "customTexture.stbn_tex" not in disabled
+    # STBN is shared by cloud jitter and RTGI since the removal of RTGI_STBN.
+    binding = "customTexture.stbn_tex = image/stbn_64.dat TEXTURE_3D RGBA8 64 64 64 RGBA UNSIGNED_BYTE"
+    for props in (preprocess_properties(), preprocess_properties({}, {"TAA", "RTGI_STBN"})):
+        assert props.count("customTexture.stbn_tex") == 1 and binding in props
 
     compiled = 0
     with tempfile.TemporaryDirectory(prefix="rtgi-stbn-") as tmp:
         for world in WORLDS:
-            for stem in ("deferred1_a", "deferred1_b"):
-                wrapper = f"/{world}/{stem}.csh"
-                for tag, defs in (("stbn_on", []), ("stbn_off", ["!RTGI_STBN"])):
-                    src = build(wrapper, "comp", defs)
-                    out_file = Path(tmp) / f"{world}_{stem}_{tag}.comp"
+            for stem, ext, stage in (("deferred1_a", "csh", "comp"),
+                                     ("deferred1_b", "csh", "comp"),
+                                     ("deferred1", "fsh", "frag")):
+                wrapper = f"/{world}/{stem}.{ext}"
+                for tag, defs in (("default", []), ("no_taa", ["!TAA"])):
+                    src = build(wrapper, stage, defs)
+                    out_file = Path(tmp) / f"{world}_{stem}_{tag}.{stage}"
                     out_file.write_text(src, encoding="utf-8")
                     res = subprocess.run([GLSLANG, str(out_file)], capture_output=True, text=True)
                     assert res.returncode == 0, f"{wrapper} {tag}:\n{res.stdout}{res.stderr}"

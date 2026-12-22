@@ -23,13 +23,13 @@ flat in vec3 light_color;
 #if defined WORLD_OVERWORLD
 flat in vec3 sun_color;
 flat in vec3 moon_color;
-vec3 sky_color;
+vec3 sky_color = vec3(0.0);
 
 flat in mat2x4 aurora_data;
 
-float aurora_amount;
-mat2x3 aurora_colors;
-float rainbow_amount;
+float aurora_amount = 0.0;
+mat2x3 aurora_colors = mat2x3(0.0);
+float rainbow_amount = 0.0;
 
 #include "/include/sky/clouds/parameters.glsl"
 flat in CloudsParameters clouds_params;
@@ -272,6 +272,11 @@ void main() {
                 {
                     vec3 dome = integrate_sky_map_dome();
                     vec3 target = max_of(dome) > 1e-6 ? (tau * dome) : ambient_color;
+                    // Both analytic and volumetric fog read this irradiance.
+                    // Suppress the clear blue moonlight contribution under rain.
+                    float wet_night = rainStrength * (1.0 - smoothstep(-0.18, 0.0, sun_dir.y));
+                    float luma = dot(target, luminance_weights_rec2020);
+                    target = mix(target, mix(target, vec3(luma), 0.52) * 0.76, wet_night);
                     sky_map = smooth_sky_metric(texel, target);
                 }
 #endif
