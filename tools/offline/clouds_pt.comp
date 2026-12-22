@@ -123,7 +123,11 @@ float pt_eval_density(vec3 local_pos, float total_dist, float detail_w, bool fas
         vec4 base_field;
         float h_frac, above_base, anvil_frac, col_top, crevice;
         d = clouds_troposphere_density(
-            local_pos, height, shear, column, detail_w, troposphere_base_lift(local_pos.xz),
+            local_pos, height, shear, column, detail_w,
+        #ifdef CLOUDS_HF_WEIGHT
+            troposphere_reference_detail(local_pos),
+        #endif
+            troposphere_base_lift(local_pos.xz),
             h_frac, above_base, anvil_frac, col_top, crevice, base_field
         );
     }

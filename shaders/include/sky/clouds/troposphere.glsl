@@ -452,6 +452,11 @@ float clouds_troposphere_density_fast(vec3 pos, float height, vec4 base_field, f
     return clouds_troposphere_density_fast(pos, height, shear, column, base_field, lift);
 }
 
+// Keep a fixed, visibility-independent density field for the PT and stills.
+float troposphere_reference_detail(vec3 pos) {
+    return 1.0 - smoothstep(2.8e3, 7.0e3, length(pos));
+}
+
 // Full unified tropospheric density field for primary rays (early-out on
 // cohesive 128^3 shape before touching 128^3 curl/detail).
 // All macro/medium shaping & condensation thresholds are strictly world-space
@@ -463,6 +468,7 @@ float clouds_troposphere_density(
     vec2 shear,
     vec2 column,
     float detail_weight,
+    float hf_weight,
     float lift,
     out float out_height_frac,
     out float above_base,
@@ -593,10 +599,8 @@ float clouds_troposphere_density(
         float fine_wisp = clamp01((fine_n - 0.32) / 0.68);
         wisp_n = mix(wisp_n, max(wisp_n, fine_wisp * fine_wisp * 0.48), detail_weight * wfade);
 
-        // Octave 2 (3.1x frequency, ~465 m tile, 3.63 m/texel): close-up crispness
-        // strictly faded out past 7 km to avoid distant Nyquist aliasing.
-        float close_w = (1.0 - smoothstep(2.8e3, 7.0e3, length(pos)))
-            * detail_weight * (1.0 - 0.38 * nimbo) * laminar;
+        // Octave 2 uses its own pixel footprint and visibility limits.
+        float close_w = hf_weight * detail_weight * (1.0 - 0.38 * nimbo) * laminar;
         if (close_w > 0.01) {
             // Rotate the fine lattice relative to the main volume. The coarser
             // sample already contains curl in RGB, so adjacent fine
@@ -811,6 +815,9 @@ CloudsResult draw_troposphere_clouds(
     // naturally via ~2.7 km optical depth rather than artificial charcoal absorption).
     float albedo = mix(1.0, cloud_rain_albedo, rainStrength);
     float low_sun = 1.0 - smoothstep(-0.02, 0.24, to_light.y);
+    // Bright rims at low light angles need more samples. A closed rain
+    // deck has little direct contrast and keeps the faster distribution.
+    float rim_light = low_sun * (1.0 - rainStrength);
     // Grazing paths continue beyond the finite shadow march in a closed deck.
     float grazing_deck = smoothstep(0.50, 0.95, overcast)
         * (1.0 - smoothstep(0.115, 0.26, to_light.y));
@@ -835,16 +842,20 @@ CloudsResult draw_troposphere_clouds(
     float fine_step = 0.0;
     uint fine_empty_streak = 0u;
     uint fine_total_budget = 0u;
-    // Higher fine-step budget for dense rain/overcast & near clouds, paired with
-    // strict early ray termination at transmittance <= 0.01 to preserve FPS.
-    uint max_fine_budget = uint(mix(36.0, 48.0, max(rainStrength, clouds_params.low_shape.z)));
+    // Follow the existing horizon step slider (22/24/28/28/48 in the presets).
+#if CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H <= 24
+    const uint max_fine_budget = 14u;
+#elif CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H < 48
+    uint max_fine_budget = 14u + uint(4.0 * rim_light + 0.5);
+#else
+    const uint max_fine_budget = 48u;
+#endif
     uint iter_limit = max_iters + max_fine_budget + 4u;
 #else
     uint iter_limit = max_iters + 4u;
 #endif
 
-    // Share one density evaluation between the march and the three
-    // bisection probes. Only integration steps consume the march budget.
+    // Entry probes share the density code but integrate no optical depth.
     int bisections_left = 0;
     uint i = 0u;
     while (i < iter_limit && transmittance > 0.01) {
@@ -863,10 +874,20 @@ CloudsResult draw_troposphere_clouds(
             float fd = fract(dither + 0.38196601 + float(fine_total_budget) * 0.61803399);
             t = fine_t + step_len * fd;
             fine_t += step_len;
-            // Stay fine across
-            // the visible cloud entry skin (transmittance > 0.15) to kill concentric
-            // rings and radial smears, then accelerate smoothly into opaque cores.
-            float fine_grow = (transmittance > 0.15) ? cloud_fine_grow_skin : max(cloud_fine_grow_deep, step_ratio);
+            // Bound the slow phase even for long translucent, grazing rays.
+#if CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H >= 48
+            float fine_grow = transmittance > 0.15 ? 1.0578 : max(1.26, step_ratio);
+#else
+            float deep_grow = max(mix(cloud_fine_grow_deep, 1.24, rim_light), step_ratio);
+            float fine_grow = deep_grow;
+            // Two slow intervals, then up to three transitional intervals
+            // for thin vapour. Opaque cores accelerate immediately.
+            if (fine_total_budget < 5u) {
+                float thin = smoothstep(0.65, 0.95, transmittance) * (1.0 - rainStrength);
+                float skin = fine_total_budget < 2u ? 1.0 : max(0.5 * thin, rim_light);
+                fine_grow = mix(deep_grow, cloud_fine_grow_skin, skin * smoothstep(0.22, 0.38, transmittance));
+            }
+#endif
             fine_step *= fine_grow;
             ++fine_total_budget;
         } else
@@ -888,17 +909,32 @@ CloudsResult draw_troposphere_clouds(
         float total_dist = dists.x + t;
 #ifdef PROGRAM_DEFERRED0
         const float detail_weight = 0.0;
+        const float hf_weight = 0.0;
 #else
         // Fade fine 3D detail gently with distance so far clouds read as calm
         // cohesive banks rather than noisy horizontal stipple near the horizon.
         float detail_weight = 1.0 - smoothstep(1.8e4, 4.2e4, total_dist);
-        // Grow the fine step with distance
-        // for crisp close-up florets and ring-free rain/overcast decks.
-        float target_fine = clamp(
-            cloud_target_fine_base + 0.0018 * total_dist + 6.0e-8 * total_dist * total_dist,
-            cloud_target_fine_base,
-            140.0
-        );
+#if CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H >= 48
+        // Preserve the original field and integration quality for stills.
+        float hf_weight = troposphere_reference_detail(pos);
+        float target_fine = min(18.0 + total_dist * (0.0018 + 6.0e-8 * total_dist), 140.0);
+#else
+#if CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H <= 22
+        const float hf_weight = 0.0;
+#elif CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H <= 24
+        float hf_weight = (1.0 - smoothstep(2.0e3, 4.0e3, total_dist))
+            * smoothstep(0.22, 0.30, transmittance);
+#else
+        // Match the gradual falloff of the reference on translucent rims.
+        // A wide full-strength plateau erodes holes through the silhouette.
+        float hf_weight = troposphere_reference_detail(pos)
+            * smoothstep(0.22, 0.30, transmittance);
+#endif
+        // Keep the short stride on sunlit silhouettes at grazing angles.
+        float day_step = 26.0 + total_dist * (0.0075 + 4.0e-7 * total_dist);
+        float rim_step = cloud_target_fine_base + total_dist * (0.004 + 3.0e-7 * total_dist);
+        float target_fine = min(mix(day_step, rim_step, rim_light), 140.0);
+#endif
         bool will_refine = !refining && fine_total_budget < max_fine_budget
             && step_len > target_fine * 1.05 && t > t_prev_empty
             && (i > 0u || dists.x > 0.0);
@@ -910,7 +946,7 @@ CloudsResult draw_troposphere_clouds(
         if (!troposphere_is_empty(pos, height, shear, column)) {
             lift = troposphere_base_lift(pos.xz);
             density = clouds_troposphere_density(
-                pos, height, shear, column, detail_weight, lift,
+                pos, height, shear, column, detail_weight, hf_weight, lift,
                 h_frac, above_base, anvil_frac, col_top, crevice, base_field
             );
         }
@@ -922,6 +958,12 @@ CloudsResult draw_troposphere_clouds(
             --bisections_left;
             continue;
         }
+        // Enforce the cap inside a continuous hit too. Anchor the next
+        // coarse cell's lower boundary exactly at the fine interval end.
+        if (refining && fine_total_budget >= max_fine_budget) {
+            r_pow = (1.0 + fine_t / near_scale) * r_half;
+            refining = false;
+        }
 #endif
         ++i;
         if (density < eps) {
@@ -931,7 +973,7 @@ CloudsResult draw_troposphere_clouds(
                 if (fine_t >= fine_hi) {
                     ++fine_empty_streak;
                 }
-                if (fine_empty_streak >= (rainStrength > 0.2 ? 3u : 2u)) {
+                if (fine_empty_streak >= 2u) {
                     float u_now = log2(1.0 + fine_t / near_scale) / max(log2_r, 1e-6);
                     float u_next = floor(u_now - dither) + 1.0 + dither;
                     r_pow = exp2(log2_r * u_next);
@@ -945,7 +987,11 @@ CloudsResult draw_troposphere_clouds(
 #ifndef PROGRAM_DEFERRED0
         if (will_refine) {
             // Narrow the bracket before integrating the sunlit skin.
+#if CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H >= 48
             bisections_left = 3;
+#else
+            bisections_left = 1;
+#endif
             refining = true;
             fine_t = t_prev_empty;
             fine_hi = t;
@@ -965,6 +1011,13 @@ CloudsResult draw_troposphere_clouds(
 
         float step_tau = extinction * density * step_len;
         float step_trans = exp(-step_tau);
+#if !defined PROGRAM_DEFERRED0 && CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H < 48
+        // Assign the last two percent to the terminal sample rather than
+        // discarding it or brightening the already integrated sunlit rim.
+        if (transmittance * step_trans <= 0.02) {
+            step_trans = 0.0;
+        }
+#endif
         float weight = transmittance * (1.0 - step_trans);
 
 #ifdef PROGRAM_DEFERRED0

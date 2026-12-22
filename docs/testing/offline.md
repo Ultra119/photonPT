@@ -161,3 +161,35 @@ settle before sampling. Check which passes Viewfinder reports. A sum of
 per-pass medians excludes any unreported work. An isolated GPU timer
 around stage 3 measures just the offscreen cloud dispatch with cached
 coverage and shadows.
+
+### Checking cloud march changes
+
+Keep a copy of the current `shaders/` tree before tuning, including any
+uncommitted changes. Use `SHADER_ROOT` to render both versions. For direct
+comparisons use identical scene inputs and sample counts. Measure SSIM and
+Lab ΔE on the union of cloud pixels (opacity above 0.15 in either image).
+Also check `base_texture` in `zenith` and `overhead` for noise in the solid
+underside. A small full-frame error can hide a change on the sunlit rim.
+
+The horizon step slider also selects the fine march budget. The standard
+profiles use the following values. Override the cloud defines from the
+profile together when testing the offline renderer. Changing `--size`
+alone only changes the number of rays.
+
+| Profile | Horizon steps | Fine steps per ray | Second detail octave |
+| --- | ---: | ---: | --- |
+| Low | 22 | 14 | Off |
+| Medium | 24 | 14 | Fades from 2 to 4 km |
+| High / Ultra | 28 | 14–18 | Reference falloff, attenuated inside opaque clouds |
+| Screenshot | 48 | 48 | Original reference field |
+
+High and Ultra use up to four additional fine steps when the light is low
+and the weather is clear. The reference falloff starts at 2.8 km and ends
+at 7 km from the local shell origin.
+
+The offline PT and 256-step oracle retain the original detail field,
+independent of the view ray's accumulated transmission. This makes the
+error from the cheaper real-time detail selection visible to both checks.
+Time stage 3 with the full pack defaults, one sample per pixel and no
+readback inside the GPU query. Warm up each compiled version, alternate
+their order within each scene, then average the per-scene medians.

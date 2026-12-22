@@ -87,6 +87,7 @@ def source(defines, mode="realtime", clouds_patch=None):
         body, "return cloud_map; }",
         "#undef PROGRAM_PREPARE1",
         # Keep comparisons against checkouts with a single dither argument.
+        "#define CLOUDS_HF_WEIGHT" if "float troposphere_reference_detail(" in clouds else "",
         "#define CLOUDS_BASE_LIFT" if "float troposphere_base_lift(" in clouds else "",
         "#define SPLIT_CLOUD_DITHER" if "vec2 light_dither" in clouds else "",
         """

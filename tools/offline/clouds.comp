@@ -47,6 +47,9 @@ void main() {
                 float hf, ab, af, ct, cr;
                 float d = clouds_troposphere_density(
                     pos, h, shear, column, 0.0,
+                #ifdef CLOUDS_HF_WEIGHT
+                    0.0,
+                #endif
                 #ifdef CLOUDS_BASE_LIFT
                     troposphere_base_lift(pos.xz),
                 #endif

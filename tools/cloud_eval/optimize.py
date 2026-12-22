@@ -67,8 +67,8 @@ PARAM_SPECS = [
 
     # Group B: Raymarching & light-march distribution -> fit to 256-step Ref
     ("opt_target_fine_base", 15.0,  8.5, 18.0, "B"),
-    ("opt_fine_grow_skin",   1.055, 1.02, 1.09, "B"),
-    ("opt_fine_grow_deep",   1.24,  1.06, 1.26, "B"),
+    ("opt_fine_grow_skin",   1.07,  1.02, 1.12, "B"),
+    ("opt_fine_grow_deep",   1.36,  1.06, 1.40, "B"),
     ("opt_light_span_clear", 0.133,  0.05, 0.18, "B"),
     ("opt_light_span_rain",  0.13,  0.08, 0.26, "B"),
     ("opt_light_growth",     2.2,  1.90, 3.40, "B"),
