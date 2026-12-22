@@ -214,7 +214,7 @@ void main() {
 
     // Independent dimensions for view, solar and skylight samples, all from
     // the same STBN fetch. Advance once per visit to this checkerboard pixel.
-    vec3 blue_seed = texelFetch(stbn_tex, ivec3(checkerboard_pos & 63, 0), 0).rgb;
+    vec3 blue_seed = texelFetch(stbn_tex, ivec3(cloud_seed_texel(checkerboard_pos), 0), 0).rgb;
     int cycle = frameCounter / checkerboard_area;
     float dither = r1(cycle, blue_seed.r);
 

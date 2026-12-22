@@ -26,6 +26,7 @@ from scenes import EVAL_SCENES
 from metrics import (
     eval_vs_path_tracer,
     eval_base_chroma,
+    eval_base_texture,
     eval_horizon,
     eval_vs_high_steps,
     eval_fft_sharpness,
@@ -161,6 +162,7 @@ def run_eval(tag="current", size=(320, 180), pt_spp=256, rt_spp=16, hs_spp=4, fo
         hs_m = eval_vs_high_steps(rt_srgb, hs_srgb)
         fft_m = eval_fft_sharpness(rt_srgb)
         rep = {"pt": pt_m, "high_steps": hs_m, "fft": fft_m}
+        rep["base_texture"] = eval_base_texture(rt_srgb)
         if name == "rain_up":
             rep["rain_uniformity"] = eval_rain_uniformity(rt_srgb)
         if name == "rain_horizon":

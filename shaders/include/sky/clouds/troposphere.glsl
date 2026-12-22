@@ -44,12 +44,34 @@ vec2 troposphere_shear(vec2 pos, float height) {
     return offset;
 }
 
+// Local density always starts near zero, even below a thick cloud. Use
+// column coverage to separate that condensation ramp from wispy edges.
+float troposphere_base_body(float coverage, float h, float nimbo) {
+    return smoothstep(0.165, 0.265, coverage)
+        * (1.0 - smoothstep(0.14, 0.38, h)) * (1.0 - 0.40 * nimbo);
+}
+
 // Never scale the absolute wind/world offset by a per-sample density.
 // Otherwise even a tiny change in ice fraction can jump entire noise tiles.
-vec3 troposphere_shape_coord(vec3 world_pos, vec2 wind_off) {
+vec4 troposphere_shape_sample(vec3 world_pos, vec2 wind_off, float nimbo, float base_body) {
     vec3 p = world_pos + vec3(0.02 * wind_off, 0.0).xzy;
     p.y += 0.28 * clouds_params.convection.y * max0(p.y - 2.0 * clouds_params.geometry.y);
-    return p * (0.00025 / CLOUDS_VOLUMETRIC_SIZE);
+    p *= 0.00025 / CLOUDS_VOLUMETRIC_SIZE;
+
+    // Blend the samples where a tower breaks through the rain deck.
+    // Scaling world coordinates by the local blend stretches the cells
+    // into long bands that get narrower with wind travel and world offset.
+    vec4 shape = vec4(0.0);
+    if (nimbo < 1.0) {
+        shape = textureLod(SAMPLER_CLOUD_SHAPE, p, 0.0);
+    }
+    if (nimbo > 0.0) {
+        vec4 deck = textureLod(SAMPLER_CLOUD_SHAPE, p * vec3(0.56, 1.32, 0.56), 0.0);
+        shape = mix(shape, deck, nimbo);
+    }
+
+    // Fade erosion towards its volume means, retaining the broad relief in R.
+    return mix(shape, vec4(0.50, 0.30, 0.30, 0.134), vec4(0.36, 0.88, 0.88, 0.88) * base_body);
 }
 
 vec2 troposphere_column(vec2 pos) {
@@ -357,10 +379,8 @@ float clouds_troposphere_density_fast(
 
     float h = mix(h_low, 0.82, anvil_dom);
     float nimbo = max(local_sheet * 0.65, rainStrength * (1.0 - max(tower_breakout, anvil_dom)));
-    vec3 shape_coord = troposphere_shape_coord(world_pos, wind_off);
-    shape_coord.xz *= mix(1.0, 0.56, nimbo);
-    shape_coord.y *= mix(1.0, 1.32, nimbo);
-    vec4 shape_sample = textureLod(SAMPLER_CLOUD_SHAPE, shape_coord, 0.0);
+    float base_body = troposphere_base_body(column.x, h, nimbo);
+    vec4 shape_sample = troposphere_shape_sample(world_pos, wind_off, nimbo, base_body);
 
     float base_body_calm = max(
         max(local_sheet, 0.65 * nimbo * (1.0 - 0.45 * upper_dome)),
@@ -527,10 +547,8 @@ float clouds_troposphere_density(
     float lentic = clouds_unpack_special(clouds_params).z;
     float laminar = 1.0 - 0.88 * lentic;
     float nimbo = max(local_sheet * 0.65, rainStrength * (1.0 - max(tower_breakout, anvil_dom)));
-    vec3 shape_coord = troposphere_shape_coord(world_pos, wind_off);
-    shape_coord.xz *= mix(1.0, 0.56, nimbo);
-    shape_coord.y *= mix(1.0, 1.32, nimbo);
-    vec4 shape_sample = textureLod(SAMPLER_CLOUD_SHAPE, shape_coord, 0.0);
+    float base_body = troposphere_base_body(column.x, h, nimbo);
+    vec4 shape_sample = troposphere_shape_sample(world_pos, wind_off, nimbo, base_body);
 
     float base_body_calm = max(
         max(local_sheet, 0.65 * nimbo * (1.0 - 0.45 * upper_dome)),
@@ -558,6 +576,7 @@ float clouds_troposphere_density(
     float billow_n = mix(shape_sample.g, shape_sample.b, pow(P, 0.35));
     float wisp_n = shape_sample.a;
     float folds = 0.0;
+    detail_weight *= 1.0 - base_body;
     if (detail_weight > 0.01) {
         vec3 d_world = world_pos + vec3(0.04 * wind_off, 0.0).xzy;
         vec3 curl = textureLod(
@@ -565,10 +584,11 @@ float clouds_troposphere_density(
             d_world * (0.00032 / CLOUDS_VOLUMETRIC_SIZE),
             0.0
         ).rgb * 2.0 - 1.0;
-        // Octave 1 (~1.43 km tile, 11.2 m/texel): mid-scale buoyant cauliflower florets
+        // Octave 1 (~1.43 km tile, 11.2 m/texel) forms the larger lobes.
         vec3 detail_pos = d_world * (0.00070 / CLOUDS_VOLUMETRIC_SIZE)
             + curl * (0.14 * wfade * laminar);
-        float fine_n = textureLod(SAMPLER_CLOUD_DETAIL, detail_pos, 0.0).a;
+        vec4 detail = textureLod(SAMPLER_CLOUD_DETAIL, detail_pos, 0.0);
+        float fine_n = detail.a;
         billow_n = mix(billow_n, mix(billow_n, fine_n, 0.56), detail_weight);
         float fine_wisp = clamp01((fine_n - 0.32) / 0.68);
         wisp_n = mix(wisp_n, max(wisp_n, fine_wisp * fine_wisp * 0.48), detail_weight * wfade);
@@ -578,22 +598,35 @@ float clouds_troposphere_density(
         float close_w = (1.0 - smoothstep(2.8e3, 7.0e3, length(pos)))
             * detail_weight * (1.0 - 0.38 * nimbo) * laminar;
         if (close_w > 0.01) {
-            vec3 hf_pos = d_world * (0.00215 / CLOUDS_VOLUMETRIC_SIZE)
-                + curl * (0.055 * (0.35 + 0.65 * wfade));
-            float hf_n = textureLod(SAMPLER_CLOUD_DETAIL, hf_pos, 0.0).a;
+            // Rotate the fine lattice relative to the main volume. The coarser
+            // sample already contains curl in RGB, so adjacent fine
+            // tiles have different warps without another volume fetch.
+            const mat3 fine_rotation = mat3(
+                vec3(0.80, -0.36, 0.48),
+                vec3(0.00,  0.80, 0.60),
+                vec3(-0.60, -0.48, 0.64)
+            );
+            vec3 hf_pos = fine_rotation * (d_world * (0.00215 / CLOUDS_VOLUMETRIC_SIZE))
+                + curl * 0.086 + (detail.rgb - 0.5) * 0.14;
+            float hf = textureLod(SAMPLER_CLOUD_DETAIL, hf_pos, 0.0).a;
+            // Centre around the mean erosion of the volume. Soften the
+            // creases under a sheet and let the core keep its broad shape.
+            float skin_w = 1.0 - smoothstep(0.24, 0.65, P);
+            float contrast = mix(0.26, 0.96, skin_w) * (1.0 - 0.50 * nimbo);
+            float hf_n = 0.32 + (hf - 0.32) * contrast;
             billow_n = mix(billow_n, mix(billow_n, hf_n, 0.74), close_w);
             // Signed curl-warped erosion breaks up the wet underside even
             // where the old max() kept only the large-scale wisp channel.
             float pannus = 1.0 - smoothstep(0.05, 0.18, h);
-            folds = close_w * (hf_n - 0.32);
+            folds = close_w * (hf_n - 0.32) * (0.78 - 0.25 * pannus);
             // Modulate a band of existing vapour. The two gates preserve
             // empty air and solid cores even on a grazing ray.
             float skin = smoothstep(0.0, 0.12, P) * (1.0 - P);
             P = clamp01(P - 0.30 * (folds + 0.04 * close_w) * skin
                 * (1.0 - 0.78 * nimbo) * (1.0 - 0.55 * dome_crisp));
-            float wisps = 0.35 * fine_n + 0.65 * hf_n;
+            float wisps = mix(fine_n, hf_n, 0.59);
             wisp_n = max0(wisp_n + close_w * (wisps - 0.24)
-                * (0.70 + 0.55 * pannus + 0.55 * nimbo));
+                * (0.70 + 0.24 * pannus + 0.15 * nimbo));
         }
     }
 
@@ -605,8 +638,7 @@ float clouds_troposphere_density(
         return 0.0;
     }
 
-    // Concave floret fold cue: restores micro-relief shading on close cumulus tufts
-    // without creating dark cracks (bounded smoothly by 1 - 0.55*P).
+    // Keep the broad fold shadow independent of the high-frequency residual.
     out_crevice = clamp01(mix(wisp_n * 0.45, billow_n, 0.35 + 0.65 * billow_w) * (1.0 - 0.50 * P))
         * 0.65 * (1.0 - 0.30 * surf_calm) * (1.0 - anvil_dom) * (1.0 - 0.75 * nimbo) * laminar;
 
@@ -949,9 +981,12 @@ CloudsResult draw_troposphere_clouds(
         float light_span = mix(cloud_light_span_clear, cloud_light_span_rain, max(rainStrength, clouds_params.low_shape.z))
             * clouds_params.geometry.y;
         float first_light_step = light_span / max(float(CLOUDS_VOLUMETRIC_LIGHTING_STEPS), 1.0);
+        // Vary the solar and ambient paths along the camera ray. A single
+        // jitter shared by every sample imprints its error on solid bases.
+        vec2 light_sample = fract(light_dither + float(i) * vec2(0.56984029, 0.75487767));
         float light_end_density;
         float light_depth = clouds_troposphere_optical_depth(
-            pos, to_light, light_dither.x, light_steps, first_light_step, lift, light_end_density
+            pos, to_light, light_sample.x, light_steps, first_light_step, lift, light_end_density
         );
         float overhead_rem = max0(col_top - height - 700.0);
         float tail_weight = mix(cloud_overhead_rem_w, 0.26,
@@ -969,7 +1004,7 @@ CloudsResult draw_troposphere_clouds(
             * float(CLOUDS_VOLUMETRIC_AMBIENT_STEPS > 0)
             * smoothstep(0.08, 0.45, transmittance);
         if (amb_blend > 0.01) {
-            float probe_dz = 0.16 * clouds_params.geometry.y * (0.65 + 0.35 * light_dither.y);
+            float probe_dz = 0.16 * clouds_params.geometry.y * (0.65 + 0.35 * light_sample.y);
             float sky_probe = clouds_troposphere_density_fast(
                 pos + vec3(0.0, probe_dz, 0.0),
                 height + probe_dz, base_field, lift

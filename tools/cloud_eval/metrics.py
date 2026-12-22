@@ -47,6 +47,36 @@ def srgb_luma(rgb):
     return 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
 
 
+def eval_base_texture(image):
+    """Separate high-frequency shading inside opaque clouds from silhouette detail."""
+    y = srgb_luma(image).astype(np.float64)
+    opaque = image[..., 3] > 0.985
+    report = {}
+    for radius in (1, 4, 10):
+        if min(y.shape) <= 2 * radius:
+            continue
+        core = slice(radius, -radius)
+        lo, hi = slice(None, -2 * radius), slice(2 * radius, None)
+        valid = (opaque[core, core] & opaque[lo, core] & opaque[hi, core]
+                 & opaque[core, lo] & opaque[core, hi])
+        detail = y[core, core] - 0.25 * (y[lo, core] + y[hi, core] + y[core, lo] + y[core, hi])
+        if valid.sum() < 64:
+            continue
+        report[f"contrast_{radius}px"] = float(np.abs(detail[valid]).mean())
+        if radius == 1:
+            # The STBN tile is 64 pixels wide. Avoid wraparound and ignore
+            # constant fields where correlation would be undefined.
+            for axis, label in enumerate(("y", "x")):
+                d, mask = detail.swapaxes(0, axis), valid.swapaxes(0, axis)
+                pairs = mask[:-64] & mask[64:]
+                if pairs.sum() < 64:
+                    continue
+                a, b = d[:-64][pairs], d[64:][pairs]
+                if min(a.std(), b.std()) > 1e-8:
+                    report[f"repeat_64px_{label}"] = float(np.corrcoef(a, b)[0, 1])
+    return report
+
+
 def _gaussian_kernel_1d(sigma=1.5, radius=5):
     x = np.arange(-radius, radius + 1, dtype=np.float64)
     k = np.exp(-0.5 * (x / sigma) ** 2)

@@ -141,6 +141,13 @@ evaluation again on the pack. The report includes these diagnostic views.
 * `base_chroma` compares the darkest 35% of solid cloud pixels in the
   three daytime views. Negative shifts in Lab b* indicate bluer shadows.
   The views provide a distance proxy, not a per-pixel depth segmentation.
+* `base_texture` measures the mean absolute difference in display luma
+  from the four axial neighbours at 1, 4 and 10 pixels. All five pixels
+  must exceed 98.5% opacity. Correlations at an offset of 64 pixels in X
+  and Y reveal repetition of the noise tile. Missing correlations mean
+  insufficient pairs or constant shading. Keep resolution and samples
+  fixed, and inspect the silhouettes separately. The offline cloud
+  suite includes `overhead`, `zenith` and `storm-ridge` for this check.
 * `rain_horizon` looks toward the sun in thunder. The open fraction counts
   rays with opacity below 0.70 from 0 to 3 degrees above the horizon.
 * `fly_at_base` uses eye altitude in blocks. Stage 8 reads the current

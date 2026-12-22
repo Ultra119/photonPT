@@ -1,5 +1,8 @@
 [
   {"name": "clear", "time": 2953000, "weather": "clear", "camera": [0, 96, 0, 100, -32]},
+  {"name": "overhead", "time": 244800, "weather": "clear", "camera": [0, 96, 0, 55, -70]},
+  {"name": "zenith", "time": 244800, "weather": "clear", "camera": [0, 96, 0, 55, -87]},
+  {"name": "storm-ridge", "time": 252250, "weather": "thunder", "camera": [620, 105, 348, 100, -19]},
   {"name": "rain", "time": 193000, "weather": "rain", "camera": [0, 96, 0, 100, -32]},
   {"name": "thunder", "time": 193000, "weather": "thunder", "camera": [0, 96, 0, 100, -32]},
   {"name": "shelf", "time": 1537000, "weather": "thunder", "camera": [0, 75, 0, -105, -32]},

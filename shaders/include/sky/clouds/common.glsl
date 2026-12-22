@@ -24,6 +24,14 @@ struct CloudsResult {
 
 const CloudsResult clouds_not_hit = CloudsResult(vec4(0.0), 1.0, 1e6, false);
 
+// Keep neighbouring pixels on the same blue-noise slice but vary its phase
+// between tiles. The offset stays fixed over the temporal R1/R2 sequence.
+ivec2 cloud_seed_texel(ivec2 pixel) {
+    ivec2 tile = pixel >> 6;
+    ivec2 shift = tile.x * ivec2(17, 11) + tile.y * ivec2(29, -18);
+    return (pixel + shift) & 63;
+}
+
 // ----
 
 // from https://iquilezles.org/articles/gradientnoise/
