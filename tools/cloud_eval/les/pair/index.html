@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photon · Одно облако в PT и Minecraft</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:clamp(14px,3vw,44px);max-width:1840px;background:#0e141c;color:#f2f6fa;font:16px/1.5 system-ui}header,nav,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{margin:6px 0 18px;font-weight:580;letter-spacing:-.04em;font-size:clamp(24px,3vw,42px)}.tag{letter-spacing:.14em;font:600 13px ui-monospace,monospace;color:#9bcdf3}
+nav{padding:0 0 16px}label,footer,p,summary,figcaption{color:#b6c5d5;font-size:14px}button,select{font:inherit;padding:8px 12px;border:1px solid #3b5066;color:#f2f6fa;border-radius:7px;cursor:pointer;background:#17212f}button[aria-pressed=true]{background:#bcdffc;color:#0e141c;border-color:#bcdffc}button:hover,select:hover{border-color:#8ebae8}
+input{accent-color:#9bcdf3}#pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}figure{margin:0;min-width:0}img{display:block;width:100%;height:auto;aspect-ratio:960/503;border-radius:6px}figcaption{margin-top:7px}
+a{color:#a2d7ff;text-underline-offset:3px}#wipe{--pos:50%;position:relative;margin:auto;max-width:min(100%,137vh);touch-action:none;cursor:ew-resize;user-select:none}#wipe img{pointer-events:none}#top{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--pos)) 0 0)}#edge{position:absolute;left:var(--pos);inset-block:0;width:2px;background:white;box-shadow:0 0 3px #0008;transform:translateX(-50%)}#edge::after{content:'↔';position:absolute;top:50%;left:1px;transform:translate(-50%,-50%);width:34px;height:34px;line-height:31px;text-align:center;color:#101b24;background:white;border-radius:50%;font-size:21px}
+#slider{position:absolute;inset:0;margin:0;width:100%;height:100%;opacity:0;cursor:ew-resize}#wipe:focus-within{outline:2px solid #9bcdf3}
+p{max-width:100ch}footer{justify-content:flex-start;gap:8px 22px;padding:12px 0}details{margin-top:12px;border-top:1px solid #314153;padding:14px 0}summary{cursor:pointer;color:#e5eff6}table{font-variant-numeric:tabular-nums;border-collapse:collapse;font-size:14px}td,th{padding:6px 15px 6px 0;border-bottom:1px solid #314153;text-align:right}td:first-child,th:first-child{text-align:left}.scroller{overflow:auto}
+[hidden]{display:none!important}@media(max-width:940px){#pair{grid-template-columns:1fr}nav,header{align-items:flex-start;flex-direction:column}.row{gap:7px}body{font-size:14px}}
+</style>
+<header><div><div class="tag">PHOTON &nbsp; / &nbsp; RX 6800 XT</div><h1>Одно облако в PT и Minecraft</h1></div><label>День 2 · 5400 тиков · Ясно</label></header>
+<nav><div class="row"><button id="side" aria-pressed="true">Рядом</button><button id="split" aria-pressed="false">Шторка</button></div>
+<label class="row"><input type="checkbox" id="raw"> PT без шумоподавления</label>
+<select id="choose" aria-label="С чем сравнить PT">
+<option value="minecraft.png">Minecraft · скриншот</option>
+<option value="game-no-hud.png">Minecraft · без интерфейса</option>
+<option value="game-common.png">Minecraft · тонмаппер PT</option>
+<option value="offline.png">Текущий реалтайм · оффлайн</option>
+</select></nav>
+<div id="pair"><figure><a id="leftLink"><img id="left" alt="Эталонный PT"></a><figcaption id="ptcap"></figcaption></figure><figure><a id="rightLink"><img id="right" alt="Выбранная сцена для сравнения"></a><figcaption id="rtcap"></figcaption></figure></div>
+<div id="wipe" hidden><img id="bottom" alt="Сравнение справа"><img id="top" alt="PT слева"><div id="edge"></div><input id="slider" type="range" min="0" max="100" value="50" step=".1" aria-label="Положение шторки"></div>
+<p id="note"></p>
+<footer><a href="pt-clean.png">Чистый PT</a><a href="pt-8192.png">Исходный PT</a><a href="minecraft.png">Скриншот Viewfinder</a><a href="offline.png">Оффлайн RT</a><a href="samples.json">Замеры JSON</a></footer>
+<details><summary>Камера, обработка и измерения яркости</summary>
+<p>Координаты глаз (0, 180, 0), поворот 13°, наклон −25°, время мира 53 400. Базовое вертикальное поле зрения Minecraft 38°, в полёте принято 41,8°. Горизонтальное поле зрения стенда 72,17°. Размер игрового кадра 1920 × 1006, оффлайн 960 × 503. На стенде отключены перистые и серебристые облака. В игре сохранены настройки Photon.</p>
+<p>PT и оффлайн RT используют экспозицию 0,18 и общий тонмаппер стенда. В игре замерена автоэкспозиция 0,21753, работают Lottes, баланс белого 6800 K, виньетка и другие эффекты. Чистое превью PT подавляет остаточный шум в линейной радиации с учётом дисперсии и прозрачности. Для замеров взято сырое накопление.</p>
+<div class="scroller"><table><thead><tr><th>Линейная яркость Y</th><th>Макушка</th><th>Брюхо</th><th>Центр</th><th>Брюхо / макушка</th></tr></thead><tbody id="values"><tr><td>PT</td><td>2,720</td><td>1,477</td><td>2,245</td><td>0,543</td></tr><tr><td>Реалтайм оффлайн</td><td>2,228</td><td>1,111</td><td>1,434</td><td>0,499</td></tr><tr><td>Minecraft · HDR</td><td>2,185</td><td>1,086</td><td>1,403</td><td>0,497</td></tr></tbody></table></div>
+<p>Средние по участкам 20 × 20 пикселей на сетке PT. Центры от левого верхнего угла (481, 182), (402, 365), (480, 251). В игре взяты соответствующие участки удвоенного размера из colortex5 до цветокоррекции. Снимки буферов получены на разных кадрах при замороженном времени.</p>
+</details>
+<script>
+const $=id=>document.getElementById(id)
+const notes=[
+'Оригинал из Viewfinder с мини-картой. В игре видны и верхние слои облаков, которых нет в эталоне.',
+'Игровой буфер colortex0 после цветокоррекции выведен через штатный final.fsh отдельно от интерфейса Minecraft.',
+'Линейный игровой кадр из colortex5 выведен через тот же тонмаппер, что и PT, при экспозиции 0,18. Так можно проверить влияние игрового постпроцессинга.',
+'Текущий draw_clouds при 64 сэмплах на пиксель. Камера, экспозиция и преобразование цвета совпадают с PT. Временной реконструкции нет.'
+]
+function refresh(){
+ const raw=$('raw').checked, c=$('choose'), a=raw?'pt-8192.png':'pt-clean.png',b=c.value
+ $('leftLink').href=$('left').src=$('top').src=a
+ $('rightLink').href=$('right').src=$('bottom').src=b
+ $('ptcap').textContent='PT · 8192 сэмпла на пиксель · '+(raw?'без фильтра':'с подавлением остаточного шума')
+ $('rtcap').textContent=c.selectedOptions[0].textContent
+ $('note').textContent=notes[c.selectedIndex]
+}
+function mode(slide){
+ $('side').setAttribute('aria-pressed',String(!slide))
+ $('split').setAttribute('aria-pressed',String(slide))
+ $('pair').hidden=slide
+ $('wipe').hidden=!slide
+}
+$('side').onclick=()=>mode(false)
+$('split').onclick=()=>mode(true)
+$('slider').oninput=e=>$('wipe').style.setProperty('--pos',e.target.value+'%')
+$('choose').onchange=$('raw').onchange=refresh
+refresh()
+</script>
+</html>

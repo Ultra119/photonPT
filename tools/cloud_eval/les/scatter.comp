@@ -1,0 +1,159 @@
+// Brick-compacted two-grid (64x64x16 -> 128x128x28) volumetric scattering solver.
+// Computes multiple-scattering solar radiance, sky/ground escape probability,
+// and first-order angular moments without single-frame fitted scale factors.
+
+const float g = 0.30;
+const float transport = extinction_per_density * (1.0 - 0.8903) / (1.0 - g);
+
+#ifdef SCATTER_INIT
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(rgba16f, binding = 0) writeonly uniform image3D dest0;
+layout(rgba16f, binding = 1) writeonly uniform image3D dest1;
+layout(rgba16f, binding = 2) writeonly uniform image3D mom0;
+layout(rgba16f, binding = 3) writeonly uniform image3D mom1;
+layout(std430, binding = 4) buffer BrickList {
+    uint count;
+    uint bricks[];
+};
+uniform sampler3D coarse_field, coarse_moment;
+uniform ivec3 grid_size;
+uniform float water_lod;
+uniform int use_coarse_seed;
+
+shared uint s_any;
+
+// Exponential LOD-0 beam march up to 16 km (covers oblique low-sun shadows cleanly).
+float beam(vec3 uv) {
+    vec3 inv_extent = vec3(1.0 / 6400.0, 1.0 / 6400.0, 1.0 / thickness);
+    vec3 delta = sun_dir.xzy * inv_extent;
+    float max_dist = min((1.0 - uv.z) * thickness / max(sun_dir.y, 0.01), 16000.0);
+    const int N = 40;
+    const float gr = 1.08;
+    const float init_k = (gr - 1.0) / (21.7245215 - 1.0); // 1.08^40
+    float ds = max_dist * init_k;
+    float t = 0.0;
+    float depth = 0.0;
+    const float max_depth = 10.5 / transport;
+    for (int i = 0; i < N && depth < max_depth; ++i) {
+        vec3 q = uv + delta * (t + 0.5 * ds);
+        if (q.z >= 1.0) break;
+        depth += ds * textureLod(liquid_water, q, 0.0).x;
+        t += ds;
+        ds *= gr;
+    }
+    return exp(-transport * depth);
+}
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) s_any = 0u;
+    barrier();
+
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    bool in_bounds = all(lessThan(id, grid_size));
+    vec3 uv = (vec3(id) + 0.5) / vec3(grid_size);
+    float water = in_bounds ? textureLod(liquid_water, uv, water_lod).r : 0.0;
+    if (water > 0.0) atomicOr(s_any, 1u);
+    barrier();
+
+    if (gl_LocalInvocationIndex == 0u && s_any != 0u) {
+        uvec3 g_id = gl_WorkGroupID;
+        uint b_idx = atomicAdd(count, 1u);
+        bricks[b_idx] = g_id.x | (g_id.y << 10u) | (g_id.z << 20u);
+    }
+    if (!in_bounds) return;
+
+    if (water <= 0.0) {
+        imageStore(dest0, id, vec4(0.0));
+        imageStore(dest1, id, vec4(0.0));
+        imageStore(mom0, id, vec4(0.0));
+        imageStore(mom1, id, vec4(0.0));
+        return;
+    }
+
+    float b = beam(uv);
+    if (use_coarse_seed != 0) {
+        vec4 cf = textureLod(coarse_field, uv, 0.0);
+        vec4 cm = textureLod(coarse_moment, uv, 0.0);
+        if (cf.a > 1e-6) {
+            float inv_a = water / cf.a;
+            imageStore(dest0, id, vec4(b * water, cf.y * inv_a, cf.z * inv_a, water));
+            imageStore(mom0, id, cm * inv_a);
+            return;
+        }
+    }
+    imageStore(dest0, id, vec4(b, 0.0, 0.5, 1.0) * water);
+    imageStore(mom0, id, vec4(0.0));
+}
+
+#else
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(rgba16f, binding = 0) writeonly uniform image3D dest;
+layout(rgba16f, binding = 1) writeonly uniform image3D out_moment;
+layout(std430, binding = 4) readonly buffer BrickList {
+    uint count;
+    uint bricks[];
+};
+uniform sampler3D field, moment;
+uniform int iteration, ray_count, march_steps;
+uniform ivec3 grid_size;
+uniform float step_growth;
+
+void main() {
+    uint b_idx = gl_WorkGroupID.x;
+    if (b_idx >= count) return;
+    uint packed_b = bricks[b_idx];
+    ivec3 brick_id = ivec3(packed_b & 1023u, (packed_b >> 10u) & 1023u, packed_b >> 20u);
+    ivec3 id = brick_id * 4 + ivec3(gl_LocalInvocationID);
+    if (any(greaterThanEqual(id, grid_size))) return;
+
+    vec4 self = texelFetch(field, id, 0);
+    float water = self.a;
+    if (water <= 0.0) return;
+
+    float solar = self.x;
+    vec3 uv = (vec3(id) + 0.5) / vec3(grid_size);
+    vec3 inv_extent = vec3(1.0 / 6400.0, 1.0 / 6400.0, 1.0 / thickness);
+    float cell_m = 6400.0 / float(grid_size.x);
+
+    // Wave-coherent per-brick 2x2x2 stratification keeps all lanes in a 4x4x4 workgroup
+    // marching along identical directions while breaking global azimuthal aliasing.
+    uint sub = uint(brick_id.x & 1) | (uint(brick_id.y & 1) << 1u) | (uint(brick_id.z & 1) << 2u);
+    float a_off = (float(sub) * 0.125 + 0.5 * float(iteration)) * tau;
+
+    vec4 flux = vec4(0.0);
+    vec2 total = vec2(0.0);
+    int rays = ray_count;
+    for (int j = 0; j < rays; ++j) {
+        float a = float(j) * 2.39996323 + a_off;
+        float z = (float(j) + 0.5) * (2.0 / float(rays)) - 1.0;
+        vec3 dir = vec3(vec2(cos(a), sin(a)) * sqrt(max(0.0, 1.0 - z * z)), z);
+        vec3 delta = dir * inv_extent;
+        float phase = henyey_greenstein_phase_safe(dot(dir, sun_dir.xzy), g) / isotropic_phase;
+        float t = 0.0;
+        float ds = cell_m;
+        float tr = 1.0;
+        vec2 sum = vec2(0.0);
+        for (int k = 0; k < march_steps && tr > 0.015; ++k) {
+            vec3 q = uv + delta * (t + 0.5 * ds);
+            if (q.z <= 0.0 || q.z >= 1.0) break;
+            vec4 src = textureLod(field, q, 0.0);
+            float stop = exp(-src.a * transport * ds);
+            if (src.a > 1e-6) {
+                vec2 source = vec2(src.x * phase + src.y, src.z);
+                vec4 m = textureLod(moment, q, 0.0);
+                source += vec2(dot(dir, m.xyz), dir.z * m.w);
+                sum += (tr * (1.0 - stop)) * (source / src.a);
+            }
+            tr *= stop;
+            t += ds;
+            ds *= step_growth;
+        }
+        if (z > 0.0) sum.y += tr;
+        total += sum;
+        flux += vec4(dir * sum.x, z * sum.y);
+    }
+
+    imageStore(out_moment, id, 3.0 * g * water * flux / float(rays));
+    imageStore(dest, id, vec4(solar, water * total / float(rays), water));
+}
+#endif

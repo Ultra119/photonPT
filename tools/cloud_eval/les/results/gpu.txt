@@ -1,0 +1,4 @@
+Light volume 3.417 ms
+View 640x360 at 1 spp 0.551 ms
+View 960x503 at 1 spp 0.757 ms
+AMD Radeon RX 6800 XT (radeonsi, navi21, ACO, DRM 3.64, 7.3.9-1-cachyos) 0.6028724908828735

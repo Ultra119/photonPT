@@ -1,0 +1,23 @@
+# Optimized UCLA-LES offline renderer benchmark (RX 6800 XT)
+# 4-scene eval + edge-case & 100% overcast stress audit
+
+Light volume (cold rebuild, 64x64x16->128x128x28 brick-compacted): 1.145 ms (range 1.139-1.170 ms across 4 scenes)
+Light volume (1 amortized fine iter): 0.152 ms (range 0.151-0.154 ms)
+View 640x360 at 1 spp (close): 0.763 ms (cold sum 1.908 ms, 1-iter sum 0.916 ms)
+View 960x503 at 1 spp (close): 1.063 ms (cold sum 2.207 ms, 1-iter sum 1.215 ms)
+
+Stress tests (all finite=True, neg=0, a_bad=0):
+  twilight (sun.y=0.02):   cold=1.219 ms, view960=1.303 ms, sum=2.522 ms
+  horizon  (sun.y=0.00):   cold=1.171 ms, view960=1.076 ms, sum=2.247 ms
+  night    (sun.y=-0.15):  cold=1.179 ms, view960=1.135 ms, sum=2.313 ms
+  inside cloud (1170 m):   cold=1.192 ms, view960=1.089 ms, sum=2.281 ms
+  above cloud  (2870 m):   cold=1.259 ms, view960=0.910 ms, sum=2.169 ms
+  storm 2.5x extinction:   cold=1.158 ms, view960=0.814 ms, sum=1.972 ms
+  100% overcast slab:      cold=1.537 ms, 1it=0.211 ms, view640=0.123 ms, view960=0.231 ms, cold960=1.767 ms
+
+4-scene accuracy vs PT (16384/32768 spp, linear Rec.2020):
+  close   : Y_sol=3.03%, Y_edg=2.34%, p10/p90=0.554 (PT 0.555), 1spp p99_bot=1.5%
+  backlit : Y_sol=4.58%, Y_edg=4.37%, p10/p90=0.569 (PT 0.552), 1spp p99_bot=8.9%
+  lowsun  : Y_sol=3.40%, Y_edg=3.47%, p10/p90=0.562 (PT 0.543), 1spp p99_bot=3.2%
+  overhead: Y_sol=3.58%, Y_edg=3.69%, p10/p90=0.517 (PT 0.527), 1spp p99_bot=1.0%
+  mean    : Y_sol=3.65%, Y_edg=3.47%, 1spp p99_bot=3.63%

@@ -108,6 +108,7 @@ float pt_mie_g_eff(float d) {
     return mix(0.8903, 0.9004, clamp((d - 12.0) * 0.25, 0.0, 1.0));
 }
 
+#ifndef CLOUDS_FIXED_VOLUME
 // Helper: evaluate exact cloud density at local position (relative to bottom tangent plane)
 float pt_eval_density(vec3 local_pos, float total_dist, float detail_w, bool fast_path) {
     float height = troposphere_height(local_pos);
@@ -144,6 +145,8 @@ bool pt_is_empty_pos(vec3 local_pos) {
     vec2 shear, column;
     return troposphere_is_empty(local_pos, height, shear, column);
 }
+
+#endif
 
 // Unbiased Ratio Tracking transmittance toward sun/moon through the cloud shell
 float pt_ratio_tracking_transmittance(
@@ -209,7 +212,9 @@ vec3 pt_eval_environment(
 
     // Physical Lambertian terrain bounce: neutral-natural Earth surface albedo ~0.19
     // (grass/forest/soil mix: 0.18..0.22, no fake beige tint).
+#ifndef CLOUDS_FIXED_VOLUME
     const vec3 ground_albedo = vec3(0.19, 0.20, 0.17);
+#endif
     vec2 gnd_hit = intersect_sphere(world_pos, dir, planet_radius);
     vec3 gnd_world = world_pos + dir * max(gnd_hit.x, 0.0);
     vec3 gnd_sun = sunlight_color
@@ -245,6 +250,12 @@ vec4 pt_trace_one_path(
     vec3 clear_sky,
     inout uint rng
 ) {
+#ifdef CLOUDS_FIXED_VOLUME
+    float bottom = base_radius;
+    float max_depth = thickness;
+    vec2 dists = cloud_view_interval(eye, primary_dir);
+    if (dists.y <= dists.x) return vec4(0.0);
+#else
     if (clouds_params.low_shape.y < eps) {
         return vec4(0.0);
     }
@@ -259,12 +270,21 @@ vec4 pt_trace_one_path(
         return vec4(0.0);
     }
 
+#endif
     const float max_ray_length = CLOUDS_VOLUMETRIC_DISTANCE;
     float ray_length = min(dists.y - dists.x, max_ray_length);
 
     bool moonlit = sun_dir.y < -0.04;
     vec3 to_light = moonlit ? moon_dir : sun_dir;
+#ifdef CLOUDS_FIXED_VOLUME
+    const float droplet_d = 12.0;
+    const float overcast = 0.0;
+    const float extinction = extinction_per_density;
+#else
+    float overcast = clouds_overcast_factor();
+    float extinction = clouds_params.optics.x;
     float droplet_d = mix(12.0, 16.0, clamp01(rainStrength + 0.45 * clouds_params.convection.x));
+#endif
     vec4 mie_p = mie_hg_draine_params(droplet_d);
     float g_eff = pt_mie_g_eff(droplet_d);
     // Delta-Eddington / Van de Hulst similarity transform for multiple scattering
@@ -273,8 +293,6 @@ vec4 pt_trace_one_path(
     // ~400x lower Monte Carlo variance, full convergence within 128 bounces).
     const float g_sim = 0.30;
     float sim_scale = (1.0 - g_eff) / (1.0 - g_sim);
-    float overcast = clouds_overcast_factor();
-    float extinction = clouds_params.optics.x;
     float extinction_sim = extinction * sim_scale;
     float sigma_maj_exact = max(extinction * 1.05, 1e-4);
     float sigma_maj_sim = max(extinction_sim * 1.05, 1e-4);

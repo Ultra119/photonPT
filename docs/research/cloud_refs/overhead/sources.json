@@ -1,0 +1,44 @@
+[
+  {
+    "file": "01_humilis.jpg",
+    "author": "Craig Johnson · Weather Briefing, L.C.",
+    "credit": "© Weather Briefing, L.C.",
+    "page": "https://www.weatherbriefing.com/weather-blog/2023/4/29/clouds-of-the-day-april-29-2023",
+    "source": "https://images.squarespace-cdn.com/content/v1/561db783e4b0383208b79bb3/fc535728-5772-4358-bacc-736b6b14f416/IMG_2019_Cu_base_Edited_4x6_96dpi.jpg"
+  },
+  {
+    "file": "02_afternoon.jpg",
+    "author": "History person 2",
+    "credit": "https://creativecommons.org/licenses/by-sa/4.0/deed.en",
+    "page": "https://commons.wikimedia.org/wiki/File:Cumulus_clouds_afternoon.jpg",
+    "source": "https://upload.wikimedia.org/wikipedia/commons/4/47/Cumulus_clouds_afternoon.jpg"
+  },
+  {
+    "file": "03_broken.jpg",
+    "author": "Daniel Akuoko",
+    "credit": "https://creativecommons.org/licenses/by-sa/4.0/deed.en",
+    "page": "https://commons.wikimedia.org/wiki/File:Real_Cumulus_clouds.jpg",
+    "source": "https://upload.wikimedia.org/wikipedia/commons/3/34/Real_Cumulus_clouds.jpg"
+  },
+  {
+    "file": "04_growing.jpg",
+    "author": "Craig Johnson · Weather Briefing, L.C.",
+    "credit": "© Weather Briefing, L.C.",
+    "page": "https://www.weatherbriefing.com/weather-blog/2022/9/19/variety-is-the-spice-of-cloud-life",
+    "source": "https://images.squarespace-cdn.com/content/v1/561db783e4b0383208b79bb3/9b058630-b156-4434-9057-58eab02e6fe8/IMG_1089_9-19-2022_4x6_96dpi_edited.jpg"
+  },
+  {
+    "file": "05_layers.jpg",
+    "author": "Craig Johnson · Weather Briefing, L.C.",
+    "credit": "© Weather Briefing, L.C.",
+    "page": "https://www.weatherbriefing.com/weather-blog/2022/9/19/variety-is-the-spice-of-cloud-life",
+    "source": "https://images.squarespace-cdn.com/content/v1/561db783e4b0383208b79bb3/4050aafa-3592-4a10-be8c-f6cae8f109af/IMG_1115_9-19-2022_4x6_96dpi_edited.jpg"
+  },
+  {
+    "author": "Lance Vanlewen",
+    "credit": "https://creativecommons.org/licenses/by-sa/4.0/deed.en",
+    "source": "https://upload.wikimedia.org/wikipedia/commons/1/15/White_Cumulus_Clouds_against_Blue_Sky_with_Sun_Shining.jpg",
+    "page": "https://commons.wikimedia.org/wiki/File:White_Cumulus_Clouds_against_Blue_Sky_with_Sun_Shining.jpg",
+    "file": "06_backlit.jpg"
+  }
+]
