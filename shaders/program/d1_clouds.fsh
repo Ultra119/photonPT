@@ -22,6 +22,8 @@ in vec2 uv;
 flat in vec3 sun_color;
 flat in vec3 moon_color;
 flat in vec3 sky_color;
+flat in vec3 cloud_sky_radiance;
+#define CLOUD_HAS_SKY_RADIANCE
 
 flat in float aurora_amount;
 flat in mat2x3 aurora_colors;
@@ -38,6 +40,8 @@ uniform sampler3D colortex6; // 3D cloud shape (Perlin-Worley + 3 Worley octaves
 #define SAMPLER_CLOUD_SHAPE colortex6
 uniform sampler3D colortex7; // 3D cloud detail (3D curl + fine Worley)
 #define SAMPLER_CLOUD_DETAIL colortex7
+uniform sampler3D cloud_light_a_sampler;
+#define CLOUD_HAS_LIGHT_VOLUME
 uniform sampler3D stbn_tex; // 64^3 Spatiotemporal Blue Noise
 
 uniform sampler2D colortex4; // sky map (reserved horizon radiance texel)

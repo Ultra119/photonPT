@@ -94,31 +94,37 @@ vec4 clouds_phase_ice_octaves(float cos_theta, float halo_strength) {
     return oct;
 }
 
-// Real-time calibration. The offline optimizer substitutes uniforms here
-// only in its own program. The pack and the PT density field stay constant.
+// Scattering helpers retained for upper planar layers (altocumulus/cirrus).
 const float cloud_wren_a = 0.34;
 const float cloud_wren_b = 0.72;
 const float cloud_ms_w = 0.4;
 const float cloud_diff_w = 1.05;
 const float cloud_diff_k = 0.05;
-const float cloud_rain_albedo = 0.9995;
-const float cloud_powder_str = 0.35;
-const float cloud_sunset_handoff = 0.14;
-const float cloud_sunset_fill = 0.1;
-const float cloud_sky_scale_clear = 0.9;
-const float cloud_sky_scale_rain = 1.75;
-const float cloud_sky_top_sat = 0.72;
-const float cloud_sky_bot_sat = 0.58;
-const float cloud_inter_cloud = 0.0;
-const float cloud_gnd_sun = 0.075;
-const float cloud_base_dark_rain = 0.8;
-const float cloud_target_fine_base = 18.0;
-const float cloud_fine_grow_skin = 1.07;
-const float cloud_fine_grow_deep = 1.36;
-const float cloud_light_span_clear = 0.18;
-const float cloud_light_span_rain = 0.12823187;
-const float cloud_light_growth = 2.49798599;
-const float cloud_overhead_rem_w = 0.08;
+
+#ifdef ATMOSPHERE_SCATTERING_LUT
+// Upper-hemisphere mean sky radiance seen by escaping cloud paths (weighted
+// toward zenith escape: w = 0.32 + 0.68 * z). Matches GPU Path Tracer sky energy.
+vec3 atmosphere_cloud_sky_radiance(
+    vec3 sun_col,
+    vec3 s_dir,
+    vec3 moon_col,
+    vec3 m_dir
+) {
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    const int N = 128;
+    for (int i = 0; i < N; ++i) {
+        float z = (float(i) + 0.5) / float(N);
+        float a = float(i) * 2.39996323;
+        vec3 d = vec3(vec2(cos(a), sin(a)) * sqrt(max(0.0, 1.0 - z * z)), z).xzy;
+        vec3 L = atmosphere_scattering(d, sun_col, s_dir, moon_col, m_dir, false);
+        float w = 0.32 + 0.68 * z;
+        sum += L * w;
+        wsum += w;
+    }
+    return sum / wsum;
+}
+#endif
 
 // Four scattering orders followed by an approximate diffusion tail.
 vec2 clouds_scattering_direct(
@@ -230,54 +236,19 @@ vec3 clouds_aerial_perspective(
         exp(-air_extinction_coefficients * airmass.xyx)
     );
 
-    // Long rays skimming the condensation level stay in humid air.
-    // Use the unmodified sky LUT as the limiting radiance: otherwise the
-    // altitude-corrected cloud airlight meets the clear sky in a sharp line.
-    float near_lcl = 1.0 - smoothstep(350.0, 950.0, abs(ray_origin.y - clouds_params.geometry.x));
-    float skim = near_lcl * (1.0 - smoothstep(0.025, 0.18, abs(ray_dir.y)));
-    float tangent = smoothstep(
-        mix(4.0e4, 1.5e3, skim), mix(1.0e5, 1.45e4, skim), distance_to_entry
-    );
-    vec3 aerial_sky;
-#if defined ATMOSPHERE_SCATTERING_LUT
-    // The background sky LUT is precomputed at sea level, where low-altitude
-    // Mie haze (H = 1.25 km) and long sea-level horizon paths produce a warm
-    // yellow/peach horizon glow. When the entire segment stays above the
-    // boundary layer (min_altitude > 0), Mie density drops exponentially with
-    // min_altitude and Rayleigh airlight is cleaner than the sea-level horizon.
-    if (min_altitude > 50.0) {
-        float alt_t = smoothstep(50.0, 400.0, min_altitude) * (1.0 - tangent);
-        float mie_alt = mix(1.0, exp(-min_altitude * rcp(air_scale_heights.y)), alt_t);
-        float mu_lift = 0.09 * (1.0 - exp(-min_altitude * rcp(3500.0)))
-            * (1.0 - smoothstep(0.05, 0.35, ray_dir.y)) * alt_t;
-        aerial_sky = atmosphere_scattering_scaled(
-            ray_dir,
-            sun_color,
-            sun_dir,
-            moon_color,
-            moon_dir,
-            /* use_klein_nishina_phase */ false,
-            mie_alt,
-            mu_lift
-        );
-    } else
-#endif
-    {
+    float tangent = smoothstep(4.0e4, 1.0e5, distance_to_entry);
 #if defined PROGRAM_DEFERRED1 && defined ATMOSPHERE_SCATTERING_LUT
-        // Evaluate clear-sky airlight only on cloud hits so d1_clouds does not
-        // hold a vec3 clear_sky live across the volumetric raymarch.
-        aerial_sky = atmosphere_scattering(
-            ray_dir,
-            sun_color,
-            sun_dir,
-            moon_color,
-            moon_dir,
-            /* use_klein_nishina_phase */ false
-        );
+    vec3 aerial_sky = atmosphere_scattering(
+        ray_dir,
+        sun_color,
+        sun_dir,
+        moon_color,
+        moon_dir,
+        /* use_klein_nishina_phase */ false
+    );
 #else
-        aerial_sky = clear_sky;
+    vec3 aerial_sky = clear_sky;
 #endif
-    }
 
     float overcast = clouds_overcast_factor();
     // Above the cloud base the intervening air is clear Rayleigh atmosphere,
@@ -305,18 +276,10 @@ vec3 clouds_aerial_perspective(
         = mix(air_transmittance, vec3(air_transmittance.x), 0.8 * overcast_haze);
 
     // Moist air below a deck loses contrast faster than clear Rayleigh air.
-    // Use a neutral extra optical depth so distant edges merge into the same
-    // mist as empty rays, including at the planetary tangent.
     air_transmittance *= exp(-distance_to_entry * (0.000046 * overcast_haze));
     // At the planetary tangent the ground test rejects the entire shell.
-    // Converge to the clear background before that cut.
     air_transmittance *= 1.0 - tangent;
     vec3 airlight = (1.0 - air_transmittance) * aerial_sky;
-    // Multiple scattering from a grey cloud bank dilutes the blue airlight
-    // in daylight. Preserve its luminance and leave dusk and moonlight alone.
-    float daylight = smoothstep(0.08, 0.36, sun_dir.y) * (1.0 - overcast_haze);
-    float haze = smoothstep(2500.0, 11800.0, distance_to_entry);
-    airlight = mix(airlight, vec3(dot(airlight, luminance_weights_rec2020)), 0.62 * daylight * haze * (1.0 - tangent));
     return (1.0 - clouds_transmittance) * airlight + clouds_scattering * air_transmittance;
 }
 

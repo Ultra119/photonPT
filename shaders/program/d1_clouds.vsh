@@ -17,6 +17,7 @@ out vec2 uv;
 flat out vec3 sun_color;
 flat out vec3 moon_color;
 flat out vec3 sky_color;
+flat out vec3 cloud_sky_radiance;
 
 flat out float aurora_amount;
 flat out mat2x3 aurora_colors;
@@ -101,6 +102,21 @@ void main() {
         clear_moon_color,
         moon_dir
     );
+    {
+        vec3 sum = vec3(0.0);
+        float wsum = 0.0;
+        const int N = 128;
+        for (int i = 0; i < N; ++i) {
+            float z = (float(i) + 0.5) / float(N);
+            float a = float(i) * 2.39996323;
+            vec3 d = vec3(vec2(cos(a), sin(a)) * sqrt(max(0.0, 1.0 - z * z)), z).xzy;
+            vec3 L = atmosphere_scattering(d, clear_sun_color, sun_dir, clear_moon_color, moon_dir, false);
+            float w = 0.32 + 0.68 * z;
+            sum += L * w;
+            wsum += w;
+        }
+        cloud_sky_radiance = sum / wsum;
+    }
 
     float cloud_light_scale = get_overcast_cloud_light_scale(overcast);
     sun_color = clear_sun_color * cloud_light_scale;

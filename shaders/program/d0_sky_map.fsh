@@ -46,6 +46,10 @@ uniform sampler3D colortex6; // 3D cloud shape (Perlin-Worley + 3 Worley octaves
 #define SAMPLER_CLOUD_SHAPE colortex6
 uniform sampler3D colortex7; // 3D cloud detail (3D curl + fine Worley)
 #define SAMPLER_CLOUD_DETAIL colortex7
+#if defined WORLD_OVERWORLD
+uniform sampler3D cloud_light_a_sampler;
+#define CLOUD_HAS_LIGHT_VOLUME
+#endif
 uniform sampler2D colortex4; // previous frame sky map for hemisphere average
 
 #if defined WORLD_OVERWORLD && defined GALAXY
