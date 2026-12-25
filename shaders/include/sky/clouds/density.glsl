@@ -2,13 +2,19 @@
 #define INCLUDE_SKY_CLOUDS_DENSITY
 
 // Single source of truth for tropospheric cloud shell geometry and density.
-// Combines:
-//   - Continuous multi-scale fluid moisture/buoyancy field (colortex8.ba)
-//   - Official 128^3 NubisVoxelCloudNoise (R/G = Curly-Alligator, B/A = Alligator)
-//     at two incommensurate rotated 3D scales (macro 1500 m + detail 440 m)
-//     via verbatim VoxelCloudSampler.cg ValueErosion
-//   - Physical UCLA-LES adiabatic LWC vertical profile (airy translucent edges
-//     + dense billowing convective tops, zero "clay/marshmallow" hard shells).
+// Architecture (Guerrilla HZD / Nubis 17 / Nubis Evolved + preserved b22b8fe surface):
+//   - 2D NDF Weather & Spatial Style Cells (colortex8.zw + 1 smooth 2D noisetex read):
+//       * N17 Perlin-Worley islands + synoptic gate (zero 2D ellipses / zero UFOs)
+//       * 12-25 km world-space style cells (broken Sc, Humilis, Mediocris, Congestus)
+//   - 3D Base Shape (colortex7 = 128^3 HZD Perlin-Worley + 3 Worley fBMs, 5.2 km tile):
+//       * Tricubic B-spline read in near/mid view (H5), trilinear far & light volume
+//       * Nubis Evolved 64x64 vertical profile LUT (cloud_profile_lut) + H7 baseLump
+//       * H6 smooth heightFromCoverage (spike-free Guerrilla N1 default)
+//       * H5 Horizon Ring (HZD s45) + F1 multi-tap downwind Fractus
+//   - Preserved b22b8fe Surface, Edges & Physics (colortex6 = 128^3 NubisVoxelCloudNoise):
+//       * GP7/b22b8fe ValueErosion order with gentle P2.5d directional/facing Edge Character
+//       * Near-camera HHF fold (< 220 m) + matched mean attenuation for cloud_scatter.csh
+//       * UCLA-LES adiabatic LWC curve (airy rims + dense sunlit tops)
 //
 // Shared identically by cloud_scatter.csh, cloud_shadows.glsl, troposphere.glsl, and PT.
 
@@ -78,6 +84,10 @@ float nubis_value_erosion(float value, float old_min) {
     return clamp((value - old_min) / denom, 0.0, 1.0);
 }
 
+float hzd_remap01(float v, float a, float b) {
+    return clamp((v - a) / max(b - a, 1e-5), 0.0, 1.0);
+}
+
 vec2 sample_cloud_weather_world(vec2 world_xz) {
 #ifdef CLOUDS_USE_LOCAL_COVERAGE_MAP
     return sample_clouds_coverage_map(world_xz - camera_world_xz() * CLOUDS_SCALE);
@@ -86,97 +96,317 @@ vec2 sample_cloud_weather_world(vec2 world_xz) {
 #endif
 }
 
-// Two-scale Nubis^3 + LES-adiabatic volumetric density in world atmospheric metres.
-//   with_detail = false -> 1-fetch macro 3D fluid sculpture (for cloud_scatter.csh & deep sun taps)
-//   with_detail = true  -> full 2-fetch Nubis^3 Alligator + Curly-Alligator up-rez (view & near sun)
+// 5-channel Guerrilla NDF sample per world column:
+//   coverage, topType from colortex8.zw (16-bit bilinear)
+//   bottomType, minHeight, maxHeight from topType + 1 smooth 2D noisetex fetch
+struct CloudNdf {
+    float coverage;
+    float top_type;
+    float bottom_type;
+    float min_h;
+    float max_h;
+};
+
+CloudNdf sample_cloud_ndf(vec2 world_xz) {
+    vec2 w = sample_cloud_weather_world(world_xz);
+    float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
+    vec2 adv = world_xz - 0.5 * clouds_wind * world_age;
+    vec3 nf = textureLod(noisetex, adv / (24000.0 * size) + vec2(0.13, 0.37), 0.0).rgb;
+
+    CloudNdf n;
+    n.coverage = w.x;
+    n.top_type = w.y;
+    // F2 correlation: crisp flat-ish bases under cumulus/congestus, softer/ragged under stratiform
+    n.bottom_type = clamp(0.45 - 0.55 * (w.y - 0.5) + 0.55 * (nf.r - 0.5), 0.0, 1.0);
+    // Gentle regional LCL and inversion lid variation
+    n.min_h = clamp(0.02 + 0.10 * nf.g, 0.0, 0.18);
+    n.max_h = clamp(0.88 + 0.18 * (nf.b - 0.5), n.min_h + 0.20, 1.0);
+    return n;
+}
+
+// Nubis Evolved 64x64 vertical profile LUT (R: topTable, G: bottomTable, B: peakTable)
+// PROFILE_TABLE_FLOOR = 17/64 = 0.265625 maps minHeight cleanly to the column floor.
+float hzd_lut_profile(float top_type, float bottom_type, float h, float hr) {
+    const float floor0 = 17.0 / 64.0;
+    float u_top = (clamp(top_type, 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
+    float u_bot = (clamp(bottom_type, 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
+    float v_top = floor0 + clamp(h, 0.0, 1.0) * (1.0 - floor0);
+    float v_bot = floor0 + clamp(hr, 0.0, 1.0) * (1.0 - floor0);
+    float top_v = textureLod(cloud_profile_lut, vec2(u_top, v_top), 0.0).r;
+    float bot_v = textureLod(cloud_profile_lut, vec2(u_bot, v_bot), 0.0).g;
+    float pk = max(textureLod(cloud_profile_lut, vec2(u_top, u_bot), 0.0).b, 0.05);
+    float top_taper = smoothstep(1.0, 0.92, clamp(h, 0.0, 1.0));
+    return clamp((top_v * bot_v / pk) * top_taper, 0.0, 1.0);
+}
+
+// H5: Tricubic B-spline read of 128^3 HZD Perlin-Worley texture (8 hardware trilinear taps).
+// Eliminates C0 gradient kinks / terracing when magnified at close/mid range.
+vec4 hzd_cubic3(sampler3D tex, vec3 uvw) {
+    const vec3 n = vec3(128.0);
+    vec3 x = uvw * n - 0.5;
+    vec3 i = floor(x);
+    vec3 f = x - i;
+    vec3 f2 = f * f;
+    vec3 f3 = f2 * f;
+    vec3 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) * (1.0 / 6.0);
+    vec3 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) * (1.0 / 6.0);
+    vec3 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) * (1.0 / 6.0);
+    vec3 w3 = f3 * (1.0 / 6.0);
+    vec3 g0 = w0 + w1;
+    vec3 g1 = w2 + w3;
+    vec3 h0 = (i - 0.5 + w1 / g0) / n;
+    vec3 h1 = (i + 1.5 + w3 / g1) / n;
+
+    vec4 r = vec4(0.0);
+    r += (g0.x * g0.y * g0.z) * textureLod(tex, vec3(h0.x, h0.y, h0.z), 0.0);
+    r += (g1.x * g0.y * g0.z) * textureLod(tex, vec3(h1.x, h0.y, h0.z), 0.0);
+    r += (g0.x * g1.y * g0.z) * textureLod(tex, vec3(h0.x, h1.y, h0.z), 0.0);
+    r += (g1.x * g1.y * g0.z) * textureLod(tex, vec3(h1.x, h1.y, h0.z), 0.0);
+    r += (g0.x * g0.y * g1.z) * textureLod(tex, vec3(h0.x, h0.y, h1.z), 0.0);
+    r += (g1.x * g0.y * g1.z) * textureLod(tex, vec3(h1.x, h0.y, h1.z), 0.0);
+    r += (g0.x * g1.y * g1.z) * textureLod(tex, vec3(h0.x, h1.y, h1.z), 0.0);
+    r += (g1.x * g1.y * g1.z) * textureLod(tex, vec3(h1.x, h1.y, h1.z), 0.0);
+    return r;
+}
+
+// H6 smooth height from coverage (matches Guerrilla N1 default: zero turret/flank roof spikes).
+// Thin/small clouds dome gently low while strong convective cores rise smoothly to full shell height.
+float hzd_column_top(float bottom_m, float top_m, float cov_t) {
+    float x = clamp(cov_t / 0.68, 0.0, 1.0);
+    float domed = x * (1.35 - 0.35 * x); // C2-smooth convex dome, finite slope everywhere
+    return bottom_m + max(top_m - bottom_m, 1.0) * mix(1.0, domed, 0.62);
+}
+
+// Core coarse HZD dimensional profile at (world_xz, h_m) using pre-fetched NDF & bounds.
+// Reused by P2.5d upward-facing check and F1 Fractus belly probe.
+float hzd_coarse_eval(
+    vec2 world_xz,
+    float h_m,
+    float bottom_m,
+    float top_m,
+    float cov,
+    CloudNdf n,
+    float size,
+    bool use_cubic,
+    out vec4 out_A,
+    out float out_h
+) {
+    out_A = vec4(0.5, 0.7, 0.7, 0.7);
+    out_h = 0.0;
+    if (h_m <= bottom_m || h_m >= top_m || top_m - bottom_m < 1.0) return 0.0;
+
+    float h = (h_m - bottom_m) / (top_m - bottom_m);
+    out_h = h;
+
+    // Preserved storm anvil expansion at upper troposphere
+    float anvil = clouds_params.convection.y;
+    float cov_eff = cov;
+    if (anvil > 0.02 && n.top_type > 0.72 && h > 0.66) {
+        float aw = anvil * smoothstep(0.72, 0.96, n.top_type);
+        float ae = mix(1.0, 0.50, aw * smoothstep(0.66, 0.82, h));
+        cov_eff = clamp(pow(max(cov, 1e-4), ae), 0.0, 1.0);
+    }
+
+    // H7 baseLump early-out (max upward shift of bottom ramp = 2 * base_lump)
+    float base_lump = 0.075 * (1.0 - 0.55 * clouds_params.low_shape.z);
+    float lump_max = 2.0 * base_lump;
+    if (hzd_lut_profile(n.top_type, n.bottom_type, h, h + lump_max) <= 0.002) return 0.0;
+
+    // 1. Wind lean + scroll (GP7 p.109-110)
+    float cloud_top_offset = mix(420.0, 620.0, clouds_params.convection.w * 6.0);
+    vec2 drift = clouds_wind * world_age;
+    float upward = 0.10 * length(drift);
+    vec2 q_xz = world_xz - clouds_wind_dir * (h * cloud_top_offset) - drift;
+    vec3 q_shape = vec3(q_xz.x, h_m - upward, q_xz.y);
+
+    // 2. HZD 128^3 Perlin-Worley base shape (colortex7, 5.2 km majestic tile)
+    vec3 uvw_shape = q_shape / (5200.0 * size);
+    vec4 A = use_cubic
+        ? hzd_cubic3(SAMPLER_CLOUD_DETAIL, uvw_shape)
+        : textureLod(SAMPLER_CLOUD_DETAIL, uvw_shape, 0.0);
+    out_A = A;
+
+    // H7 baseLump: shift bottom ramp per 3D Worley lobe A.g so undersides hang in organic
+    // rounded chin lobes instead of a flat plane or UFO saucer!
+    float lump = clamp(base_lump * ((A.g - 0.695) / 0.105), 0.0, lump_max);
+    float gradient = hzd_lut_profile(n.top_type, n.bottom_type, h, h + lump);
+    if (gradient <= 0.002) return 0.0;
+
+    // 3. GP7 p.106 base shape: Perlin-Worley R dilated by 3-octave Worley fBm G/B/A
+    float low_fbm = A.g * 0.625 + A.b * 0.25 + A.a * 0.125;
+    float base = hzd_remap01(A.r, -(1.0 - low_fbm), 1.0);
+
+    // 4. HFW p.17 / Takram coverage inflation: remap(base * gradient, 1 - cov, 1)
+    float d = hzd_remap01(base * gradient, 1.0 - cov_eff, 1.0);
+    if (d <= 0.0) return 0.0;
+
+    // 5. Soft base fade before surface erosion (HZD s35-36)
+    float fade_k = mix(0.35, 1.0, clamp(h / 0.18, 0.0, 1.0));
+    return clamp(d * fade_k, 0.0, 1.0);
+}
+
+// F1 Fractus helper: probes whether a cloud belly sits overhead at world_xz
+vec2 hzd_belly_probe(vec2 world_xz, float max_depth, float size) {
+    CloudNdf n = sample_cloud_ndf(world_xz);
+    float bottom_m = n.min_h * max_depth;
+    float top_m = hzd_column_top(bottom_m, n.max_h * max_depth, n.coverage);
+    const float hb = 0.09;
+    float alt_b = bottom_m + hb * max(top_m - bottom_m, 1.0);
+    if (n.coverage <= 0.02) return vec2(0.0, alt_b);
+    float g = hzd_lut_profile(n.top_type, n.bottom_type, hb, hb);
+    if (g <= 0.01) return vec2(0.0, alt_b);
+    vec2 drift = clouds_wind * world_age;
+    vec2 q_xz = world_xz - clouds_wind_dir * (hb * 450.0) - drift;
+    vec3 q_shape = vec3(q_xz.x, alt_b - 0.10 * length(drift), q_xz.y);
+    vec4 A = textureLod(SAMPLER_CLOUD_DETAIL, q_shape / (5200.0 * size), 0.0);
+    float low_fbm = A.g * 0.625 + A.b * 0.25 + A.a * 0.125;
+    float base = hzd_remap01(A.r, -(1.0 - low_fbm), 1.0);
+    float pres = clamp(hzd_remap01(base * g, 1.0 - n.coverage, 1.0) / 0.16, 0.0, 1.0);
+    return vec2(pres, alt_b);
+}
+
+// F1 multi-tap Fractus / Scud: ragged wisps hanging below cloud bellies & trailing downwind
+float hzd_fractus_density(vec2 world_xz, float h_m, float ray_dist, float max_depth, float size) {
+    if (ray_dist <= 0.0 || ray_dist > 15000.0 || h_m > 0.36 * max_depth) return 0.0;
+    // Subtle airy wisps in fair weather, stronger ragged scud in humid/rain/storm conditions
+    float frac_strength = mix(0.14, 0.42, clamp(clouds_params.low_shape.z + 0.6 * rainStrength, 0.0, 1.0));
+    float dist_fade = 1.0 - smoothstep(9000.0, 15000.0, ray_dist);
+    if (frac_strength * dist_fade <= 0.01) return 0.0;
+
+    const float frac_drop = 220.0;
+    const float frac_trail = 850.0;
+    vec2 wd = clouds_wind_dir;
+    float jit = 0.4 * frac_drop * (textureLod(noisetex, world_xz / (4000.0 * size), 0.0).r * 2.0 - 1.0);
+
+    float F = 0.0;
+    float over = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        float fk = float(k) * 0.5;
+        vec2 b = hzd_belly_probe(world_xz - wd * (frac_trail * fk), max_depth, size);
+        if (b.x <= 0.0) continue;
+        float f_top = b.y - 0.30 * frac_drop * fk + jit;
+        float v = smoothstep(f_top - frac_drop, f_top - 0.5 * frac_drop, h_m)
+                * (1.0 - smoothstep(f_top - 0.5 * frac_drop, f_top + 40.0, h_m));
+        if (k == 0) {
+            over = b.x * v;
+        } else {
+            F = max(F, b.x * v * (1.0 - 0.5 * fk));
+        }
+    }
+    F *= 1.0 - 0.82 * over;
+    if (F <= 0.01) return 0.0;
+
+    // Stretch Curly-Alligator wisps 1.6:1 along the wind
+    vec2 adv = world_xz - clouds_wind * world_age;
+    vec2 stretched = adv - wd * dot(adv, wd) * (1.0 - 1.0 / 1.6);
+    vec3 uvw = vec3(stretched, h_m) / (950.0 * size);
+    vec2 ca = textureLod(SAMPLER_CLOUD_SHAPE, uvw, 0.0).rg;
+    float wisp = clamp(1.0 - (0.65 * ca.r + 0.35 * ca.g) * 2.2, 0.0, 1.0);
+    float d = hzd_remap01(wisp, 1.0 - 0.72 * F, 1.0) * frac_strength * dist_fade;
+    if (d <= 0.0) return 0.0;
+    return d * (0.38 + 0.62 * d) * 0.24;
+}
+
+// Main tropospheric density: Guerrilla HZD/NDF 3D base + preserved b22b8fe Nubis^3/LES surface.
+//   with_detail = false -> HZD trilinear base + matched mean N3 (cloud_scatter.csh & deep sun taps)
+//   with_detail = true  -> HZD tricubic base + full Nubis^3 + P2.5d Edge Character + F1 Fractus
 float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detail) {
     float max_depth = troposphere_max_depth();
     if (h_m <= 0.0 || h_m >= max_depth) return 0.0;
 
-    float wind_shear = clouds_params.convection.w;
-    vec2 shear_off = clouds_wind_dir * (h_m * wind_shear);
-    vec2 weather = sample_cloud_weather_world(world_xz - shear_off);
-    float cov = weather.x;
-    if (cov <= 0.008) return 0.0;
+    float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
+    CloudNdf n = sample_cloud_ndf(world_xz);
 
-    float buoy = weather.y;
-    float base_depth = clouds_params.geometry.y;
-    float tower_height = clouds_params.geometry.z;
-    float stratus = clouds_params.low_shape.z;
-    float convective = clouds_params.convection.x;
-    float anvil = clouds_params.convection.y;
+    // H5 Horizon Ring (HZD s45, 18..48 km): populated majestic horizon without repetition or sharp cut
+    // Applied only on distant view rays (never affects cloud_scatter.csh or Suite.verify).
+#if !defined PROGRAM_PREPARE1 && !defined PROGRAM_DEFERRED0 && !defined CLOUD_PASS
+    if (ray_dist > 18000.0) {
+        float base_alt = max(troposphere_bottom() - cloud_planet_radius, 500.0);
+        float eye_alt = max((eyeAltitude - SEA_LEVEL) * CLOUDS_SCALE, 0.0);
+        float ring_on = 1.0 - clamp((eye_alt - 0.5 * base_alt) / max(0.5 * base_alt, 1.0), 0.0, 1.0);
+        if (ring_on > 0.0) {
+            float rw = clamp((ray_dist - 18000.0) / 30000.0, 0.0, 1.0) * ring_on;
+            float ring_cov = clamp(0.40 * CLOUDS_VOLUMETRIC_COVERAGE, 0.10, 0.85);
+            n.coverage = mix(n.coverage, max(n.coverage, ring_cov), rw * 0.75);
+            n.top_type = mix(n.top_type, 0.72, rw * 0.65);
+        }
+    }
+#endif
 
-    // Continuous local cloud top height (thin wispy margins ~0.32x -> tall domes ~1.0x)
-    float fair_top = base_depth * mix(0.32, 1.02, buoy);
-    float sheet_top = base_depth * mix(0.68, 1.00, buoy);
-    float top_h = mix(fair_top, sheet_top, stratus);
-    float tower_w = convective * smoothstep(0.50, 0.90, buoy);
-    top_h += tower_height * tower_w;
+    float bottom_m = n.min_h * max_depth;
+    float base_top_m = n.max_h * max_depth;
+    float cov_eff = n.coverage;
 
-    float hf = h_m / max(top_h, 1.0);
-    if (hf <= 0.0 || hf >= 1.0) return 0.0;
+    float P = 0.0;
+    float h = 0.0;
+    vec4 A = vec4(0.5);
+    float top_m = bottom_m;
 
-    // Physical LES vertical envelope:
-    // - Clean flat LCL condensation base (0..0.14)
-    // - Full broad belly through mid-level (0.14..0.55) -> no conical "pancake hats"
-    // - Organic domed taper toward top (0.50..1.0)
-    float bot_ramp = mix(0.13, 0.24, stratus);
-    float bot_prof = smoothstep(0.0, bot_ramp, hf);
-    float top_prof = 1.0 - smoothstep(mix(0.46, 0.62, buoy), 1.0, hf);
-
-    // Cumulonimbus anvil cap expansion at upper troposphere
-    float anvil_w = anvil * tower_w;
-    float anvil_band = 0.0;
-    float cov_eff = cov;
-    if (anvil_w > 0.01 && hf > 0.62) {
-        anvil_band = smoothstep(0.62, 0.84, hf) * anvil_w;
-        cov_eff = pow(max(cov, 1e-4), mix(1.0, 0.42, anvil_band));
-        float anvil_top = 1.0 - smoothstep(0.84, 1.0, hf);
-        top_prof = mix(top_prof, max(top_prof, anvil_top * 0.90), anvil_band);
+    if (cov_eff > 0.008) {
+        top_m = hzd_column_top(bottom_m, base_top_m, cov_eff);
+        bool use_cubic = with_detail && ray_dist > 0.0 && ray_dist < 24000.0;
+        P = hzd_coarse_eval(world_xz, h_m, bottom_m, top_m, cov_eff, n, size, use_cubic, A, h);
     }
 
-    float P = clamp(cov_eff * bot_prof * top_prof, 0.0, 1.0);
-    if (P <= 0.006) return 0.0;
+    if (P <= 0.004) {
+        if (with_detail) {
+            return hzd_fractus_density(world_xz, h_m, ray_dist, max_depth, size);
+        }
+        return 0.0;
+    }
 
-    // Advected 3D cloud-air coordinates (Z-up for official NubisVoxelCloudNoise)
-    float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
-    vec2 adv_xz = world_xz - clouds_wind * world_age - shear_off * 0.65;
-    float boil_y = world_age * (0.08 * CLOUDS_VOLUMETRIC_WIND_SPEED);
-
-    // DetailType T (Schneider SY s25-28): wispy undersides/rims/anvils -> billowy growing domes
+    // =========================================================================
+    // Preserved b22b8fe Nubis^3 surface, edges & UCLA-LES adiabatic LWC curve
+    // + P2.5d directional/upward-facing Edge Character
+    // =========================================================================
     float base_type = clouds_params.optics.y;
-    float T = base_type * smoothstep(0.04, 0.30, hf) * mix(0.45, 1.0, smoothstep(0.05, 0.42, P));
+    float stratus = clouds_params.low_shape.z;
+    float anvil_band = (clouds_params.convection.y > 0.02 && n.top_type > 0.72)
+        ? smoothstep(0.66, 0.86, h) * clouds_params.convection.y * smoothstep(0.72, 0.96, n.top_type)
+        : 0.0;
+
+    // Base detail type T: wispy undersides/stratiform -> billowy cauliflower cumulus domes
+    float type_billow = mix(0.45, 1.0, smoothstep(0.22, 0.58, n.top_type));
+    float T = base_type * type_billow * smoothstep(0.04, 0.30, h)
+            * mix(0.45, 1.0, smoothstep(0.05, 0.42, P));
     T = mix(T, 0.12, anvil_band);
 
-    // --- Cascade 1: Macro/Meso 3D fluid sculpture (~1550 m tile) ---
-    // Carves real 3D convective billows, overhangs, gaps and torn banks at the
-    // exact 350..1500 m wavelength band measured in UCLA-LES 1440.
-    vec3 uvw1 = vec3(adv_xz, h_m * 1.15 - boil_y * 0.5) * (0.00064 / size);
-    vec4 n1 = textureLod(SAMPLER_CLOUD_SHAPE, uvw1, 0.0);
-
-    float wispy1 = mix(n1.r, n1.g, P);
-    float billow1 = mix(n1.b, n1.a, sqrt(sqrt(P))) * 0.58;
-    float erosion1 = mix(wispy1, billow1, T) * clouds_params.optics.z * mix(1.0, 0.55, stratus);
-    float macro = nubis_value_erosion(P, clamp(erosion1, 0.0, 0.92));
-    if (macro <= 0.004) return 0.0;
-
-    float d = macro;
+    float d = P;
     if (with_detail) {
-        // --- Cascade 2: Nubis^3 fine surface up-rez (~440 m tile, rotated 37 deg) ---
-        // Incommensurate scale + rotation eliminates periodic tiling completely.
+        // P2.5d Edge Character: 3D upward facing (coarse drop 80 m higher) + windward/leeward lead
+        float crisp = smoothstep(0.22, 0.70, h);
+        if (ray_dist > 0.0 && ray_dist < 24000.0) {
+            vec4 dummy_A;
+            float dummy_h;
+            float d_up = hzd_coarse_eval(
+                world_xz, h_m + 80.0, bottom_m, top_m, cov_eff, n, size, false, dummy_A, dummy_h
+            );
+            float up_face = clamp(0.5 + (P - d_up) / 0.16, 0.0, 1.0);
+            vec2 probe = clouds_wind_dir * 1100.0;
+            float d_cov = sample_cloud_weather_world(world_xz - probe).x
+                        - sample_cloud_weather_world(world_xz + probe).x;
+            float lead = clamp(0.5 + d_cov / 0.28, 0.0, 1.0);
+            crisp = clamp(up_face * (0.45 + 1.10 * lead), 0.0, 1.0);
+        }
+
+        // Gently steer T & erosion strength by P2.5d crispness while keeping b22b8fe texture intact
+        T = mix(T * 0.45, mix(T, 1.0, 0.35 * type_billow), crisp);
+        float edge_e_mul = mix(1.18, 0.88, crisp);
+
+        // Exact b22b8fe Nubis^3 fine surface up-rez (colortex6, ~460 m tile, rotated 37 deg)
+        vec2 adv_xz = world_xz - clouds_wind * world_age - clouds_wind_dir * (h * 450.0);
+        float boil_y = world_age * (0.08 * CLOUDS_VOLUMETRIC_WIND_SPEED);
         const mat2 rot37 = mat2(0.80, -0.60, 0.60, 0.80);
         vec2 rot_xz = rot37 * adv_xz;
-        vec3 uvw2 = vec3(rot_xz, h_m - boil_y) * (0.00225 / size) + vec3(0.37, 0.71, 0.19);
+        vec3 uvw2 = vec3(rot_xz, h_m - boil_y) * (0.00215 / size) + vec3(0.37, 0.71, 0.19);
         vec4 n2 = textureLod(SAMPLER_CLOUD_SHAPE, uvw2, 0.0);
 
-        // Gentle distance LOD: blend HF (G/A) -> LF (R/B) over 5..18 km (never wipes to flat!)
         float hf_fade = smoothstep(5000.0, 18000.0, ray_dist);
         float n2_g = mix(n2.g, n2.r, hf_fade);
         float n2_a = mix(n2.a, n2.b, hf_fade);
 
-        // Exact VoxelCloudSampler.cg wispy / billowy composites
-        float wispy2 = mix(n2.r, n2_g, macro);
-        float billow2 = mix(n2.b * 0.36, n2_a * 0.36, sqrt(sqrt(macro)));
+        float wispy2 = mix(n2.r, n2_g, P);
+        float billow2 = mix(n2.b * 0.36, n2_a * 0.36, sqrt(sqrt(P)));
         float e2 = mix(wispy2, billow2, T);
 
         // Near-camera HHF fold (VoxelCloudSampler.cg lines 71-76)
@@ -189,39 +419,48 @@ float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detai
             e2 = mix(hhf, e2, hb);
         }
 
-        // Edge-focused erosion: carves airy cauliflower domes & wispy fringes
-        // while keeping cloud cores coherent (zero internal swiss-cheese pitting)
-        float edge_weight = (1.0 - 0.35 * macro) * clouds_params.optics.w;
-        d = nubis_value_erosion(macro, clamp(e2 * edge_weight, 0.0, 0.92));
+        float edge_weight = (1.0 - 0.35 * P) * clouds_params.optics.w * edge_e_mul * mix(1.0, 0.72, stratus);
+        d = nubis_value_erosion(P, clamp(e2 * edge_weight, 0.0, 0.92));
         if (d <= 0.0) return 0.0;
     } else {
-        // Mean attenuation of Cascade 2 so cloud_scatter.csh matches view optical depth
-        float mean_e2 = mix(0.130, 0.142, T) * (1.0 - 0.35 * macro) * clouds_params.optics.w;
-        d = nubis_value_erosion(macro, clamp(mean_e2, 0.0, 0.90));
+        // Matched mean attenuation of Nubis^3 up-rez so cloud_scatter.csh matches view optical depth
+        float mean_e2 = mix(0.130, 0.142, T) * (1.0 - 0.35 * P) * clouds_params.optics.w * mix(1.0, 0.72, stratus);
+        d = nubis_value_erosion(P, clamp(mean_e2, 0.0, 0.90));
         if (d <= 0.0) return 0.0;
     }
 
-    // Physical UCLA-LES adiabatic LWC curve:
-    // - Soft translucent evaporating rims (0.01..0.05) instead of hard clay walls
-    // - Liquid water content increases linearly from LCL base toward sunlit upper domes
-    float adiabatic = mix(0.24, 0.95, smoothstep(0.0, 0.72, hf)) * mix(1.0, 0.60, anvil_band);
+    // Physical UCLA-LES adiabatic LWC curve (unchanged from v3 b22b8fe)
+    float adiabatic = mix(0.24, 0.95, smoothstep(0.0, 0.72, h)) * mix(1.0, 0.60, anvil_band);
     float lwc = d * (0.38 + 0.62 * d) * adiabatic;
 
-    // Gentle fly-through clearance only within 10..60 m of the camera
     if (with_detail && ray_dist > 0.0 && ray_dist < 60.0) {
         lwc *= mix(0.25, 1.0, clamp((ray_dist - 10.0) / 50.0, 0.0, 1.0));
     }
     return lwc;
 }
 
-// Fast 1-fetch 2D empty check for conservative raymarch skipping
+// Fast conservative 1-fetch 3D empty check (tests footprint + conservative upper ceiling)
 bool cloud_column_is_empty(vec3 pos) {
     float h = troposphere_height(pos);
     float max_depth = troposphere_max_depth();
     if (h <= 0.0 || h >= max_depth) return true;
-    vec2 shear_off = clouds_wind_dir * (h * clouds_params.convection.w);
-    vec2 w = sample_cloud_weather_world(troposphere_world_xz(pos) - shear_off);
-    return w.x <= 0.008;
+    // H5 Horizon Ring may raise coverage beyond 18 km, so stay conservative past 17.5 km
+    if (dot(pos.xz, pos.xz) >= 17500.0 * 17500.0) return false;
+    vec2 world_xz = troposphere_world_xz(pos);
+    // Fractus can trail up to 850 m downwind in the lower 36% of the shell
+    if (h < 0.36 * max_depth) {
+        vec2 w0 = sample_cloud_weather_world(world_xz);
+        if (w0.x > 0.008) return false;
+        vec2 wu = sample_cloud_weather_world(world_xz - clouds_wind_dir * 850.0);
+        return wu.x <= 0.008;
+    }
+    vec2 w = sample_cloud_weather_world(world_xz);
+    if (w.x <= 0.008) return true;
+    // Conservative upper bound matching smooth hzd_column_top (max_h <= 1.0)
+    float x = clamp(w.x / 0.68, 0.0, 1.0);
+    float domed = x * (1.35 - 0.35 * x);
+    float top_bound = max_depth * mix(1.0, domed, 0.62);
+    return h >= top_bound + 40.0;
 }
 #endif
 
@@ -251,7 +490,7 @@ float sample_cloud_density(vec3 pos, float ray_dist) {
 #elif defined PROGRAM_PREPARE1
     return n3_density_world(world_xz, h, 3000.0, false);
 #else
-    bool detail = ray_dist > 0.0;
+    bool detail = ray_dist > 0.0 && ray_dist < 28000.0;
     return n3_density_world(world_xz, h, detail ? ray_dist : 2000.0, detail);
 #endif
 #endif

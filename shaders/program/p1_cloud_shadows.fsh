@@ -30,6 +30,7 @@ flat in CloudsParameters clouds_params;
 // ------------
 
 uniform sampler2D noisetex;
+uniform sampler2D cloud_profile_lut;
 uniform sampler3D colortex6;
 uniform sampler3D colortex7;
 #ifdef CLOUDS_VOLUMETRIC_PRECOMPUTE_LOCAL_COVERAGE

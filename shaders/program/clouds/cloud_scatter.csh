@@ -26,8 +26,11 @@
 #include "/include/sky/clouds/parameters.glsl"
 
 uniform sampler2D noisetex;
+uniform sampler2D cloud_profile_lut;
 uniform sampler3D colortex6;
+uniform sampler3D colortex7;
 #define SAMPLER_CLOUD_SHAPE colortex6
+#define SAMPLER_CLOUD_DETAIL colortex7
 #ifdef CLOUDS_VOLUMETRIC_PRECOMPUTE_LOCAL_COVERAGE
 uniform sampler2D colortex8;
 #define CLOUDS_USE_LOCAL_COVERAGE_MAP

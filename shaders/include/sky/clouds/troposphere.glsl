@@ -15,8 +15,8 @@
 
 const float cloud_albedo = 0.9999;
 const vec3 cloud_ground_albedo = vec3(0.19, 0.20, 0.17);
-const float cloud_skin_step = 14.0;
-const float cloud_deep_growth = 1.62;
+const float cloud_skin_step = 18.0;
+const float cloud_deep_growth = 1.65;
 
 // Exact hardware-independent 8-tap clamped trilinear fetch from packed 128x128x56
 // fine light volume (Iris creates custom image.* samplers with GL_NEAREST).
@@ -104,9 +104,9 @@ float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist) {
     for (int i = 0; i < count && depth < max_depth; ++i) {
         float dist = t + ds * mix(0.5, jitter, j_w);
         vec3 p = pos + dir * dist;
-        // First 2 taps use full up-rez density for crisp dome & cauliflower relief
-        // (Nubis^3 s113); deeper taps use optically matched smooth density.
-        float tap_dist = (i < 2 && cam_dist < 12000.0) ? (cam_dist + dist) : 0.0;
+        // First near-surface tap uses full up-rez density for crisp dome relief
+        // (Nubis^3 s113); deeper taps use optically matched Cascade 1 density.
+        float tap_dist = (i == 0 && cam_dist < 9000.0) ? (cam_dist + dist) : 0.0;
         depth += ds * sample_cloud_density(p, tap_dist);
         t += ds;
         ds *= growth;
@@ -177,7 +177,7 @@ vec3 cloud_source_weights(
         vec4 ff, fm, cf, cm;
         sample_fine_light_volume(vec3(fuv, uz), ff, fm);
         vec2 cuv = (world_xz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5;
-        sample_coarse_ssbo_trilinear(vec3(cuv, uz), cf, cm);
+        sample_coarse_ssbo_bilinear(vec3(cuv, uz), cf, cm);
         vec2 inc_f = cloud_extract_incident(ff, fm, dir, inc_fb);
         vec2 inc_c = cloud_extract_incident(cf, cm, dir, inc_fb);
         incident = mix(inc_f, inc_c, smoothstep(0.42, 0.48, f_edge));
@@ -186,7 +186,7 @@ vec3 cloud_source_weights(
         float c_edge = max(abs(cuv.x - 0.5), abs(cuv.y - 0.5));
         if (c_edge < 0.48) {
             vec4 cf, cm;
-            sample_coarse_ssbo_trilinear(vec3(cuv, uz), cf, cm);
+            sample_coarse_ssbo_bilinear(vec3(cuv, uz), cf, cm);
             vec2 inc_c = cloud_extract_incident(cf, cm, dir, inc_fb);
             incident = mix(inc_c, inc_fb, smoothstep(0.42, 0.48, c_edge));
         }
@@ -260,11 +260,11 @@ CloudsResult draw_troposphere_clouds(
     CloudIntegral integral = CloudIntegral(1.0, 0.0, vec3(0.0));
 
     float steps = mix(
-        float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H) * (76.0 / 28.0),
-        float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_Z) * (36.0 / 14.0),
+        float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H) * (72.0 / 28.0),
+        float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_Z) * (32.0 / 14.0),
         abs(dir.y)
     );
-    float scale = clamp(240.0 + 0.14 * interval.x, 240.0, 5000.0);
+    float scale = clamp(300.0 + 0.16 * interval.x, 300.0, 6000.0);
     float growth = exp2(log2(1.0 + span / scale) / steps) - 1.0;
     float t = 0.0;
     int empty = 0;
@@ -277,8 +277,8 @@ CloudsResult draw_troposphere_clouds(
         float cam_dist = interval.x + t;
 #ifndef CLOUDS_PHASE1_LES
         if (!fine) {
-            // Fast 1-fetch 2D weather skip: zero 3D texture reads in clear sky.
-            float step_c = min(min(coarse, 68.0 + 0.010 * cam_dist), span - t);
+            // Fast 1-fetch 3D envelope skip (tests footprint + local tower ceiling)
+            float step_c = min(min(coarse, 84.0 + 0.014 * cam_dist), span - t);
             if (cloud_column_is_empty(origin + dir * (t + 0.5 * step_c))
                 && cloud_column_is_empty(origin + dir * (t + step_c))) {
                 t += step_c;
@@ -289,7 +289,7 @@ CloudsResult draw_troposphere_clouds(
             skin = cloud_skin_step;
         }
 #endif
-        float ds = min(min(coarse, skin + 0.005 * cam_dist), span - t);
+        float ds = min(min(coarse, skin + 0.006 * cam_dist), span - t);
         float sample_t = t + dither * ds;
         vec3 pos = origin + dir * sample_t;
         float density = cloud_view_density(pos, sample_t, interval.x + sample_t);

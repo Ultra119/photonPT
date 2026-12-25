@@ -36,10 +36,11 @@ flat in CloudsParameters clouds_params;
 //   Uniforms
 // ------------
 
-uniform sampler3D colortex6; // 3D cloud shape (Perlin-Worley + 3 Worley octaves)
+uniform sampler3D colortex6; // 3D cloud up-rez (NubisVoxelCloudNoise)
 #define SAMPLER_CLOUD_SHAPE colortex6
-uniform sampler3D colortex7; // 3D cloud detail (3D curl + fine Worley)
+uniform sampler3D colortex7; // 3D cloud base shape (HZD Perlin-Worley + 3 Worley octaves)
 #define SAMPLER_CLOUD_DETAIL colortex7
+uniform sampler2D cloud_profile_lut;
 uniform sampler3D cloud_light_a_sampler;
 #define CLOUD_HAS_LIGHT_VOLUME
 uniform sampler3D stbn_tex; // 64^3 Spatiotemporal Blue Noise
