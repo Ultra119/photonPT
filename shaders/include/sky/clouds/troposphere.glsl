@@ -177,7 +177,7 @@ vec3 cloud_source_weights(
         vec4 ff, fm, cf, cm;
         sample_fine_light_volume(vec3(fuv, uz), ff, fm);
         vec2 cuv = (world_xz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5;
-        sample_coarse_ssbo_bilinear(vec3(cuv, uz), cf, cm);
+        sample_coarse_ssbo_trilinear(vec3(cuv, uz), cf, cm);
         vec2 inc_f = cloud_extract_incident(ff, fm, dir, inc_fb);
         vec2 inc_c = cloud_extract_incident(cf, cm, dir, inc_fb);
         incident = mix(inc_f, inc_c, smoothstep(0.42, 0.48, f_edge));
@@ -186,7 +186,7 @@ vec3 cloud_source_weights(
         float c_edge = max(abs(cuv.x - 0.5), abs(cuv.y - 0.5));
         if (c_edge < 0.48) {
             vec4 cf, cm;
-            sample_coarse_ssbo_bilinear(vec3(cuv, uz), cf, cm);
+            sample_coarse_ssbo_trilinear(vec3(cuv, uz), cf, cm);
             vec2 inc_c = cloud_extract_incident(cf, cm, dir, inc_fb);
             incident = mix(inc_c, inc_fb, smoothstep(0.42, 0.48, c_edge));
         }
