@@ -9,12 +9,12 @@ struct CloudsParameters {
     vec4 geometry;
     // x: approx_cov_min, y: approx_cov_max, z: stratus_blend, w: development
     vec4 low_shape;
-    // x: convective_strength, y: anvil_strength, z: front_contrast, w: wind_shear
+    // x: convective_strength, y: anvil_strength, z: spatial_zone_mix [0..1], w: wind_shear
     vec4 convection;
     // x: packed hzd_ndf (footprint, coverage_bias_01, type_bias_01, scattered_mode),
     // y: packed hzd_shape (max_height, height_var_01, height_from_cov, table_type_cu),
     // z: packed org_ice (bank_elong, bank_scale_01, cirrus_uncinus, cirrostratus_veil),
-    // w: packed mid_wave (altocumulus, altostratus, asperitas, anvil_spread)
+    // w: packed mid_wave (altocumulus, altostratus, streets_a3, undulatus_b2)
     vec4 organization;
     // x: extinction_coeff, y: detail_type, z: erosion_str, w: detail_slider
     vec4 optics;
