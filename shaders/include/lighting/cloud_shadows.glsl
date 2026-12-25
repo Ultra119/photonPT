@@ -90,12 +90,13 @@ vec2 render_cloud_shadow_map(vec2 uv) {
         float extinction = troposphere_extinction();
         float first = intersect_sphere(origin, light_dir, bottom).y;
         float last = intersect_sphere(origin, light_dir, bottom + depth).y;
-        float oblique = clamp(0.32 / max(light_dir.y, 0.05), 1.0, 2.8);
-        int steps = int(round(16.0 * oblique));
+        float oblique = clamp(0.30 / max(light_dir.y, 0.08), 1.0, 1.8);
+        int steps = int(round(14.0 * oblique));
         vec3 local_origin = origin - vec3(0.0, bottom, 0.0);
         float ds = (last - first) / float(steps);
         for (int i = 0; i < steps && shadow.x > 0.005; ++i) {
             vec3 local_pos = local_origin + light_dir * (first + ds * (float(i) + 0.5));
+            if (cloud_column_is_empty(local_pos)) continue;
             float density = sample_cloud_density(local_pos, 0.0);
             if (density > eps) {
                 float height = troposphere_height(local_pos);
