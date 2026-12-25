@@ -67,7 +67,7 @@ def read_power():
 
 
 def _vertex_preamble(defines, keep_setup=False):
-    vertex = check.build("/world0/deferred1.vsh", "comp", list(defines or []))
+    vertex = check.build("/world0/deferred1.vsh", "comp", ["CLOUDS_DEBUG_DAY_ANCHORS"] + list(defines or []))
     if keep_setup:
         vertex, _, _ = vertex.partition("vec2 vertex_pos = gl_Vertex")
         vertex = vertex.replace("void main() {\n    uv = gl_MultiTexCoord0.xy;", "void setup_clouds() {") + "\n}\n"

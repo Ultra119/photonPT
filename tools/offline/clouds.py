@@ -36,7 +36,7 @@ def _patch_high_steps(clouds_src):
 
 
 def source(defines, mode="realtime", clouds_patch=None):
-    eff_defines = list(defines)
+    eff_defines = ["CLOUDS_DEBUG_DAY_ANCHORS"] + list(defines)
     if mode == "high-steps":
         eff_defines.extend([
             "CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H=256",
@@ -173,7 +173,7 @@ def set_weather(renderer, scene):
 class Suite:
     def __init__(self, renderer: Renderer, defines=None, use_scatter=True):
         self.renderer = renderer
-        self.defines = list(defines) if defines else []
+        self.defines = ["CLOUDS_DEBUG_DAY_ANCHORS"] + (list(defines) if defines else [])
         self.use_scatter = use_scatter
         assets = SHADERS / "image"
         noise = read_png(assets / "noise.png", alpha=True)

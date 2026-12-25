@@ -1,7 +1,7 @@
 # Handoff & План развития объёмных облаков Photon (актуально на 25.12.2026)
 
 > **Старт для нового агента:** Прочитай этот документ целиком + `.agents/skills/photon-pt/SKILL.md`, затем проверь `git status --short` и `git log -3 --oneline`.
-> **Текущее состояние дерева:** ветка `copy-arena`, коммит **`80105bc`** (`clouds: stage 2.7 lossless GPU optimizations and live/ab_git bench commands` — ПРИНЯТ и закоммичен!) + **незакоммиченный чистый 100%-lossless Этап 2.8 (Wave32 CS `d1_clouds` + hoisted `Cb` cell cache + hoisted `zone_hft` + fast fractus + spherical terrain early-out)**. Линейный HDR-дифф против `80105bc`: **`p50_rel = 0.00%`, `p95_rel = 0.00%`** на `Day10_Sunset`/`Day16_StormSun`/`Day10_Cumulus` (`1.07%` на `Day20_MultiZ_Sun`, `dark<0.72 = 0.00%–0.02%`, `0 NaN/Inf`). Коммит — после приёмки пользователя!
+> **Текущее состояние дерева:** ветка `copy-arena`, коммит **`91b920b`** (`clouds: stage 2.8 Wave32 d1_clouds compute pass and lossless Cb/zone hoisting` — ПРИНЯТ и закоммичен!) + **незакоммиченный финальный Этап 3 (Шаг 4)**: фикс `LOW` пресета (`deferred1_g/h → deferred2_b/c.csh`), `Ultra = TU=3` (как `High`), новые настройки меню (`CLOUDS_SPATIAL_VARIETY`, `CLOUDS_FRACTUS_STRENGTH`, `CLOUDS_CUMULONIMBUS_ANVILS`), удаление мёртвой `CLOUDS_VOLUMETRIC_AMBIENT_STEPS` и временного LES (`tmp_les_1440.dat`), скрытие якорей `Day 10..20` за `#ifdef CLOUDS_DEBUG_DAY_ANCHORS`, полная валидация (`matrix_compute 1395/1395`, `matrix 1014/1014`, `properties_lint OK`, `pt_state_test OK`, `Suite.verify = 0 drift`, живой MC `DIAG = 0` и `0 NaN/Inf`) + финальные листы **`PT 256 SPP | Новый RT`**. Коммит — после финальной приёмки пользователя!
 > **Утверждённый масштаб/высота:** пользователь утвердил реалистичные `CLOUDS_SCALE = 1.0` и `CLOUDS_VOLUMETRIC_ALTITUDE = 1500.0` (оставляем их).
 
 ---
@@ -146,9 +146,8 @@
 
 ## 3. Что делать дальше (для агента в новой сессии)
 
-### Ближайший шаг — Приёмка Этапа 2.8 + коммит + переход к Этапу 3 (Шаг 4)
-1. **Приёмка 12-сценного A/B (`stage2_8_ab_review.md`)** и коммит чистого lossless Этапа 2.8 (живой MC уже подтверждён: `12.19 мс / 82.0 FPS`, `d1_h = 2.38 мс`, `0` ошибок/предупреждений, `0 NaN/Inf`).
-2. **После приёмки и коммита Этапа 2.8:** согласовать сетку профилей `Low / Medium / High / Ultra / Screenshot` (`TU=3` для `High`, `TU=2` для `Ultra`) и закрыть Этап 3 (Шаг 4).
+### Ближайший шаг — Финальная приёмка Шага 4 и коммит
+1. **Приёмка финальных листов `PT 256 SPP | Новый RT`** (`final_pt256_vs_rt_review.md`) → финальный коммит Этапа 3 (Шага 4).
 
 ### Финальный этап — Этап 3 (Шаг 4): Удаление временного LES, чистка меню/профилей и полная валидация
 *(Запускать ТОЛЬКО после приёмки и коммита Этапа 2!)*

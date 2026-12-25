@@ -29,6 +29,8 @@ FILES = [
     ("/world-1/deferred1_f.csh", "comp"),
     ("/world1/deferred1_f.csh", "comp"),
     ("/world0/deferred2_a.csh", "comp"),
+    ("/world0/deferred2_b.csh", "comp"),
+    ("/world0/deferred2_c.csh", "comp"),
     ("/world0/deferred3_a.csh", "comp"),
     ("/world0/deferred3_b.csh", "comp"),
     ("/world0/deferred3_c.csh", "comp"),

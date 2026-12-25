@@ -78,7 +78,7 @@ layout(std430, binding = 5) readonly buffer CloudScatterState {
     vec4 cloud_state_fine;   // xy = fine_origin_xz, z = z_power, w = frameCounter
     vec4 cloud_state_meta;   // x = warm-start flag, yzw = reserved
     uvec4 coarse_saved[65536]; // xy = packHalf2x16(field), zw = packHalf2x16(moment)
-    // Per-frame setup published by deferred1_g.csh and read by deferred1_h.csh
+    // Per-frame setup published by deferred2_b.csh and read by deferred2_c.csh
     vec4 cloud_d1_sun;       // rgb = sun_color, a = aurora_amount
     vec4 cloud_d1_moon;      // rgb = moon_color
     vec4 cloud_d1_sky;       // rgb = sky_color

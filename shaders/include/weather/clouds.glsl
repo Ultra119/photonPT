@@ -77,7 +77,8 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx) {
     sky = blend_profiles(sky, profile_overcast, smoothstep(overcast_range.x, overcast_range.y, humidity + 0.14 * stable));
 
 #ifdef RANDOM_WEATHER_VARIATION
-    // Deterministic benchmark anchors (worldDay 10..20):
+#ifdef CLOUDS_DEBUG_DAY_ANCHORS
+    // Deterministic benchmark anchors (worldDay 10..20, enabled by offline eval/bench tools):
     //   10 = cumulus, 11 = clear (0% lower + trace cirrus), 12 = scattered,
     //   13 = towering, 14 = stratocumulus, 15 = overcast, 16 = storm,
     //   17 = A3 cloud streets, 18 = B2/B3 stratocumulus undulatus,
@@ -100,6 +101,7 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx) {
     } else if (day_idx == 20) {
         return profile_multizone;
     }
+#endif
 
     // Distinct daily dominant weather regime:
     //   ~12% completely clear (0% lower + ~5% trace cirrus)
@@ -129,10 +131,12 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx) {
     }
 #endif
 
-    // Active synoptic fronts on non-anchor days build convective cumulus congestus,
-    // and only strong warm-humid fronts spawn rare isolated distant Cb incus cells
-    // without turning sunny skies into solid storm overcast.
-    if (day_idx < 10 || day_idx > 20) {
+    // Active synoptic fronts build convective cumulus congestus, and only strong warm-humid
+    // fronts spawn rare isolated distant Cb incus cells without turning sunny skies into overcast.
+#ifdef CLOUDS_DEBUG_DAY_ANCHORS
+    if (day_idx < 10 || day_idx > 20)
+#endif
+    {
         float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
         float front = smoothstep(front_range.x, front_range.y, front_wave)
             * warmth * smoothstep(0.35, 0.68, humidity)
@@ -219,14 +223,19 @@ CloudsParameters get_clouds_parameters() {
     float base_radius = planet_radius + clouds_base_altitude(weather, rainStrength);
     // Unified HZD 3500 m base troposphere span so WEATHER_STATES maxHeight works 1:1
     float base_depth = profile.body.x * thick;
+#ifdef CLOUDS_CUMULONIMBUS_ANVILS
     float anvil = clamp01(profile.towers.y);
+#else
+    float anvil = 0.0;
+#endif
     float bank_elong = clamp01(profile.towers.z);
     float streets_a3 = clamp01(profile.custom.x);
     float undulatus_b2 = clamp01(profile.custom.y);
     // Rain and strong thunderstorms form continuous fronts without clear-sky spatial holes,
     // while rare isolated dry-afternoon Cb cells preserve surrounding mesoscale sky variety.
     float wet_lock = smoothstep(0.0, 0.35, max(rainStrength, clouds_thunder_strength()));
-    float spatial_mix = clamp01(profile.spatial_mix) * (1.0 - wet_lock) * (1.0 - smoothstep(0.42, 0.85, anvil));
+    float spatial_mix = clamp01(profile.spatial_mix * CLOUDS_SPATIAL_VARIETY)
+        * (1.0 - wet_lock) * (1.0 - smoothstep(0.42, 0.85, anvil));
 
     // Storm ceiling expands smoothly to CLOUDS_ANVIL_HEIGHT while surrounding clouds stay in base_depth
     float storm_extra = max(CLOUDS_ANVIL_HEIGHT - 3500.0, profile.towers.x);

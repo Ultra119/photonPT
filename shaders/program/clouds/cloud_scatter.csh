@@ -98,29 +98,16 @@ float sample_cell_water_world(vec2 world_xz, float h, float cell_xy, float cell_
     float hz = 0.25 * cell_z;
     float h0 = h - hz;
     float h1 = h + hz;
-#if CLOUD_PASS > 8 && !defined CLOUDS_PHASE1_LES
+#if CLOUD_PASS > 8
     return 0.5 * sample_cloud_density_profile_pair(world_xz, h0, h1);
 #else
     vec2 hxy = vec2(0.25 * cell_xy);
-#ifdef CLOUDS_PHASE1_LES
-    float s = 0.0;
-    s += sample_cloud_density_profile_world(world_xz + vec2(-hxy.x, -hxy.y), h0);
-    s += sample_cloud_density_profile_world(world_xz + vec2( hxy.x, -hxy.y), h0);
-    s += sample_cloud_density_profile_world(world_xz + vec2(-hxy.x,  hxy.y), h0);
-    s += sample_cloud_density_profile_world(world_xz + vec2( hxy.x,  hxy.y), h0);
-    s += sample_cloud_density_profile_world(world_xz + vec2(-hxy.x, -hxy.y), h1);
-    s += sample_cloud_density_profile_world(world_xz + vec2( hxy.x, -hxy.y), h1);
-    s += sample_cloud_density_profile_world(world_xz + vec2(-hxy.x,  hxy.y), h1);
-    s += sample_cloud_density_profile_world(world_xz + vec2( hxy.x,  hxy.y), h1);
-    return s * 0.125;
-#else
     float s = 0.0;
     s += sample_cloud_density_profile_pair(world_xz + vec2(-hxy.x, -hxy.y), h0, h1);
     s += sample_cloud_density_profile_pair(world_xz + vec2( hxy.x, -hxy.y), h0, h1);
     s += sample_cloud_density_profile_pair(world_xz + vec2(-hxy.x,  hxy.y), h0, h1);
     s += sample_cloud_density_profile_pair(world_xz + vec2( hxy.x,  hxy.y), h0, h1);
     return s * 0.125;
-#endif
 #endif
 }
 
@@ -216,7 +203,6 @@ void main() {
 
     clouds_params = get_clouds_parameters();
 
-#ifndef CLOUDS_PHASE1_LES
     // Instant early-out on completely clear / upper-layers-only days (0% lower clouds)
     if (clouds_params.low_shape.y <= 0.001
         && clouds_params.convection.z <= 0.001
@@ -228,7 +214,6 @@ void main() {
 #endif
         return;
     }
-#endif
 
     vec2 cam_xz = camera_world_xz() * CLOUDS_SCALE;
     vec2 coarse_origin = cloud_coarse_origin(cam_xz);

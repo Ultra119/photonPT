@@ -346,14 +346,12 @@ CloudsResult draw_troposphere_clouds(
     float dither,
     vec2 light_dither
 ) {
-#ifndef CLOUDS_PHASE1_LES
     // Instant 0-cost early-out on completely clear / upper-layers-only days
     if (clouds_params.low_shape.y <= 0.001
         && clouds_params.convection.z <= 0.001
         && clouds_params.convection.y <= 0.02) {
         return clouds_not_hit;
     }
-#endif
     vec2 interval = troposphere_view_interval(eye, dir);
     float span = min(interval.y - interval.x, CLOUDS_VOLUMETRIC_DISTANCE);
     if (distance_to_terrain >= 0.0) {
@@ -423,7 +421,6 @@ CloudsResult draw_troposphere_clouds(
         // Prevent thin shallow decks (e.g. 600 m overcast) from shrinking coarse below ~32 m
         float coarse = max((scale + t) * growth, skin_init * 1.8);
         float cam_dist = interval.x + t;
-#ifndef CLOUDS_PHASE1_LES
         if ((t - cache_check_t) > 2000.0) {
             vec3 cache_pos = origin + dir * t;
             // 5.6 km pad conservatively covers both the 2.0 km view stride and 5.2 km sun ray!
@@ -442,7 +439,6 @@ CloudsResult draw_troposphere_clouds(
                 continue;
             }
         }
-#endif
         // Coarse-to-fine search inside occupied columns: march empty Worley pockets / sub-base air
         // at 2.5x skin step with cheap trilinear + 1-tap LUT, then refine surface from exact t at skin_init!
         bool probe = !fine;
