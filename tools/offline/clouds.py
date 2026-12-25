@@ -80,6 +80,7 @@ def source(defines, mode="realtime", clouds_patch=None):
         #define SAMPLER_CLOUD_DETAIL detail_vol
         uniform sampler3D cloud_light_a_sampler;
         #define CLOUD_HAS_LIGHT_VOLUME
+        #define CLOUD_HAS_SKY_RADIANCE
         #ifdef CLOUDS_VOLUMETRIC_PRECOMPUTE_LOCAL_COVERAGE
         #define CLOUDS_USE_LOCAL_COVERAGE_MAP
         #endif

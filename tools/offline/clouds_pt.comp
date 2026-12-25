@@ -124,14 +124,15 @@ bool pt_is_empty_pos(vec3 local_pos) {
 
 #endif
 
-// Unbiased Ratio Tracking transmittance toward sun/moon through the cloud shell
-float pt_ratio_tracking_transmittance(
+// Stratified jittered 1D transmittance toward sun/moon through the cloud shell.
+// Unbiased for smooth 1D optical depth, reaches the full 24 km grazing sunset
+// path without ever hitting a step-budget blackout, and eliminates Ratio Tracking grain.
+float pt_sun_transmittance(
     vec3 start_world,
     vec3 dir,
     float bottom,
     float max_depth,
     float extinction,
-    float sigma_maj,
     inout uint rng
 ) {
     vec2 hit = intersect_spherical_shell(start_world, dir, bottom, bottom + max_depth);
@@ -140,33 +141,21 @@ float pt_ratio_tracking_transmittance(
     float t_end = min(hit.y, 24000.0);
     if (t >= t_end) return 1.0;
 
-    float Tr = 1.0;
+    float tau_acc = 0.0;
+    const float max_tau = 12.0;
     int steps = 0;
-    const int MAX_RT_STEPS = 1024;
-    while (t < t_end && Tr > 1e-3 && steps < MAX_RT_STEPS) {
-        vec3 cur_local = (start_world - vec3(0.0, bottom, 0.0)) + dir * t;
-        if (pt_is_empty_pos(cur_local)) {
-            float empty_dt = clamp(52.0 + 0.03 * t, 52.0, 320.0);
-            float t_next = min(t + empty_dt, t_end);
-            vec3 next_local = (start_world - vec3(0.0, bottom, 0.0)) + dir * t_next;
-            if (pt_is_empty_pos(next_local)) {
-                t = t_next;
-                ++steps;
-                continue;
-            }
-        }
-        float dt = -log(max(1.0 - pt_rand(rng), 1e-7)) / sigma_maj;
-        t += dt;
-        if (t >= t_end) break;
-        vec3 local_p = (start_world - vec3(0.0, bottom, 0.0)) + dir * t;
+    const int MAX_SUN_STEPS = 512;
+    while (t < t_end && tau_acc < max_tau && steps < MAX_SUN_STEPS) {
+        float ds = clamp(18.0 + 0.008 * t, 18.0, 160.0);
+        ds = min(ds, t_end - t);
+        float t_mid = t + ds * pt_rand(rng);
+        vec3 local_p = (start_world - vec3(0.0, bottom, 0.0)) + dir * t_mid;
         float d = pt_eval_density(local_p, 0.0, 0.0, true);
-        float ratio = clamp(extinction * d / sigma_maj, 0.0, 1.0);
-        Tr *= (1.0 - ratio);
+        tau_acc += extinction * d * ds;
+        t += ds;
         ++steps;
     }
-    // If ray ran out of steps while still inside thick medium, treat as occluded (0.0)
-    if (t < t_end && steps >= MAX_RT_STEPS) return 0.0;
-    return Tr;
+    return exp(-tau_acc);
 }
 
 // Evaluate physical environment radiance when a scattered path escapes the cloud shell
@@ -389,15 +378,15 @@ vec4 pt_trace_one_path(
                 // Clamp at 14.0 sr^-1 (~0.53 deg solar disc convolution) for clean
                 // silver lining without singular 0-angle spike.
                 ph_l = mie_hg_draine_phase(cos_l, mie_p, 14.0);
-                T_sun = pt_ratio_tracking_transmittance(
-                    cur_world, to_light, bottom, max_depth, extinction, sigma_maj_exact, rng
+                T_sun = pt_sun_transmittance(
+                    cur_world, to_light, bottom, max_depth, extinction, rng
                 );
             } else {
                 // Unclamped exact similarity HG phase & matching similarity extinction
                 // (100% energy conservation, zero fireflies!).
                 ph_l = henyey_greenstein_phase_safe(cos_l, g_sim);
-                T_sun = pt_ratio_tracking_transmittance(
-                    cur_world, to_light, bottom, max_depth, extinction_sim, sigma_maj_sim, rng
+                T_sun = pt_sun_transmittance(
+                    cur_world, to_light, bottom, max_depth, extinction_sim, rng
                 );
             }
             if (T_sun > 1e-5) {
