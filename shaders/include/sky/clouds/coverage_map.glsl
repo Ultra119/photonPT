@@ -132,6 +132,32 @@ vec4 clouds_storm_cell(vec2 world_xz, float anvil, float size) {
     return clouds_storm_cell_padded(world_xz, anvil, size, 0.0);
 }
 
+// Hoisted sparse Cb cell cache for a 2.4 km ray stride + 5.2 km sun ray:
+// Stores vec4(center_along, center_across, core_radius_m, cell_act) in wind coordinates,
+// reducing ~200 4-cell hash loops per pixel to 2 dot products per sample (100% exact).
+vec4 clouds_storm_cell_cache(vec2 world_xz, float anvil, float size, float extra_pad_m) {
+    vec4 cb = clouds_storm_cell_padded(world_xz, anvil, size, extra_pad_m);
+    if (cb.w <= 0.005) return vec4(0.0);
+    vec2 wd = clouds_wind_dir;
+    vec2 sd = vec2(wd.y, -wd.x);
+    return vec4(dot(world_xz, wd) - cb.x, dot(world_xz, sd) - cb.y, cb.z, cb.w);
+}
+
+vec4 clouds_storm_cell_from_cache(vec2 world_xz, vec4 cb_cache, float size) {
+    if (cb_cache.w <= 0.005) return vec4(0.0);
+    vec2 wd = clouds_wind_dir;
+    vec2 sd = vec2(wd.y, -wd.x);
+    float along = dot(world_xz, wd) - cb_cache.x;
+    float across = dot(world_xz, sd) - cb_cache.y;
+    float rad = cb_cache.z;
+    float warp_pad = 2400.0 * size;
+    if (along < -(1.85 * rad + warp_pad) || along > (3.65 * rad + warp_pad)
+        || abs(across) > (2.15 * rad + warp_pad)) {
+        return vec4(0.0);
+    }
+    return vec4(along, across, rad, cb_cache.w);
+}
+
 // 2D convective base footprint [0..1] for weather map & cloud shadows around each sparse Cb cell.
 float clouds_storm_mask(vec2 world_xz) {
     float anvil = clouds_params.convection.y;

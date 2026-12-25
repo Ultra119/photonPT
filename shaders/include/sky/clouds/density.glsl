@@ -590,6 +590,11 @@ float hzd_fractus_density(vec2 world_xz, CloudNdf n0, float h_m, float ray_dist,
     float edge_allow = 1.0 - 0.78 * smoothstep(0.18, 0.70, n0.coverage);
     if (edge_allow <= 0.05) return 0.0;
 
+    // Conservative height-band reject using w1 BEFORE fetching noisetex or colortex7
+    float top1 = hzd_column_top(bottom0, n0.max_h * layer_span, w1.x, n0.h_from_cov);
+    float alt_b1 = bottom0 + 0.09 * max(top1 - bottom0, 1.0);
+    if (h_m <= alt_b1 - 1.55 * frac_drop || h_m >= alt_b1 + 0.35 * frac_drop + 40.0) return 0.0;
+
     float jit = 0.70 * frac_drop * (textureLod(noisetex, world_xz / (28800.0 * size) + vec2(0.13, 0.37), 0.0).r - 0.5);
 
     CloudNdf n1 = n0;
@@ -614,9 +619,11 @@ float hzd_fractus_density(vec2 world_xz, CloudNdf n0, float h_m, float ray_dist,
 //   detail_mode =  0 -> HZD trilinear base + 1-tap LUT + matched mean N3 (cloud_scatter.csh & deep sun taps)
 //   detail_mode =  1 -> HZD trilinear base + crisp Nubis^3 erosion (near-surface sun tap i==0; no tricubic/P2.5d/fractus)
 //   detail_mode =  2 -> HZD tricubic base + full Nubis^3 + P2.5d Edge Character + F1 Fractus (primary view)
-//   allow_cb         -> caller-hoisted sparse Cb bounding hint (false skips clouds_storm_cell 100% losslessly!)
+//   cb_cache         -> caller-hoisted sparse Cb cell cache:
+//                       w < 0.0 = unhoisted (run clouds_storm_cell), w == 0.0 = no Cb nearby,
+//                       w > 0.005 = evaluate exact (along, across) in 2 dot products!
 //   out_local_h      -> actual local cloud-column height fraction [0..1] (negative for fractus)
-float n3_density_world_ex(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, int detail_mode, bool allow_cb, out float out_local_h) {
+float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, int detail_mode, vec4 cb_cache, out float out_local_h) {
     out_local_h = 0.0;
     float max_depth = troposphere_max_depth();
     if (h_m <= 0.0 || h_m >= max_depth) return 0.0;
@@ -644,12 +651,14 @@ float n3_density_world_ex(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
     }
 
     // Sparse isolated Cumulonimbus incus + continuous downwind fibrous anvil (zero vertical walls!)
-    float anvil = allow_cb ? clouds_params.convection.y : 0.0;
+    float anvil = (cb_cache.w != 0.0) ? clouds_params.convection.y : 0.0;
     float anvil_band = 0.0;
     float anvil_plume_t = 0.0;
     float cb_tower_w = 0.0;
     if (anvil > 0.02 && !(detail_mode == 0 && h_m < layer_span && P > 0.38)) {
-        vec4 cb = clouds_storm_cell(world_xz, anvil, size);
+        vec4 cb = (cb_cache.w > 0.005)
+            ? clouds_storm_cell_from_cache(world_xz, cb_cache, size)
+            : clouds_storm_cell(world_xz, anvil, size);
         if (cb.w > 0.005) {
             float a_share, p_t, t_w;
             float P_cb = hzd_cb_incus_coarse(
@@ -777,6 +786,10 @@ float n3_density_world_ex(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
     return lwc;
 }
 
+float n3_density_world_ex(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, int detail_mode, bool allow_cb, out float out_local_h) {
+    return n3_density_world_cb(world_xz, n, h_m, ray_dist, detail_mode, vec4(0.0, 0.0, 0.0, allow_cb ? -1.0 : 0.0), out_local_h);
+}
+
 float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_detail, out float out_local_h) {
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
     CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
@@ -801,9 +814,8 @@ float sample_cloud_density_profile_pair(vec2 world_xz, float h0, float h1) {
 }
 
 // Fast conservative 1-fetch 3D empty check (tests footprint + conservative LUT upper ceiling).
-// When allow_cb == false (caller proved pos is outside all sparse Cb cells), skips all air
-// above the base layer_span and runs zero clouds_storm_cell hash loops!
-bool cloud_column_is_empty_ex(vec3 pos, bool allow_cb) {
+// Uses hoisted cb_cache (w == 0 skips Cb, w > 0.005 uses 2 dot products, w < 0 evaluates full cell).
+bool cloud_column_is_empty_cb(vec3 pos, vec4 cb_cache) {
     float h = troposphere_height(pos);
     float active_depth = troposphere_scatter_depth();
     if (h <= 0.0 || h >= active_depth) return true;
@@ -811,7 +823,7 @@ bool cloud_column_is_empty_ex(vec3 pos, bool allow_cb) {
     // Completely clear / upper-layers-only days have strictly 0 lower volumetric clouds
     if (clouds_params.low_shape.y <= 0.001 && spatial_mix <= 0.001 && clouds_params.convection.y <= 0.02) return true;
     float layer_span = troposphere_layer_span();
-    if (allow_cb && clouds_params.convection.y > 0.02) {
+    if (cb_cache.w != 0.0 && clouds_params.convection.y > 0.02) {
         vec2 wxz = troposphere_world_xz(pos);
         if (h < layer_span + 60.0) {
             if (sample_cloud_weather_world(wxz).x > 0.085) return false;
@@ -821,7 +833,10 @@ bool cloud_column_is_empty_ex(vec3 pos, bool allow_cb) {
             }
         }
         float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
-        return clouds_storm_cell(wxz, clouds_params.convection.y, size).w <= 0.005;
+        vec4 cb = (cb_cache.w > 0.005)
+            ? clouds_storm_cell_from_cache(wxz, cb_cache, size)
+            : clouds_storm_cell(wxz, clouds_params.convection.y, size);
+        return cb.w <= 0.005;
     }
 
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
@@ -849,16 +864,24 @@ bool cloud_column_is_empty_ex(vec3 pos, bool allow_cb) {
     return h >= top_bound + 60.0;
 }
 
+bool cloud_column_is_empty_ex(vec3 pos, bool allow_cb) {
+    return cloud_column_is_empty_cb(pos, vec4(0.0, 0.0, 0.0, allow_cb ? -1.0 : 0.0));
+}
+
 bool cloud_column_is_empty(vec3 pos) {
-    return cloud_column_is_empty_ex(pos, true);
+    return cloud_column_is_empty_cb(pos, vec4(0.0, 0.0, 0.0, -1.0));
+}
+
+vec4 cloud_cb_cache_nearby(vec3 pos, float extra_pad_m) {
+    float anvil = clouds_params.convection.y;
+    if (anvil <= 0.02) return vec4(0.0);
+    return clouds_storm_cell_cache(
+        troposphere_world_xz(pos), anvil, max(CLOUDS_VOLUMETRIC_SIZE, 0.25), extra_pad_m
+    );
 }
 
 bool cloud_has_cb_nearby(vec3 pos, float extra_pad_m) {
-    float anvil = clouds_params.convection.y;
-    if (anvil <= 0.02) return false;
-    return clouds_storm_cell_padded(
-        troposphere_world_xz(pos), anvil, max(CLOUDS_VOLUMETRIC_SIZE, 0.25), extra_pad_m
-    ).w > 0.005;
+    return cloud_cb_cache_nearby(pos, extra_pad_m).w > 0.005;
 }
 #endif
 
@@ -937,8 +960,8 @@ vec3 sample_cloud_zone_hft(vec3 pos) {
 
 // Sun-shadow tap density: uses crisp Nubis^3 erosion on near-surface tap i==0 (detail_mode = 1,
 // skipping expensive 8-tap tricubic, P2.5d d_up, and fractus) and optically matched
-// macro density (detail_mode = 0) on deeper taps, reusing hoisted 24 km zone_hft and Cb hint.
-float sample_cloud_sun_density_zoned(vec3 pos, float tap_dist, vec3 zone_hft, bool allow_cb) {
+// macro density (detail_mode = 0) on deeper taps, reusing hoisted 24 km zone_hft and Cb cache.
+float sample_cloud_sun_density_cached(vec3 pos, float tap_dist, vec3 zone_hft, vec4 cb_cache) {
     float depth = troposphere_max_depth();
     float h = troposphere_height(pos);
     if (h <= 0.0 || h >= depth) return 0.0;
@@ -947,13 +970,17 @@ float sample_cloud_sun_density_zoned(vec3 pos, float tap_dist, vec3 zone_hft, bo
 #else
     vec2 world_xz = troposphere_world_xz(pos);
     vec2 w = sample_cloud_weather_world(world_xz);
-    if (w.x <= 0.085 && !allow_cb) return 0.0;
+    if (w.x <= 0.085 && cb_cache.w == 0.0) return 0.0;
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
     CloudNdf n = sample_cloud_ndf_with_zone(world_xz, w, hzd_shape, zone_hft);
     float d_h;
     int mode = (tap_dist > 0.0) ? 1 : 0;
-    return n3_density_world_ex(world_xz, n, h, tap_dist > 0.0 ? tap_dist : 2000.0, mode, allow_cb, d_h);
+    return n3_density_world_cb(world_xz, n, h, tap_dist > 0.0 ? tap_dist : 2000.0, mode, cb_cache, d_h);
 #endif
+}
+
+float sample_cloud_sun_density_zoned(vec3 pos, float tap_dist, vec3 zone_hft, bool allow_cb) {
+    return sample_cloud_sun_density_cached(pos, tap_dist, zone_hft, vec4(0.0, 0.0, 0.0, allow_cb ? -1.0 : 0.0));
 }
 
 float sample_cloud_sun_density(vec3 pos, float tap_dist) {
@@ -980,7 +1007,7 @@ float sample_cloud_density(vec3 pos, float ray_dist) {
 #endif
 }
 
-float cloud_view_density_mode_ex(vec3 pos, float t, float cam_dist, int view_mode, bool allow_cb, out float local_h) {
+float cloud_view_density_mode_cached(vec3 pos, float t, float cam_dist, int view_mode, vec3 zone_hft, vec4 cb_cache, out float local_h) {
     local_h = 0.5;
     const float limit = CLOUDS_VOLUMETRIC_DISTANCE;
     float fade = 1.0 - smoothstep(0.58 * limit, limit, t);
@@ -998,14 +1025,22 @@ float cloud_view_density_mode_ex(vec3 pos, float t, float cam_dist, int view_mod
 #elif defined PROGRAM_PREPARE1
     return n3_density_world_h(world_xz, h, 3000.0, false, local_h) * fade;
 #else
+    vec2 w = sample_cloud_weather_world(world_xz);
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
-    CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
+    CloudNdf n = sample_cloud_ndf_with_zone(world_xz, w, hzd_shape, zone_hft);
     bool in_range = cam_dist > 0.0 && cam_dist < 28000.0;
     // view_mode: -1 = coarse empty probe, 1 = deep-interior trilinear + Nubis^3, 2 = full foreground surface
     int mode = (view_mode < 0) ? -1 : (in_range ? view_mode : 0);
-    return n3_density_world_ex(world_xz, n, h, in_range ? cam_dist : 2000.0, mode, allow_cb, local_h) * fade;
+    return n3_density_world_cb(world_xz, n, h, in_range ? cam_dist : 2000.0, mode, cb_cache, local_h) * fade;
 #endif
 #endif
+}
+
+float cloud_view_density_mode_ex(vec3 pos, float t, float cam_dist, int view_mode, bool allow_cb, out float local_h) {
+    return cloud_view_density_mode_cached(
+        pos, t, cam_dist, view_mode, sample_cloud_zone_hft(pos),
+        vec4(0.0, 0.0, 0.0, allow_cb ? -1.0 : 0.0), local_h
+    );
 }
 
 float cloud_view_density_mode(vec3 pos, float t, float cam_dist, int view_mode, out float local_h) {

@@ -106,7 +106,7 @@ vec2 cloud_extract_incident(vec4 field, vec4 flux, vec3 dir, vec2 fallback) {
     return mix(fallback, clamped, smoothstep(0.0, 0.005, field.a));
 }
 
-float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float view_trans, bool allow_cb) {
+float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float view_trans, vec3 zone_hft, vec4 cb_cache) {
 #if defined PROGRAM_DEFERRED0
     const int count = 4;
     const float growth = 2.05;
@@ -123,7 +123,7 @@ float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float vi
     float height = troposphere_height(pos);
     float vertical = dir.y >= 0.0 ? max(depth_max - height, 0.0) : height;
     if (vertical <= 1.0) return 0.0;
-    // Two-zone anti-aliased solar optical depth (matches 080b90d quality):
+    // Two-zone anti-aliased solar optical depth (matches 080b90d/80105bc quality):
     //   0 .. 5.2 km: crisp 3D march (max ds ~ 1.3 km, zero multi-km 3D point-sampling noise!)
     //   5.2 .. 20 km (low sun only): 2-3 smooth 2D colortex8 macro taps (0 3D texture fetches)
     float low_sun = 1.0 - smoothstep(0.04, 0.32, abs(dir.y));
@@ -136,14 +136,13 @@ float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float vi
     float inv_ext = 1.0 / max(extinction, 1e-4);
     float max_depth = ((cam_dist < 20000.0) ? 6.5 : 8.5) * inv_ext;
 
-    vec3 zone_hft = sample_cloud_zone_hft(pos);
     for (int i = 0; i < count && depth < max_depth; ++i) {
         float dist = t + ds * mix(0.5, jitter, j_w);
         vec3 p = pos + dir * dist;
         // First near-surface tap uses crisp Nubis^3 erosion (Nubis^3 s113) without
         // tricubic/P2.5d/fractus overhead; deeper taps use optically matched macro density.
         float tap_dist = (i == 0 && cam_dist < 9000.0 && view_trans >= 0.30) ? (cam_dist + dist) : 0.0;
-        depth += ds * sample_cloud_sun_density_zoned(p, tap_dist, zone_hft, allow_cb);
+        depth += ds * sample_cloud_sun_density_cached(p, tap_dist, zone_hft, cb_cache);
         t += ds;
         ds *= growth;
         j_w *= 0.64;
@@ -202,7 +201,8 @@ vec3 cloud_source_weights(
     float cam_dist,
     float local_h,
     float view_trans,
-    bool allow_cb,
+    vec3 zone_hft,
+    vec4 cb_cache,
     vec2 fine_origin,
     vec2 coarse_origin,
     float scatter_depth_m,
@@ -295,13 +295,13 @@ vec3 cloud_source_weights(
     if (lv_w > 0.85) {
         sun_tau = -log(max(lv_beam, 1e-4)) * (1.0 / 0.1567);
     } else {
-        sun_tau = cloud_sun_depth(lit_pos, light, jitter, cam_dist, view_trans, allow_cb);
+        sun_tau = cloud_sun_depth(lit_pos, light, jitter, cam_dist, view_trans, zone_hft, cb_cache);
     }
 #else
     if (in_fine_lv && lv_w > 0.98 && (lv_beam < 0.22 || view_trans < 0.32)) {
         sun_tau = -log(max(lv_beam, 1e-4)) * (1.0 / 0.1567);
     } else {
-        sun_tau = cloud_sun_depth(lit_pos, light, jitter, cam_dist, view_trans, allow_cb);
+        sun_tau = cloud_sun_depth(lit_pos, light, jitter, cam_dist, view_trans, zone_hft, cb_cache);
     }
 #endif
 
@@ -415,24 +415,29 @@ CloudsResult draw_troposphere_clouds(
 #endif
 
     bool has_cb_global = (clouds_params.convection.y > 0.02);
-    float cb_check_t = -1e9;
-    bool cb_near = false;
+    float cache_check_t = -1e9;
+    vec4 cb_cache = vec4(0.0);
+    vec3 zone_hft = sample_cloud_zone_hft(origin);
 
     for (int i = 0; i < budget && t < span && integral.transmission > 0.02; ++i) {
         // Prevent thin shallow decks (e.g. 600 m overcast) from shrinking coarse below ~32 m
         float coarse = max((scale + t) * growth, skin_init * 1.8);
         float cam_dist = interval.x + t;
 #ifndef CLOUDS_PHASE1_LES
-        if (has_cb_global && (t - cb_check_t) > 2400.0) {
-            // 5.6 km pad conservatively covers both the 2.4 km view stride and 5.2 km sun ray!
-            cb_near = cloud_has_cb_nearby(origin + dir * t, 5600.0);
-            cb_check_t = t;
+        if ((t - cache_check_t) > 2000.0) {
+            vec3 cache_pos = origin + dir * t;
+            // 5.6 km pad conservatively covers both the 2.0 km view stride and 5.2 km sun ray!
+            if (has_cb_global) {
+                cb_cache = cloud_cb_cache_nearby(cache_pos, 5600.0);
+            }
+            zone_hft = sample_cloud_zone_hft(cache_pos);
+            cache_check_t = t;
         }
         if (!fine) {
             // Fast 1-fetch 3D envelope skip (tests footprint + conservative LUT ceiling)
             float step_c = min(min(coarse, 160.0 + 0.026 * cam_dist), span - t);
-            if (cloud_column_is_empty_ex(origin + dir * (t + 0.5 * step_c), cb_near)
-                && cloud_column_is_empty_ex(origin + dir * (t + step_c), cb_near)) {
+            if (cloud_column_is_empty_cb(origin + dir * (t + 0.5 * step_c), cb_cache)
+                && cloud_column_is_empty_cb(origin + dir * (t + step_c), cb_cache)) {
                 t += step_c;
                 continue;
             }
@@ -448,7 +453,7 @@ CloudsResult draw_troposphere_clouds(
         vec3 pos = origin + dir * sample_t;
         float local_h;
         int view_mode = probe ? -1 : ((integral.transmission < 0.35) ? 1 : 2);
-        float density = cloud_view_density_mode_ex(pos, sample_t, interval.x + sample_t, view_mode, cb_near, local_h);
+        float density = cloud_view_density_mode_cached(pos, sample_t, interval.x + sample_t, view_mode, zone_hft, cb_cache, local_h);
         if (probe) {
             if (density <= 0.0) {
                 t += ds;
@@ -470,7 +475,7 @@ CloudsResult draw_troposphere_clouds(
         float jitter = fract(light_dither.x + float(i) * 0.75487766);
         vec3 weights = cloud_source_weights(
             pos, light, phase, dir, jitter, interval.x + sample_t, local_h, integral.transmission,
-            cb_near, fine_origin, coarse_origin, scatter_depth_m, z_pow
+            zone_hft, cb_cache, fine_origin, coarse_origin, scatter_depth_m, z_pow
         );
         integrate_cloud_step(integral, density, extinction, sample_t, ds, weights);
         // Keep crisp 28 m skin at entry, then smoothly relax step size even on translucent edges
