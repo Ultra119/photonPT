@@ -114,19 +114,35 @@ const CloudProfile profile_stratocumulus = CloudProfile(
     1.00
 );
 
-// Day 15 anchor: Overcast / rain stratus lid (WEATHER_STATES.overcast)
-const CloudProfile profile_overcast = CloudProfile(
-    vec4(0.84, 0.99, 0.90, 0.15),
-    vec4(3500.0, 1.12, 0.36, 0.64),
-    vec3(   0.0, 0.00, 0.30),
-    vec3(0.60, 0.00, 0.00),
-    vec2(0.00, 0.18),
-    vec4(0.00,  0.45, -0.75, 0.00),
-    vec4(0.35,  0.08,  0.40, 0.40),
-    0.60,
-    1.40,
+// Dry-day semi-overcast bridge: thin soft broken stratus/stratocumulus veil with gentle sky breaks
+// (preserves the light, airy broken-overcast sky between cumulus and heavy rain overcast).
+const CloudProfile profile_broken_overcast = CloudProfile(
+    vec4(0.76, 0.94, 0.82, 0.16),
+    vec4(3500.0, 1.08, 0.42, 0.66),
+    vec3(   0.0, 0.00, 0.35),
+    vec3(0.55, 0.00, 0.00),
+    vec2(0.06, 0.16),
+    vec4(0.00,  0.42, -0.72, 0.00),
+    vec4(0.38,  0.08,  0.40, 0.40),
+    0.50,
+    1.55,
     vec2(0.00, 0.00),
-    0.30
+    0.45
+);
+
+// Day 15 anchor: Solid thick nimbostratus rain / heavy overcast deck (zero blue-sky gaps under rain)
+const CloudProfile profile_overcast = CloudProfile(
+    vec4(0.92, 1.00, 0.92, 0.25),
+    vec4(3500.0, 1.15, 0.42, 0.58),
+    vec3(   0.0, 0.00, 0.35),
+    vec3(0.45, 0.00, 0.00),
+    vec2(0.00, 0.22),
+    vec4(0.00,  0.58, -0.35, 0.00),
+    vec4(0.70,  0.10,  0.35, 0.44),
+    0.65,
+    1.55,
+    vec2(0.00, 0.00),
+    0.00
 );
 
 // Day 16 anchor: Storm / Cumulonimbus + downwind anvil (preserves UCLA-LES physics)

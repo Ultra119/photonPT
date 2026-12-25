@@ -8,11 +8,11 @@
 //   Coarse cascade : 64x64x16   in bufferObject.5 SSBO   (48.0 km x 48.0 km, 750.0 m cell)
 //   Horizon (>23 km): two-stream vertical-diffusion + similarity analytic fallback
 
-const ivec3 CLOUD_FINE_SIZE = ivec3(128, 128, 28);
+const ivec3 CLOUD_FINE_SIZE = ivec3(96, 96, 24);
 const ivec3 CLOUD_COARSE_SIZE = ivec3(64, 64, 16);
 
 const float CLOUD_FINE_EXTENT = 8000.0;
-const float CLOUD_FINE_CELL = CLOUD_FINE_EXTENT / 128.0; // 62.5 m
+const float CLOUD_FINE_CELL = CLOUD_FINE_EXTENT / 96.0; // 83.33 m
 
 const float CLOUD_COARSE_EXTENT = 48000.0;
 const float CLOUD_COARSE_CELL = CLOUD_COARSE_EXTENT / 64.0; // 750.0 m

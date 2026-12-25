@@ -1,7 +1,7 @@
 # Handoff & План развития объёмных облаков Photon (актуально на 25.12.2026)
 
 > **Старт для нового агента:** Прочитай этот документ целиком + `.agents/skills/photon-pt/SKILL.md`, затем проверь `git status --short` и `git log -3 --oneline`.
-> **Текущее состояние дерева:** ветка `copy-arena`, коммит `eb2c10f` (`Improve fractus cloud lighting`, поверх `52f58be Add mesoscale cloud weather patterns`) + **незакоммиченные рабочие правки Этапа 2** (все 100% безпотерьные GPU-оптимизации в `coverage_map.glsl`, `density.glsl`, `scatter_clipmap.glsl`, `troposphere.glsl`, `cloud_scatter.csh`, `cloud_shadows.glsl`). Коммит делать только после подтверждения пользователя.
+> **Текущее состояние дерева:** ветка `copy-arena`, Этапы 2.2–2.6 (фикс транзишнов/wetness, плотный дождь, двухзонный `sun_depth`, оптимизации `d0`/`cloud_scatter`/`d1_clouds`, переделка редких `Cb incus` наковален + CLI-стенд `tools/cloud_eval/bench.py`) приняты пользователем и готовы к коммиту.
 > **Утверждённый масштаб/высота:** пользователь утвердил реалистичные `CLOUDS_SCALE = 1.0` и `CLOUDS_VOLUMETRIC_ALTITUDE = 1500.0` (оставляем их).
 
 ---
@@ -14,7 +14,7 @@
 2. **Старый `shaders/include/sky/clouds/troposphere.glsl` НЕ читать** (не лезть в `git show` до Фазы 1).
 3. **Поверхность, края и принятую физику UCLA-LES из `b22b8fe` (v3) НЕ ЛОМАТЬ!**
    - **Сохраняем нетронутыми:**
-     - Двухкаскадный физический солвер `cloud_scatter.csh` + `scatter_clipmap.glsl` (`128×128×28` fine `8×8 км` + `64×64×16` coarse `48×48 км` в `bufferObject.5` SSBO + двухпотоковый горизонт `>23 км`) и транспорт в `troposphere.glsl`.
+     - Двухкаскадный физический солвер `cloud_scatter.csh` + `scatter_clipmap.glsl` (`96×96×24` fine `8×8 км` + `64×64×16` coarse `48×48 км` в `bufferObject.5` SSBO + направленный двухпотоковый горизонт `>23 км`) и транспорт в `troposphere.glsl`.
      - Официальный 128³ шум `shaders/image/cloud_shape.dat` (`colortex6`, `NubisVoxelCloudNoise`: `R/G` Curly-Alligator, `B/A` Alligator) — `GP7/b22b8fe` `ValueErosion` поверхности и `F1 Fractus`.
      - **UCLA-LES адиабатическую кривую плотности** (`lwc = d * (0.38 + 0.62 * d) * adiabatic`, `extinction ≈ 0.115` — **НИКАКОГО** `pow(d, 0.45)`, **НИКАКИХ** искусственных затемнителей вроде `stormDark`!).
      - Базовая 3D-текстура формы `shaders/image/cloud_detail.dat` (`colortex7`, `128³ RGBA8`, `2×2×2` SS): Guerrilla HZD Perlin-Worley (`R`) + 3 октавы Worley fBm (`G/B/A`).
@@ -51,82 +51,73 @@
   - В `cloud_scatter.csh` добавлено энергосохраняющее замыкание диффузии при завершении `MARCH_STEPS` / горизонтальной границе клипмапа (`D16_STORM` `p50: 0.79 → 0.96`).
   - В `density.glsl` + `troposphere.glsl`: клочья `hzd_fractus_density` (сигнал `local_h < 0`) наследуют `sun_tau` и свет напрямую от базы основного облака `+180 м` выше в **обоих каскадах** (`fine` + `coarse`).
 
-### 2.2. Этап 2 — Часть 1: Аудит и безпотерьные оптимизации (незакоммиченные правки поверх `eb2c10f`)
-Уже внедрено и проверено (`check.py = 0`, `Suite.verify = 0 drift`, 3D-аудит `clip = 0.00%` по всем 11 якорям, `find_nan_source` в живом MC = `0 NaN/Inf`):
-1. **Убран 10-кратный статический инлайнинг `clouds_world_weather_field`** из `sample_clouds_coverage_map` (`colortex8` уровня 3 уже покрывает `±127 км > 100 км`) → время компиляции `38 с → 2 с`, `d1_clouds` сжался до **`128 VGPR / 0 спиллов / 4 Max Waves (Wave32)`**.
-2. **`cf_perlin2` переведён на безветвящийся 8-направленный bit-hash градиент `cf_grad_dot`** (`0 cos/sin`, `0` динамически индексируемых массивов → `0` scratch-спиллов).
-3. **`sample_cloud_ndf`, `clouds_storm_mask` и `fractus jit` переведены с `cf_pfbm` на 1 аппаратную билинейную выборку `noisetex.rga`** (`noise.png` `512×512`: `R/G/A` — готовый гладкий Перлин `dx_std = 0.014..0.037`, канал `B` не трогаем — он белый шум!). Это сняло **45–56% времени `d1_clouds`** и **~2× в `cloud_scatter`**.
-4. **Починен консервативный пропуск пустого пространства (`fine_miss` было `75.6` шагов/пиксель!):**
-   - По точному замеру `colortex7` (`max(base) = 0.8991`), любое `cov <= 0.085` математически даёт `P == 0` → ранний выход в `sample_cloud_ndf`, `cloud_column_is_empty`, `hzd_fractus_density`, `sample_cloud_sun_density`.
-   - `troposphere_view_interval` использует активный потолок `troposphere_scatter_depth()`, а `cloud_column_is_empty` учитывает точную таблицу `hzd_lut_hmax(u_top)` (+ консервативный пропуск ниже `55%` в шторме).
-   - Порог `coarse = max(..., cloud_skin_step * 1.8)` убрал вырождение шага на тонких слоях `Day15_Rain`.
-5. **Дедупликация и ранние выходы:**
-   - В `hzd_coarse_eval` убраны дубли `top_v`/`pk` (в 2× меньше `texelFetch` по LUT);
-   - Солнечный тап `i == 0` (`sample_cloud_sun_density`) использует `detail_mode = 1` (чистая эрозия `Nubis³` без `tricubic`/`P2.5d`/`fractus`);
-   - В `hzd_fractus_density` добавлен ранний выход по полосе высот до LUT/3D-выборок + переиспользование `n0`;
-   - В `sample_fine_light_volume` / `sample_coarse_ssbo_trilinear` убран 4-кратный инлайнинг, снижены лайв-VGPR, добавлен пропуск 8 выборок моментов при `field.a <= 1e-5`;
-   - В `cloud_scatter.csh` (`sample_cell_water_world`) пары `(h - hz, h + hz)` делят один `sample_cloud_ndf`;
-   - Мгновенный ранний выход в ясные/верхнеярусные дни (`Day 11/19`) во всех пассах (`0.18–0.25 мс` суммарно!).
+### 2.2. Этап 2.1 (checkpoint-коммит `f18d971` — ЗАКОММИЧЕН)
+- Убран 10-кратный статический инлайнинг `clouds_world_weather_field`, `cf_perlin2` переведён на безветвящийся bit-hash `cf_grad_dot`, `sample_cloud_ndf`/`clouds_storm_mask`/`fractus jit` переведены на 1-tap `noisetex.rga`, починен консервативный `cloud_column_is_empty` (`cov <= 0.085` и `hzd_lut_hmax`), дедуплицированы LUT-выборки и добавлен ранний выход на ясные дни (`0.23 мс`).
 
-### Текущий GPU-профиль (RX 6800 XT, `TDP макс = 230W`, загрузка выросла с `66%` до `90–100% TDP`!)
-*Standalone 1:1 замеры (`100%` неба без окклюзии террейном; в реальной игре ~45–50% закрыто землёй → `d1_clouds` примерно на 35–45% ниже):*
+### 2.3. Этап 2.2–2.5 (НЕЗАКОММИЧЕННЫЕ правки поверх `f18d971` — на визуальной и игровой приёмке пользователя!)
+Уже внедрено, перезагружено в живой Minecraft и проверено (`check.py = 0`, `Suite.verify = 0 drift`, 3D-аудит `max_clip = 0.00%`, живой MC `find_nan_source` = `0 NaN/Inf` по 25 текстурам):
+1. **Починен дёрганый транзишн погоды и «таймлапс» при замороженных тиках:**
+   - В `coverage_map.glsl` полностью убрано деление `adv` на меняющиеся во времени `base_stretch`/`base_scale` (только константные масштабы архетипов + смешивание выходов).
+   - В `clouds.glsl`, `core.glsl` и `d0_sky_map.fsh` облака отвязаны от real-time `wetness` (`wetnessHalfLife` дрейфовал минутами даже на паузе тиков) — теперь облака зависят только от `rainStrength` и `thunderStrength` (`0.0` дрейфа при `wetness: 0→0.85` на `world_age = 500k`, `weather_wind()` 0-arg overload сохранён для `displacement.glsl`).
+2. **Новый сплошной плотный дождь + старый просветный дождь как сухой профиль:**
+   - Старый тонкий просветный профиль сохранён в `profiles.glsl` как `profile_broken_overcast` и добавлен в ротацию сухих дней (`clouds.glsl`).
+   - `profile_overcast` + дождевой floor в `coverage_map.glsl` переделаны в плотный сплошной Nimbostratus (`max_height = 0.70`, `type_bias = -0.35`, покрытие в дожде `[0.78..0.98]` без голубых дыр).
+3. **Починены случайные тёмные пятна на средних/дальних кромках и расхождение горизонта с PT:**
+   - Двухзонный анти-алиасный `cloud_sun_depth`: `0..5.2 км` чёткий 3D-марш (`6` шагов, `5` на `>15 км`) + `5.2..20 км` (на низком солнце) 3 гладких 2D-тапа `sample_cloud_sun_macro_2d` по `colortex8` (убраны `5–8 км` алиасные 3D-шаги!).
+   - Переиспользование `lv_beam` строго только внутри `fine` (`in_fine_lv`, `f_edge <= 0.42`, `lv_beam < 0.22 || view_trans < 0.32`) — никогда не подменяет `sun_tau` на грубом `750 м` каскаде!
+   - Направленный физический `cloud_horizon_incident_fallback` с фазовой функцией малократного рассеяния по `dot(dir, light)` (`g = 0.34`, `ms_scale = 0.82`): на 256 SPP PT (`800×450`, `!CLOUDS_CIRRUS`) получено `Sunset_Away = 3.93%`, `Sunset_Side = 5.35%`, `Cumulus_Facing = 6.97%`, `Day18_Undul_Low = 6.99%`, `Day17_Streets = 9.44%`, `Sunset_Facing = 9.82%`, `darkEdge(<0.72) = 0.0%–0.2%`!
+4. **GPU-оптимизации всей облачной подсистемы (включая `d0_sky_map` и `cloud_scatter`):**
+   - `d0_sky_map.fsh` (`PROGRAM_DEFERRED0`, `192×108`): быстрый марш (`steps = 16`, `skin = 72 м`, `4` sun-шага) → `0.72–0.84 мс → 0.17–0.35 мс`.
+   - `cloud_scatter.csh`: fine-сетка **`96×96×24`** (`83.3 м`, в `2.07×` меньше вокселей, внутри существующего `128×128×56` без смены `shaders.properties`), `Wave32 (8,4,1)`, темпоральная амортизация coarse **4 итерации/кадр** на warm-кадрах (пропуск `pass 1..4` по `cloud_state_meta.x`, все 8 на cold-start/скачках), 1 центральная пара в `pass 9` (`Code Size: 59.9→26.1 КБ`), `RAYS = 8/8/16`, пропуск `moment` и `exp()` на пустых вокселях, адаптивный `N ∈ [10..28]` (`gr = 1.11`) в `compute_beam_world`.
+   - `d1_clouds`: coarse-to-fine проба пустого воздуха (`2.2 × skin`), 1-tap LUT в sun/scatter/probe/fractus (4-tap bilinear сохранён на основном луче!), `skin = 28 м` (`growth = 1.18`), `tricubic < 4.5 км`, `P2.5d < 6 км`, 1-tap `fractus < 7.5 км`.
 
-| Сцена | `prep+shdw+filt` (`512²`) | `cloud_scatter` (`a..m`) | `d1_clouds` `TU=2` (`960×540`) | `d1_clouds` `TU=3` (`640×360`) | **Σ `TU=2` (100% неба)** | **Σ `TU=3` (100% неба)** | **Оценка в игре (~50% неба) `TU=2` / `TU=3`** |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `Day10_Cumulus` | `0.51` | `0.90` | `5.20` | `3.02` | **`6.61 мс`** *(было ~20)* | **`4.43 мс`** | **`~4.0 / ~2.9 мс`** |
-| `Day10_Sunset` | `0.95` | `0.95` | `4.37` | `2.45` | **`6.27 мс`** *(было ~21)* | **`4.35 мс`** | **`~4.1 / ~3.1 мс`** |
-| `Day11_Clear` | `0.07` | `0.13` | `0.05` | `0.03` | **`0.25 мс`** *(было ~2.1)* | **`0.23 мс`** | **`~0.2 / ~0.2 мс`** |
-| `Day15_Rain` | `0.53` | `1.79` | `6.51` | `3.34` | **`8.83 мс`** *(было ~22)* | **`5.66 мс`** | **`~5.6 / ~4.0 мс`** |
-| `Day16_Storm` | `0.47` | `2.64` | `7.97` | `4.39` | **`11.08 мс`** *(было ~34)* | **`7.50 мс`** | **`~7.1 / ~5.3 мс`** |
-| `Day20_MultiZ` | `0.45` | `0.61` | `5.53` | `3.28` | **`6.59 мс`** *(было ~29)* | **`4.34 мс`** | **`~3.8 / ~2.7 мс`** |
-| `Day24_Night` | `0.08` | `0.15` | `0.29` | `0.16` | **`0.52 мс`** *(было ~2.5)* | **`0.39 мс`** | **`~0.4 / ~0.3 мс`** |
+5. **Переделка грозовых наковален (`Cumulonimbus incus`) и весов погоды (Этап 2.6 — ПРИНЯТ):**
+   - `clouds_storm_cell` в `coverage_map.glsl`: разреженная повёрнутая `34×34 км` сетка (`2×2`, `0` выборок текстур) — `1–3` изолированных шторма на всё небо вместо `75` пятен (`41.7% → 4.1%` верхнего яруса).
+   - `hzd_cb_incus_coarse` в `density.glsl`: непрерывная 3D-башня + клиновидная волокнистая наковальня без `pow(g, 0.05)`, затирания `base = 0.75` и 3-таповых ступенек; восстановлен `cloud_column_is_empty` для верхних `39%` неба вне ячеек `Cb`.
+   - `clouds.glsl`: сухие фронты наращивают `profile_towering`, наковальни на сухом фронте — только редкие одиночные при сильном фронте (`anvil ≤ 0.52`), ночные фронты переведены на `profile_broken_overcast`.
+   - Добавлен переиспользуемый CLI-стенд **`tools/cloud_eval/bench.py`** (`gpu`, `ablate`, `audit`, `render`).
 
-**Текущая абляция оставшихся `5.2–8.0 мс` внутри `d1_clouds` (`TU=2`, 960×540, TDP `238–267W`):**
-- `NO_SUN_DEPTH`: `-2.03` (`Day10`) / `-4.08` (`Rain`) / `-4.74` (`Storm`) / `-2.07` (`Multi`) — **`SUN_STEPS_6`**: `-0.80 / -1.60 / -1.94 / -0.85 мс`
-- `NO_FRACTUS`: `-0.87` (`Day10`) / `-1.41` (`Rain`) / `-1.32` (`Storm`) / `-0.94` (`Multi`)
-- `NO_TRICUBIC`: `-0.83` (`Day10`) / `-0.90` (`Rain`) / `-1.34` (`Storm`) / `-0.28` (`Multi`)
-- `SKIN_36M_1.15`: `-0.73` (`Day10`) / `-1.84` (`Rain`) / `-1.64` (`Storm`) / `-0.73` (`Multi`)
-- `NO_LIGHT_VOL`: `-0.40` (`Day10`) / `-0.64` (`Rain`) / `-0.82` (`Storm`) / `-0.20` (`Multi`)
-- `NO_P25D`: `-0.12` / `-0.27` / `-0.28` / `-0.07 мс`
+### Текущий GPU-профиль (RX 6800 XT, `1080p`, Wave32, `TDP макс = 230W`, `tools/cloud_eval/bench.py gpu`)
+*Standalone Iris-эквивалентные пасы (`p0 + p1Sh + d0 + scW + 0.55 * d1`):*
+
+| Сцена | `p0` | `p1Sh` (`512²`) | `d0` (`192×108`) | `scW` (`96×96×24`) | `d1_TU2` (`960×540`) | `d1_TU3` (`640×360`) | **Game `TU=2`** | **Game `TU=3`** | TDP |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Day10_Cumulus` | `0.04` | `0.20` | `0.32` | `0.38` | `3.34` | `1.80` | **`2.77 мс`** | **`1.92 мс`** | `212W` |
+| `Day10_Sunset` | `0.04` | `0.48` | `0.34` | `0.41` | `3.27` | `1.79` | **`3.06 мс`** | **`2.25 мс`** | `210W` |
+| `Day11_Clear` | `0.00` | `0.03` | `0.03` | `0.07` | `0.05` | `0.03` | **`0.17 мс`** | **`0.16 мс`** | `198W` |
+| `Day15_Rain` | `0.04` | `0.20` | `0.27` | `0.35` | `2.95` | `1.61` | **`2.49 мс`** | **`1.76 мс`** | `207W` |
+| `Day16_Storm` | `0.05` | `0.22` | `0.43` | `0.55` | `4.41` | `2.36` | **`3.68 мс`** | **`2.55 мс`** | `212W` |
+| `Day16_StormSun` | `0.05` | `0.43` | `0.44` | `0.73` | `4.25` | `2.35` | **`3.99 мс`** | **`2.94 мс`** | `212W` |
+| `Day20_MultiZ` | `0.07` | `0.22` | `0.43` | `0.40` | `4.39` | `2.33` | **`3.53 мс`** | **`2.39 мс`** | `211W` |
 
 ### История неудачных тупиков (НЕ ПОВТОРЯТЬ!)
 - **v1:** плоский 2.5D блин + `385 м` тайл + `pow(d, 0.45)` → полосы-обои и плоский серый потолок.
 - **v2 / `pmndrs/clouds` `P9-B/C`:** дискретные аналитические 2D-эллипсы (`cellDome` / `cf_massif_layer`) → мультяшные «пупляхи».
-- **Деление мировой координаты `adv` на пространственно меняющийся `bank_scale(pos)` / `stretch(pos)`:** на больших `world_xz`/`world_age` взрывает частоту шума в 20–100× → рваные зубцы на границах ячеек. **Смешивать только выходы!**
-- **1D `cos(...)` волны в `A3`/`B2–B3`:** рисуют искусственные параллельные «рельсы/сосиски» до горизонта. **Только непериодический анизотропный fBm!**
+- **Деление мировой координаты `adv` на пространственно ИЛИ временно меняющийся `bank_scale` / `stretch`:** на больших `world_xz`/`world_age` вызывает фазовый срыв (рваные зубцы на границах ячеек и дёрганый «таймлапс» при смене погоды!). **Смешивать только готовые выходы константных архетипов!**
+- **Завязка облаков на real-time `wetness` (`wetnessHalfLife`):** продолжает дрейфовать минутами даже при замороженных тиках MC. **Для облаков использовать только `rainStrength` и `thunderStrength`!**
+- **1D `cos(...)` волны в `A3`/`B2–B3`:** рисуют искусственные параллельные «рельсы/сосиски». **Только непериодический анизотропный fBm!**
 - **Динамическая индексация `const vec2 G[16]` на RDNA2:** вызывает scratch-spill (`+6 мс`). **Только безветвящийся bit-hash!**
 - **Канал `noisetex.b`:** белый шум (`dx_std = 0.448`), вызывает шипы на крышах. Использовать только гладкие `noisetex.rga`!
+- **Переиспользование `lv_beam` на грубом `750 м` каскаде ИЛИ 3D-шаги `cloud_sun_depth` по `5–8 км` на низком солнце:** даёт случайные тёмные пятна на освещённых кромках средних/дальних облаков. **Только fine-only `lv_beam` + двухзонный `cloud_sun_depth` (`0..5.2 км` 3D + `5.2..20 км` 2D macro)!**
+- **1-tap LUT на основном луче / `textureGather` вместо 4-tap `texelFetch`:** 1-tap на основном луче даёт горизонтальный бандинг, а `textureGather` на RDNA2 нагружает TA/TC-пайп и чуть медленнее. **Оставлять 4-tap `texelFetch` на основном луче и 1-tap только в `sun_depth`/`scatter`/`probe`/`fractus`!**
+- **Дублирование `n3_density_*` в несколько копий в `d1_clouds`:** раздувает I-cache (`94→111 КБ`) и замедляет `Rain`. Держать единую точку вызова!
+- **Сравнение с шумным `64 SPP` PT:** в шторме/закате шум 64 SPP искажает визуал и `p10`/`darkEdge`. Для визуальной и числовой сверки с PT использовать **≥ 192–256 SPP** (и `!CLOUDS_CIRRUS` при числовой сверке нижнего яруса).
 
 ---
 
 ## 3. Что делать дальше (для агента в новой сессии)
 
-### Ближайший шаг — Этап 2 (продолжение): выжать максимум БЕЗ потерь качества + согласовать рычаги и профили
-Пользователь считает, что ещё можно заметно выжать чисто оптимизациями без видимых потерь качества. Главные неисследованные резервы (проверить с `AMD_DEBUG=cs,stats` + `GL_TIME_ELAPSED` + TDP от `230W`):
-1. **Снизить VGPR `d1_clouds` со `128` (`Max Waves: 4`) до `≤ 96` (`Max Waves: 5–6`) и уменьшить `Code Size` (`100 КБ`)**:
-   - Вынести чистую макро-функцию `n3_density_macro` (без `detail_mode`, `tricubic`, `P2.5d`, `fractus`, `Nubis³`) для `cloud_sun_depth` (`i >= 1`), `cloud_scatter.csh` (`pass 0`/`9`, где `Code Size` сейчас `146 КБ`!), `cloud_shadows.glsl` и `d0_sky_map.fsh`.
-   - Посмотреть в `d1_clouds` / `troposphere.glsl`, что держит 128 VGPR (например, `hzd_lut_r/g/b`, `hzd_cubic3`, `P2.5d` `hzd_coarse_eval` + `cloud_sun_depth` в одном цикле).
-2. **Ускорить 12–20 ручных `texelFetch` по `cloud_profile_lut` (`64×64`)** (вызывается на КАЖДОМ первичном шаге и на КАЖДОМ из 10 солнечных шагов!):
-   - Проверить: сколько мс стоит `hzd_lut_r/g/b` (12–20 `texelFetch` на вызов `hzd_coarse_eval` × 11 вызовов на лит-шаг)?
-   - В `cloud_sun_depth` (`i >= 1`) и `cloud_scatter.csh`: попробовать 2-tap линейную интерполяцию по `v` (или 1-tap `texelFetch` на `64×64` LUT, точность `1.5%` — сравнить с PT!).
-   - Проверить, можно ли переложить `cloud_profile_lut` или оптимизировать `hzd_lut` без потери гладкости (например, `u_top` / `u_bot` постоянны по высоте — `pk` и `ix0/ix1/fx` считаются 1 раз на столбец, а не 3×4 раз!).
-3. **Ускорить `cloud_sun_depth` (`2.0–4.7 мс`!) без видимой потери качества:**
-   - В `cloud_sun_depth` на шагах `i >= 1`: сейчас каждый шаг делает `sample_cloud_ndf` + `sample_cloud_spatial_shape` + `hzd_coarse_eval` (12–20 LUT fetches) + `colortex7`! Проверить ранний выход по высоте `h >= top_bound` (`cloud_column_is_empty` или `hzd_lut_hmax(w.y)`) ДО `sample_cloud_ndf`/`colortex7`!
-   - Оценить адаптивный ранний выход в `cloud_sun_depth` или мягкое снижение числа шагов на глубоких (`integral.transmission < 0.25`) или дальних (`cam_dist > 15 км`) шагах первичного луча!
-   - Проверить `sample_coarse_ssbo_bilinear` (4-tap XY) vs `trilinear` (8-tap) на дальних шагах (`c_edge` / `cam_dist > 8 км`).
-4. **Ускорить `cloud_scatter.csh` на `Day16_Storm` (`2.64 мс`) и `Day15_Rain` (`1.79 мс`)**:
-   - Посмотреть разбивку `c_in / c_8 / f_in / f_3` и `local_size = (4, 4, 2)` (Wave32) vs `(4, 4, 4)` (Wave64 — сейчас ACO компилирует `cloud_scatter.csh` как `W64`!).
-   - Проверить пропуск пустых колонок в `compute_beam_world` (`pass 0` и `pass 9`) и адаптивное число шагов `compute_beam_world` (сейчас жёстко `N = 40` даже при малом `max_dist`!).
-5. **Ускорить `hzd_fractus_density` (`0.87–1.41 мс`) без потери вида:**
-   - Сейчас `hzd_fractus_density` проверяется на КАЖДОМ пустом шаге ниже `32%` (даже если `h_m` заведомо выше `max_min_h` или ниже `bottom`!). Быстрый скалярный тест по `h_m` до `sample_cloud_weather_world(p1/p2)` + кэширование `w` из `n0`.
-6. **Ускорить `draw_troposphere_clouds` на `Day15_Rain` / `Day16_Storm` (основной цикл):**
-   - Сейчас при `integral.transmission <= 0.25` шаг растёт (`cloud_deep_growth = 1.65`), а пока `transmission` падает с `1.0` до `0.25` внутри плотного дождя/шторма, луч делает много мелких шагов `skin = 18 м` с полным `cloud_sun_depth` на каждом! Посмотреть статистику `lit_hits` и `tr` на `Rain`/`Storm` и проверить `d0_sky_map.fsh` (`deferred.fsh`) по GPU мс.
-7. **После выжимания безпотерьных оптимизаций:**
-   - Показать пользователю обновлённую таблицу GPU мс + TDP (по всем пассам + в живом MC через `profile_frames` с замороженными тиками) + RT vs RT (чтобы убедиться, что картинка не деградировала).
-   - Согласовать с пользователем оставшиеся рычаги (если ещё > `4.0 мс`) и финальную сетку профилей **`Low / Medium / High / Ultra / Screenshot`**.
+### Ближайший шаг — Приёмка Этапа 2.5 и коммит
+1. **Дождаться обратной связи пользователя** по листам `stage2_5_pt256_vs_rt_sunset_360.png` / `stage2_5_pt256_vs_rt_edges_midfar.png`, живому FPS (ориентир 85–100 FPS как до `930523493372594847d23ce2d8e0090466d9c4f5`), новому плотному дождю и плавности транзишна погоды в Minecraft.
+2. **Если ещё нужны правки визуала/FPS:**
+   - При необходимости дожать `d1_clouds` (проверить `TU=3` на Ultra vs `TU=2`, или профилировать в живом MC через `profile_frames` остальные не-облачные пассы, если узкое место уже вне облаков).
+   - Проверить `Day16_Storm` с 256 SPP PT, если понадобятся правки шторма.
+3. **После приёмки пользователем:**
+   - Закоммитить все правки Этапа 2.2–2.5 (10 файлов + этот план).
+   - Согласовать с пользователем сетку профилей **`Low / Medium / High / Ultra / Screenshot`** в `shaders/shaders.properties`.
 
 ### Финальный этап — Этап 3 (Шаг 4): Удаление временного LES, чистка меню/профилей и полная валидация
-*(Запускать ТОЛЬКО после приёмки Этапа 2!)*
+*(Запускать ТОЛЬКО после приёмки и коммита Этапа 2!)*
 1. **Спрятать тестовые якоря `Day 10..20`** за выключенным `#define CLOUDS_DEBUG_DAY_ANCHORS` в [clouds.glsl](../../../shaders/include/weather/clouds.glsl) (чтобы в обычной игре дни 10–20 были случайными).
 2. **Удалить временный LES:** убрать `#ifdef CLOUDS_PHASE1_LES` из `density.glsl` / `troposphere.glsl` / `cloud_scatter.csh`, убрать `customTexture.les_water_tex` из `shaders/shaders.properties` и удалить `rm shaders/image/tmp_les_1440.dat`.
 3. **Синхронно почистить меню и применить утверждённые профили `Low..Screenshot`** (`shaders/settings.glsl` — читать только через `grep`!, `shaders/shaders.properties`, `shaders/lang/en_US.lang`):
@@ -134,20 +125,20 @@
 4. **Полный прогон проверок:**
    - `bash tools/shadercheck/run_checks.sh` → `matrix.py` = **0 ошибок** (все измерения `world0`/`world-1`/`world1`, `TAA`/`TAAU`, `VL`, `DISTANT_HORIZONS`/`VOXY`), `properties_lint.py` = **OK**;
    - `Suite.verify()` → `drift = 0`;
-   - живой Minecraft (`viewfinder`): `Iris reload`, `find_nan_source` = **0 NaN/Inf**, `profile_frames` → **≤ 4.0 мс макс**;
-   - финальный парный PNG-лист **`PT (Эталон)` | `Новый RT` | `Живой Minecraft`** + таблица GPU мс + TDP → финальный коммит после подтверждения пользователя.
+   - живой Minecraft (`viewfinder`): `Iris reload`, `find_nan_source` = **0 NaN/Inf**, `profile_frames`;
+   - финальные листы **`PT 256 SPP` | `Новый RT`** (по 2–3 сцены на лист, `800×450` на плитку) + таблица GPU мс + TDP → финальный коммит после подтверждения пользователя.
 
 ---
 
 ## 4. Справка по ключевым файлам, скриптам и командам
 - **Локальные фото-референсы (`A1`–`F4`):** `docs/research/cloud-photo-references.md` и `docs/research/cloud_refs/`
-- **Канонические сцены и офлайн-стенд:** `tools/cloud_eval/scenes.py`, `tools/offline/clouds.py` (`Suite(r, use_scatter=True)`), `tools/offline/clouds_pt.comp`
+- **Универсальный CLI-стенд замеров/абляции/аудита/рендеров:** `tools/cloud_eval/bench.py` (`gpu`, `ablate`, `audit`, `render`)
+- **Канонические сцены и офлайн-стенд:** `tools/cloud_eval/scenes.py`, `tools/offline/clouds.py` (`Suite(r, use_scatter=True)`, fine dispatch `(12, 24, 24)` под `96×96×24`), `tools/offline/clouds_pt.comp`
 - **Последние контрольные листы (`tools/cloud_eval/les/scratch/`):**
-  - `stage1_new_modes_day_sunset.png` (Clear, Upper Only, A3 Streets, B2/B3 Undulatus)
-  - `stage1_multizone_day20_360.png` (Day 20 360° + Far-Origin + Night)
-  - `stage1_horizon_regression_check.png` (6 базовых пресетов без H5 Ring)
-  - `stage1_distant_shadows_pt_vs_rt.png` (PT 128 SPP vs New RT по дальним теням и грозе)
-  - `stage1_storm_fractus_old_vs_new_rt.png` (Old vs New RT Fractus под штормом)
+  - `stage2_5_pt256_vs_rt_sunset_360.png` (256 SPP PT vs New RT — Sunset Facing / Away / Side, `800×450`)
+  - `stage2_5_pt256_vs_rt_edges_midfar.png` (256 SPP PT vs New RT — Cumulus Facing / Day17 Streets / Day18 Undulatus Low Sun)
+  - `stage2_3_new_rain_and_broken_overcast.png` (Dry Broken Overcast vs New Solid Rain, Stratocumulus vs Storm)
+  - `stage2_2_rt_old_vs_new.png` (Stage 2.1 vs Stage 2.2 RT regression check)
 - **Окружение и замер TDP / ACO stats (RX 6800 XT):**
 ```bash
 export PHOTON_GPU=1 SHADER_ROOT="$PWD/shaders" NO_INJECT=shadowtex0

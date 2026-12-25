@@ -81,7 +81,7 @@ float weather_background_humidity(bool local) {
     return clamp01(humidity);
 }
 
-float weather_wind() {
+float weather_wind(bool local) {
     const float wind_variation_speed
         = 0.5 * golden_ratio * rcp(600.0) * WEATHER_WIND_VARIATION_SPEED;
     const float random_wind_min = 0.0;
@@ -97,9 +97,9 @@ float weather_wind() {
     float wind = 0.5;
 #endif
 
-    // Weather-based variation
+    // Weather-based variation (clouds use rainStrength so real-time wetness decay never shifts frozen clouds)
 
-    wind += 0.33 * wetness;
+    wind += 0.33 * (local ? wetness : rainStrength);
 
     // User adjustment
 
@@ -108,6 +108,8 @@ float weather_wind() {
     return clamp01(wind);
 }
 
+float weather_wind() { return weather_wind(true); }
+
 Weather get_weather(bool local) {
     Weather weather;
 
@@ -115,8 +117,8 @@ Weather get_weather(bool local) {
     weather.background_humidity = weather_background_humidity(local);
     // Wet surfaces affect the local fog and condensation level. Keep the
     // background air mass available while the ground dries after a shower.
-    weather.humidity = clamp01(weather.background_humidity + wetness);
-    weather.wind = weather_wind();
+    weather.humidity = clamp01(weather.background_humidity + (local ? wetness : rainStrength));
+    weather.wind = weather_wind(local);
 
     return weather;
 }

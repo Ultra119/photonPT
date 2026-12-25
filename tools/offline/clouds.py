@@ -238,7 +238,7 @@ class Suite:
             _set_program_uniforms(prog, uni)
             if dest_name in prog:
                 prog[dest_name].value = 0
-            gx, gy, gz = (16, 16, 4) if p_idx <= 8 else (32, 32, 7)
+            gx, gy, gz = (8, 16, 16) if p_idx <= 8 else (12, 24, 24)
             prog.run(group_x=gx, group_y=gy, group_z=gz)
             r.ctx.memory_barrier()
         # Restore main texture bindings for the primary raymarch shader
@@ -303,8 +303,9 @@ class Suite:
         for stage in range(3):
             self.bake(stage)
         if mode != "pt-reference" and self.use_scatter:
-            # Two warm-start passes match steady-state 16+ bounce convergence in live MC
+            # Match steady-state 16-bounce convergence in live MC (8 cold + 4 warm + 4 warm)
             self.bake_scatter(scene, extra_uniforms=extra_uniforms, cold=True)
+            self.bake_scatter(scene, extra_uniforms=extra_uniforms, cold=False)
             self.bake_scatter(scene, extra_uniforms=extra_uniforms, cold=False)
         width, height = scene["size"]
         count = width * height
