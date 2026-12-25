@@ -69,11 +69,14 @@ void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux) {
 }
 
 // Smooth physical fallback beyond the 28 km coarse clipmap or on billow protrusions.
-vec2 cloud_horizon_incident_fallback(float h, float depth_m, vec3 light, float sun_tau) {
-    float hf = clamp(h / max(depth_m, 1.0), 0.0, 1.0);
-    float sky_fb = mix(0.28, 0.94, pow(hf, 0.70));
-    float sun_elev = 0.25 + 0.75 * max0(light.y);
-    float multi_fb = (0.30 + 0.70 * hf) * exp(-0.18 * sun_tau) * sun_elev * 1.35;
+// Uses active scatter_depth_m and Van de Hulst similarity attenuation for natural distant clouds.
+vec2 cloud_horizon_incident_fallback(float h, float scatter_depth_m, vec3 light, float sun_tau) {
+    float hf = clamp(h / max(scatter_depth_m, 1.0), 0.0, 1.0);
+    float sky_fb = mix(0.30, 0.92, pow(hf, 0.65));
+    float tau_sim = sun_tau * 0.1567;
+    float ms_atten = 0.60 * exp(-tau_sim) + 0.40 * exp(-0.24 * tau_sim);
+    float sun_elev = mix(0.42, 1.12, max0(light.y));
+    float multi_fb = mix(0.34, 0.86, hf) * ms_atten * sun_elev;
     return vec2(multi_fb, sky_fb);
 }
 
@@ -83,23 +86,27 @@ vec2 cloud_extract_incident(vec4 field, vec4 flux, vec3 dir, vec2 fallback) {
     vec2 angular = vec2(dot(dir.xzy, flux.xyz), dir.y * flux.w);
     vec2 inc = (field.yz + angular) / field.a;
     vec2 clamped = vec2(max0(inc.x), clamp01(inc.y));
-    return mix(fallback, clamped, smoothstep(0.0, 0.012, field.a));
+    return mix(fallback, clamped, smoothstep(0.0, 0.005, field.a));
 }
 
 float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist) {
-    const int count = clamp(CLOUDS_VOLUMETRIC_LIGHTING_STEPS + 5, 6, 14);
-    const float growth = 1.62;
+    const int count = clamp(CLOUDS_VOLUMETRIC_LIGHTING_STEPS + 6, 8, 14);
+    const float growth = 1.54;
     const float init_k = (growth - 1.0) / (pow(growth, float(count)) - 1.0);
     float depth_max = troposphere_max_depth();
     float extinction = troposphere_extinction();
     float height = troposphere_height(pos);
     float vertical = dir.y >= 0.0 ? depth_max - height : height;
-    float distance_limit = min(vertical / max(abs(dir.y), 0.01), 5200.0);
+    // Extend grazing low-sun shadow march smoothly out to 20 km so storm towers & anvils
+    // cast smooth continuous shadows without coarse-voxel threshold blotches.
+    float low_sun = 1.0 - smoothstep(0.04, 0.32, abs(dir.y));
+    float max_range = mix(5200.0, 20000.0, low_sun);
+    float distance_limit = min(vertical / max(abs(dir.y), 0.01), max_range);
     float ds = distance_limit * init_k;
     float t = 0.0;
     float depth = 0.0;
     float j_w = 1.0;
-    float max_depth = 9.0 / max(extinction, 1e-4);
+    float max_depth = 10.0 / max(extinction, 1e-4);
 
     for (int i = 0; i < count && depth < max_depth; ++i) {
         float dist = t + ds * mix(0.5, jitter, j_w);
@@ -140,8 +147,9 @@ vec3 cloud_ground_radiance(vec2 xz, vec3 light, vec3 irradiance) {
         visibility = mix(0.65, local_vis, clamp01(wsum * 0.25));
     }
 #endif
+    float overcast = clouds_overcast_factor();
     vec3 direct_ground = irradiance * max0(light.y) * visibility;
-    vec3 sky_ground = 0.5 * sky_color;
+    vec3 sky_ground = 0.5 * sky_color * mix(1.0, 0.42, overcast);
     return (cloud_ground_albedo / pi) * (sky_ground + direct_ground);
 }
 
@@ -154,18 +162,17 @@ vec3 cloud_source_weights(
     float cam_dist,
     vec2 fine_origin,
     vec2 coarse_origin,
-    float depth_m,
+    float scatter_depth_m,
     float z_pow
 ) {
     float sun_tau = cloud_sun_depth(pos, light, jitter, cam_dist);
     float h = troposphere_height(pos);
-    float direct = phase * exp(-sun_tau);
-    vec2 inc_fb = cloud_horizon_incident_fallback(h, depth_m, light, sun_tau);
+    vec2 inc_fb = cloud_horizon_incident_fallback(h, scatter_depth_m, light, sun_tau);
 
     vec2 incident = inc_fb;
 #ifdef CLOUD_HAS_LIGHT_VOLUME
     vec2 world_xz = troposphere_world_xz(pos);
-    float uz = cloud_height_to_u(h, depth_m, z_pow);
+    float uz = cloud_height_to_u(h, scatter_depth_m, z_pow);
     vec2 fuv = (world_xz - fine_origin) / CLOUD_FINE_EXTENT + 0.5;
     float f_edge = max(abs(fuv.x - 0.5), abs(fuv.y - 0.5));
 
@@ -193,6 +200,7 @@ vec3 cloud_source_weights(
     }
 #endif
 
+    float direct = phase * exp(-sun_tau);
     float multi = incident.x * isotropic_phase;
     float sky = incident.y;
     return vec3(direct + multi, sky, 1.0 - sky);
@@ -246,11 +254,13 @@ CloudsResult draw_troposphere_clouds(
     vec2 cam_xz = camera_world_xz() * CLOUDS_SCALE;
     vec2 coarse_origin = valid_state ? cloud_state_origin.xy : cloud_coarse_origin(cam_xz);
     vec2 fine_origin = valid_state ? cloud_state_fine.xy : cloud_fine_origin(cam_xz);
-    float z_pow = valid_state ? max(cloud_state_fine.z, 1.0) : cloud_z_power(depth_m);
+    float scatter_depth_m = valid_state ? max(cloud_state_origin.z, 200.0) : troposphere_scatter_depth();
+    float z_pow = valid_state ? max(cloud_state_fine.z, 1.0) : cloud_z_power(scatter_depth_m);
 #else
     vec2 coarse_origin = vec2(0.0);
     vec2 fine_origin = vec2(0.0);
-    float z_pow = cloud_z_power(depth_m);
+    float scatter_depth_m = troposphere_scatter_depth();
+    float z_pow = cloud_z_power(scatter_depth_m);
 #endif
 
     bool moonlit = sun_dir.y < -0.04;
@@ -270,7 +280,8 @@ CloudsResult draw_troposphere_clouds(
     int empty = 0;
     bool fine = false;
     float skin = cloud_skin_step;
-    int budget = int(ceil(steps)) * 3;
+    // Generous iteration cap (never cuts cloud edges at discrete ceil(steps) zenith rings)
+    int budget = max(int(ceil(steps)) * 6, 192);
 
     for (int i = 0; i < budget && t < span && integral.transmission > 0.02; ++i) {
         float coarse = (scale + t) * growth;
@@ -302,10 +313,16 @@ CloudsResult draw_troposphere_clouds(
         float jitter = fract(light_dither.x + float(i) * 0.75487766);
         vec3 weights = cloud_source_weights(
             pos, light, phase, dir, jitter, interval.x + sample_t,
-            fine_origin, coarse_origin, depth_m, z_pow
+            fine_origin, coarse_origin, scatter_depth_m, z_pow
         );
         integrate_cloud_step(integral, density, extinction, sample_t, ds, weights);
-        if (integral.transmission <= 0.25) skin *= cloud_deep_growth;
+        // Keep crisp 18 m skin at entry, then smoothly relax step size even on translucent edges
+        // so tall overhead cloud rims always finish cleanly without hitting the step budget.
+        if (integral.transmission <= 0.25) {
+            skin *= cloud_deep_growth;
+        } else {
+            skin = min(skin * 1.04, coarse);
+        }
     }
 
     if (integral.transmission >= 1.0) return clouds_not_hit;

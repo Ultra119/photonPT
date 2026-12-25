@@ -67,6 +67,28 @@ float troposphere_extinction() {
 #endif
 }
 
+// Conservative active vertical ceiling (m) for the two-cascade light volume & horizon fallback.
+// Fits all 28 fine / 16 coarse Z-slices tightly around active cloud heights (2-6x sharper
+// vertical base-to-top shading on cumulus/stratocumulus/overcast at zero extra GPU cost).
+float troposphere_scatter_depth() {
+    float max_depth = troposphere_max_depth();
+#ifdef CLOUDS_PHASE1_LES
+    return max_depth;
+#else
+    if (clouds_params.convection.y > 0.02) return max_depth;
+    float layer_span = troposphere_layer_span();
+    vec4 hzd_ndf = clouds_unpack_hzd_ndf(clouds_params);
+    vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
+    float max_h_bound = clamp(hzd_shape.x + 0.75 * hzd_shape.y, 0.15, 1.0);
+    float max_top_type = clamp(1.0 + hzd_ndf.z, 0.0, 1.0);
+    float u_top_max = max_top_type < 0.5
+        ? mix(0.14, 0.27, max_top_type * 2.0)
+        : mix(0.27, hzd_shape.w, max_top_type * 2.0 - 1.0);
+    float lut_top = clamp(0.18 + 0.85 * u_top_max, 0.28, 1.0);
+    return clamp(max_h_bound * lut_top * layer_span * 1.18, 550.0, max_depth);
+#endif
+}
+
 // Local height above the spherical cloud-base tangent plane (avoids planet-radius cancellation).
 float troposphere_height(vec3 pos) {
     float base_r = troposphere_bottom();
@@ -572,9 +594,11 @@ bool cloud_column_is_empty(vec3 pos) {
     }
     vec2 w = sample_cloud_weather_world(world_xz);
     if (w.x <= 0.008) return true;
-    // Conservative upper bound matching hzd_column_top
-    float top_bound = hzd_column_top(0.0, max_h_bound * layer_span, w.x, hzd_shape.z);
-    return h >= top_bound + 40.0;
+    // Strictly conservative upper bound matching hzd_column_top(bottom, top, cov, hfc)
+    // (bottom = max possible min_h so thin-edge columns are never prematurely skipped).
+    float max_min_h = min(0.80 * hzd_shape.y, 0.25);
+    float top_bound = hzd_column_top(max_min_h * layer_span, max_h_bound * layer_span, w.x, hzd_shape.z);
+    return h >= top_bound + 60.0;
 }
 #endif
 

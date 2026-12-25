@@ -106,7 +106,9 @@ float sample_cell_water_world(vec2 world_xz, float h, float cell_xy, float cell_
 }
 
 float compute_beam_world(vec2 world_xz, float h, float depth_m, vec3 light, float transport) {
-    float max_dist = min((depth_m - h) / max(light.y, 0.01), 16000.0);
+    float low_sun = 1.0 - smoothstep(0.05, 0.28, light.y);
+    float max_range = mix(16000.0, 24000.0, low_sun);
+    float max_dist = min((depth_m - h) / max(light.y, 0.01), max_range);
     const int N = 40;
     const float gr = 1.08;
     const float init_k = (gr - 1.0) / (21.7245215 - 1.0); // 1.08^40
@@ -188,7 +190,7 @@ void main() {
     vec2 cam_xz = camera_world_xz() * CLOUDS_SCALE;
     vec2 coarse_origin = cloud_coarse_origin(cam_xz);
     vec2 fine_origin = cloud_fine_origin(cam_xz);
-    float depth_m = troposphere_max_depth();
+    float depth_m = troposphere_scatter_depth();
     float z_pow = cloud_z_power(depth_m);
 
     vec3 light = active_light_direction();
@@ -276,11 +278,11 @@ void main() {
     float solar = self.x;
 
 #if CLOUD_PASS <= 8
-    const int RAYS = 8;
-    const int MARCH_STEPS = 8;
-    const float STEP_GROWTH = 1.65;
+    const int RAYS = 16;
+    const int MARCH_STEPS = 9;
+    const float STEP_GROWTH = 1.58;
     const int ITER = CLOUD_PASS;
-    float base_step = min(CLOUD_COARSE_CELL * 0.75, max(cell_z * 2.0, 220.0));
+    float base_step = min(CLOUD_COARSE_CELL * 0.70, max(cell_z * 1.8, 200.0));
 #elif CLOUD_PASS == 12
     const int RAYS = 16;
     const int MARCH_STEPS = 9;
@@ -288,16 +290,16 @@ void main() {
     const int ITER = CLOUD_PASS;
     float base_step = CLOUD_FINE_CELL;
 #else
-    const int RAYS = 8;
+    const int RAYS = 12;
     const int MARCH_STEPS = 9;
     const float STEP_GROWTH = 1.60;
     const int ITER = CLOUD_PASS;
     float base_step = CLOUD_FINE_CELL;
 #endif
 
-    ivec3 brick_id = ivec3(gl_WorkGroupID);
-    uint sub = uint(brick_id.x & 1) | (uint(brick_id.y & 1) << 1u) | (uint(brick_id.z & 1) << 2u);
-    float a_off = (float(sub) * 0.125 + 0.5 * float(ITER)) * tau;
+    // Per-voxel low-discrepancy angular phase (eliminates 4x4x4 workgroup brick blotches)
+    uint vhash = uint(id.x) * 73856093u ^ uint(id.y) * 19349663u ^ uint(id.z) * 83492791u;
+    float a_off = (float(vhash & 63u) * (1.0 / 64.0) + 0.38196601 * float(ITER)) * tau;
 
     vec4 flux = vec4(0.0);
     vec2 total = vec2(0.0);
@@ -343,7 +345,9 @@ void main() {
             t += ds;
             ds *= STEP_GROWTH;
         }
-        if (z > 0.0) sum.y += tr;
+        // Smooth spherical-horizon sky wrap instead of a hard step at z = 0:
+        // prevents abrupt, overly harsh dark base bands where grazing rays escape to bright horizon sky.
+        sum.y += tr * smoothstep(-0.12, 0.12, z);
         total += sum;
         flux += vec4(dir * sum.x, z * sum.y);
     }
