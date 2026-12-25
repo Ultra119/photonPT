@@ -118,22 +118,29 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx) {
         sky = blend_profiles(sky, profile_towering, 0.88);
     } else if (pick < 0.80) {
         sky = blend_profiles(sky, profile_stratocumulus, 0.88);
-    } else if (pick < 0.88) {
+    } else if (pick < 0.87) {
         sky = blend_profiles(sky, profile_streets, 0.88);
-    } else if (pick < 0.95) {
+    } else if (pick < 0.92) {
         sky = blend_profiles(sky, profile_undulatus, 0.88);
+    } else if (pick < 0.97) {
+        sky = blend_profiles(sky, profile_broken_overcast, 0.88);
     } else {
         sky = blend_profiles(sky, profile_overcast, 0.88);
     }
 #endif
 
-    // Active synoptic fronts on non-anchor days can build into convective storms
+    // Active synoptic fronts on non-anchor days build convective cumulus congestus,
+    // and only strong warm-humid fronts spawn rare isolated distant Cb incus cells
+    // without turning sunny skies into solid storm overcast.
     if (day_idx < 10 || day_idx > 20) {
         float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
         float front = smoothstep(front_range.x, front_range.y, front_wave)
             * warmth * smoothstep(0.35, 0.68, humidity)
             * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
-        sky = blend_profiles(sky, profile_storm, 0.72 * front);
+        sky = blend_profiles(sky, profile_towering, 0.55 * front);
+        float cb_front = smoothstep(0.48, 0.96, front);
+        sky.towers.y = max(sky.towers.y, 0.52 * cb_front);
+        sky.towers.x = max(sky.towers.x, 1800.0 * cb_front);
     }
     return sky;
 }
@@ -163,7 +170,7 @@ CloudProfile dry_night_profile(Weather weather, float wave, int night_idx) {
     float front = smoothstep(front_range.x, front_range.y, front_wave)
         * smoothstep(0.36, 0.70, humidity)
         * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
-    return blend_profiles(sky, profile_storm, 0.50 * front);
+    return blend_profiles(sky, profile_broken_overcast, 0.45 * front);
 }
 
 CloudProfile get_cloud_profile(Weather weather) {
@@ -177,13 +184,12 @@ CloudProfile get_cloud_profile(Weather weather) {
         night_w
     );
 
-    float clearing = smoothstep(0.18, 0.90, wetness) * (1.0 - smoothstep(0.0, 0.35, rainStrength));
-    dry = blend_profiles(dry, profile_stratocumulus, 0.45 * clearing);
-
+    // Drive cloud weather strictly from rainStrength & thunderStrength (NEVER real-time wetness,
+    // which keeps exponentially decaying via wetnessHalfLife even when Minecraft ticks are frozen!).
     CloudProfile wet = blend_profiles(
         profile_stratocumulus,
         profile_overcast,
-        smoothstep(0.15, 0.85, 0.65 * rainStrength + 0.35 * wetness)
+        smoothstep(0.10, 0.70, rainStrength)
     );
     wet = blend_profiles(
         wet,
@@ -217,9 +223,10 @@ CloudsParameters get_clouds_parameters() {
     float bank_elong = clamp01(profile.towers.z);
     float streets_a3 = clamp01(profile.custom.x);
     float undulatus_b2 = clamp01(profile.custom.y);
-    // Rain and storms form continuous fronts without clear-sky spatial holes
+    // Rain and strong thunderstorms form continuous fronts without clear-sky spatial holes,
+    // while rare isolated dry-afternoon Cb cells preserve surrounding mesoscale sky variety.
     float wet_lock = smoothstep(0.0, 0.35, max(rainStrength, clouds_thunder_strength()));
-    float spatial_mix = clamp01(profile.spatial_mix) * (1.0 - wet_lock) * (1.0 - smoothstep(0.05, 0.35, anvil));
+    float spatial_mix = clamp01(profile.spatial_mix) * (1.0 - wet_lock) * (1.0 - smoothstep(0.42, 0.85, anvil));
 
     // Storm ceiling expands smoothly to CLOUDS_ANVIL_HEIGHT while surrounding clouds stay in base_depth
     float storm_extra = max(CLOUDS_ANVIL_HEIGHT - 3500.0, profile.towers.x);

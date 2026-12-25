@@ -79,15 +79,66 @@ float cf_worley2(vec2 p, uint salt) {
     return sqrt(best);
 }
 
-// Shared world-space convective storm core mask [0..1] (used by NDF and downwind anvil shift).
-// Uses smooth pre-baked noisetex.r (dx_std=0.014, zero spikes) in 1 hardware bilinear fetch.
+// Sparse isolated Cumulonimbus supercell lookup (34 km rotated jittered macro grid, 2x2 exact).
+// Guarantees at most 1 isolated Cb per ~34x34 km cell (1-3 monumental storms across a 100 km sky),
+// zero packed canyon walls, and exact continuous wind-aligned (along, across) coordinates.
+// Returns vec4(along_m, across_m, core_radius_m, cell_act):
+//   cell_act == 0.0 when outside every active Cb bounding envelope.
+vec4 clouds_storm_cell(vec2 world_xz, float anvil, float size) {
+    const float CB_CELL_PITCH = 34000.0;
+    const mat2 cb_rot = mat2(0.8746197, -0.4848096, 0.4848096, 0.8746197);
+    vec2 adv = world_xz - 0.5 * clouds_wind * world_age;
+    float pitch = CB_CELL_PITCH * size;
+    vec2 gp = (cb_rot * adv) / pitch;
+    ivec2 base = ivec2(floor(gp - 0.5));
+
+    vec2 wd_r = cb_rot * clouds_wind_dir;
+    vec2 sd_r = cb_rot * vec2(clouds_wind_dir.y, -clouds_wind_dir.x);
+    float max_r = mix(0.24, 0.54, clamp01(anvil));
+    float warp_pad = 2400.0 * size;
+
+    vec4 best = vec4(0.0);
+    float best_d2 = 1e9;
+    for (int idx = 0; idx < 4; ++idx) {
+        ivec2 c = base + ivec2(idx & 1, idx >> 1);
+        uint h0 = cf_hash_u(c, 8231u);
+        float r_sp = float(h0 & 65535u) * (1.0 / 65535.0);
+        if (r_sp >= max_r) continue;
+        float cell_act = smoothstep(max_r, max_r - 0.14, r_sp);
+
+        uint h1 = cf_hash_u(c, 8243u);
+        vec2 j = 0.25 + 0.50 * (vec2(float(h1 & 65535u), float(h1 >> 16u)) * (1.0 / 65535.0));
+        vec2 dr = (gp - (vec2(c) + j)) * pitch;
+        float rad = mix(3400.0, 4800.0, float(h0 >> 16u) * (1.0 / 65535.0)) * size;
+
+        float along = dot(dr, wd_r);
+        float across = dot(dr, sd_r);
+        if (along < -(1.85 * rad + warp_pad) || along > (3.65 * rad + warp_pad)
+            || abs(across) > (2.15 * rad + warp_pad)) {
+            continue;
+        }
+        vec2 q = vec2((along - 0.85 * rad) / (2.75 * rad), across / (1.85 * rad));
+        float d2 = dot(q, q);
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            best = vec4(along, across, rad, cell_act);
+        }
+    }
+    return best;
+}
+
+// 2D convective base footprint [0..1] for weather map & cloud shadows around each sparse Cb cell.
 float clouds_storm_mask(vec2 world_xz) {
+    float anvil = clouds_params.convection.y;
+    if (anvil <= 0.02) return 0.0;
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
-    vec2 drift = clouds_wind * world_age;
-    vec2 adv = world_xz - 0.5 * drift;
-    float r = textureLod(noisetex, (adv + 0.15 * drift) / (104000.0 * size) + vec2(0.27, 0.61), 0.0).r;
-    float cb_n = 0.5 + 2.85 * (r - 0.5);
-    return smoothstep(0.58, 0.86, cb_n);
+    vec4 cb = clouds_storm_cell(world_xz, anvil, size);
+    if (cb.w <= 0.005) return 0.0;
+    vec2 adv = world_xz - 0.5 * clouds_wind * world_age;
+    vec2 wn = textureLod(noisetex, adv / (42000.0 * size) + vec2(0.19, 0.73), 0.0).rg - 0.5;
+    vec2 rel_w = cb.xy + 2200.0 * size * wn;
+    float d = length(rel_w) / max(cb.z * 1.45, 1.0);
+    return (1.0 - smoothstep(0.30, 1.15, d)) * cb.w;
 }
 
 // Mesoscale ~24 km spatial weather cell grid (rotated 33 deg + organic C2 Perlin warp).
@@ -370,20 +421,31 @@ vec2 clouds_world_weather_field(vec2 pos) {
     vec2 side = vec2(wd.y, -wd.x);
     float cell_n = cf_pfbm(adv / (8000.0 * size) + vec2(19.3, 7.1), 2, 607u);
 
-    // Split day's base weight across its uniform N17 / A3 / B2 components
+    // Strictly constant-scale archetype evaluation (blend OUTPUTS, never divide world_xz / world_age
+    // by time-varying or weather-blended stretch/bank_scale — prevents jerky phase-shearing during
+    // weather transitions and diurnal/front blends!).
     float w_base_n17 = w_base * max0(1.0 - clamp01(base_streets + base_undul));
+    float w_base_scat = w_base_n17 * clamp01(scattered);
+    float w_base_bank = w_base_n17 * (1.0 - clamp01(scattered));
     w_a3 += w_base * base_streets;
     w_b2 += w_base * base_undul;
 
     vec2 acc = vec2(0.0);
     float active_w = 0.0;
 
-    if (w_base_n17 > 0.005) {
-        acc += w_base_n17 * clouds_eval_n17_const(
+    if (w_base_bank > 0.005) {
+        acc += w_base_bank * clouds_eval_n17_const(
             adv, drift, wd, side, size, cell_n,
-            base_stretch, base_scale, footprint, cov_bias, type_bias, scattered
+            1.75, 1.60, footprint, cov_bias, type_bias, 0.0
         );
-        active_w += w_base_n17;
+        active_w += w_base_bank;
+    }
+    if (w_base_scat > 0.005) {
+        acc += w_base_scat * clouds_eval_n17_const(
+            adv, drift, wd, side, size, cell_n,
+            1.135, 1.15, footprint, cov_bias, type_bias, 1.0
+        );
+        active_w += w_base_scat;
     }
     if (w_cu > 0.005) {
         acc += w_cu * clouds_eval_n17_const(
@@ -418,6 +480,12 @@ vec2 clouds_world_weather_field(vec2 pos) {
     vec2 res = active_w > 1e-4 ? (acc / active_w) : vec2(0.0);
     float coverage = clamp01(res.x * clear_cut * mix(low_active, 1.0, spatial_mix));
     float top_type = clamp01(res.y);
+
+    // Solid gap-free nimbostratus floor under active rain while preserving organic belly relief [0.78..0.98]
+    if (rainStrength > 0.01) {
+        float rain_w = smoothstep(0.15, 0.85, rainStrength);
+        coverage = mix(coverage, 0.78 + 0.20 * coverage, rain_w);
+    }
 
     // Convective storm cores in storm weather (surrounding sky keeps its normal regime)
     if (anvil > 0.05) {

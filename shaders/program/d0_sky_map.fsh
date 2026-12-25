@@ -149,9 +149,9 @@ vec2 cloud_clock() {
 }
 
 vec3 cloud_weather() {
-    // Compare the weather inputs. Derived coverage and development also
-    // depend on slow biome smoothing that can drift even with ticks paused.
-    return vec3(round(1024.0 * vec2(rainStrength, wetness)), float(isEyeInWater));
+    // Track rain and convective anvil (not real-time ground wetness decay) so frozen-tick
+    // cloud history stays stationary once a weather transition completes.
+    return vec3(round(1024.0 * rainStrength), round(256.0 * clouds_params.convection.y), float(isEyeInWater));
 }
 
 // Thunder can grow inside steady rain with an unchanged world clock.
