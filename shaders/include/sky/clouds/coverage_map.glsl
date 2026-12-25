@@ -26,21 +26,26 @@ vec2 cf_hash2(ivec2 p, uint salt) {
     return vec2(float(h1), float(h2)) * (1.0 / 4294967295.0);
 }
 
-// Smooth C2 quintic 2D Perlin gradient noise in [-0.7, +0.7], zero axis bias
+// Branchless 8-direction unit Perlin gradient dot (0 arrays, 0 scratch spill, 0 cos/sin!)
+float cf_grad_dot(ivec2 p, vec2 f, uint salt) {
+    uint h = cf_hash_u(p, salt);
+    float u = ((h & 2u) == 0u) ? f.x : f.y;
+    float v = ((h & 2u) == 0u) ? f.y : f.x;
+    float su = ((h & 1u) == 0u) ? u : -u;
+    float sv = ((h & 4u) == 0u) ? v : -v;
+    return ((h & 8u) == 0u) ? su : (0.70710678 * (su + sv));
+}
+
+// Smooth C2 quintic 2D Perlin gradient noise in [-0.7, +0.7], zero axis bias, zero trig/spill
 float cf_perlin2(vec2 p, uint salt) {
     ivec2 i = ivec2(floor(p));
     vec2 f = fract(p);
     vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
 
-    float a00 = float(cf_hash_u(i, salt)) * (6.28318530718 / 4294967295.0);
-    float a10 = float(cf_hash_u(i + ivec2(1, 0), salt)) * (6.28318530718 / 4294967295.0);
-    float a01 = float(cf_hash_u(i + ivec2(0, 1), salt)) * (6.28318530718 / 4294967295.0);
-    float a11 = float(cf_hash_u(i + ivec2(1, 1), salt)) * (6.28318530718 / 4294967295.0);
-
-    float n00 = dot(vec2(cos(a00), sin(a00)), f);
-    float n10 = dot(vec2(cos(a10), sin(a10)), f - vec2(1.0, 0.0));
-    float n01 = dot(vec2(cos(a01), sin(a01)), f - vec2(0.0, 1.0));
-    float n11 = dot(vec2(cos(a11), sin(a11)), f - vec2(1.0, 1.0));
+    float n00 = cf_grad_dot(i,               f,                  salt);
+    float n10 = cf_grad_dot(i + ivec2(1, 0), f - vec2(1.0, 0.0), salt);
+    float n01 = cf_grad_dot(i + ivec2(0, 1), f - vec2(0.0, 1.0), salt);
+    float n11 = cf_grad_dot(i + ivec2(1, 1), f - vec2(1.0, 1.0), salt);
 
     return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y);
 }
@@ -75,11 +80,13 @@ float cf_worley2(vec2 p, uint salt) {
 }
 
 // Shared world-space convective storm core mask [0..1] (used by NDF and downwind anvil shift).
+// Uses smooth pre-baked noisetex.r (dx_std=0.014, zero spikes) in 1 hardware bilinear fetch.
 float clouds_storm_mask(vec2 world_xz) {
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
     vec2 drift = clouds_wind * world_age;
     vec2 adv = world_xz - 0.5 * drift;
-    float cb_n = 0.5 + 1.6 * cf_pfbm((adv + 0.15 * drift) / (6500.0 * size), 3, 823u);
+    float r = textureLod(noisetex, (adv + 0.15 * drift) / (104000.0 * size) + vec2(0.27, 0.61), 0.0).r;
+    float cb_n = 0.5 + 2.85 * (r - 0.5);
     return smoothstep(0.58, 0.86, cb_n);
 }
 
@@ -447,15 +454,12 @@ vec2 sample_coverage_level(vec2 pos, int level) {
 }
 
 vec2 sample_clouds_coverage_map(vec2 pos) {
+    // Level 3 of colortex8 already spans +/-127 km (124 * 1024 m > CLOUDS_VOLUMETRIC_DISTANCE = 100 km).
+    // Never inline the 400-line clouds_world_weather_field into d1_clouds / cloud_scatter!
     float radius = max(abs(pos.x), abs(pos.y));
     const vec4 ends = 124.0 * coverage_pitch;
     const vec4 starts = 96.0 * coverage_pitch;
     if (radius <= starts.x) return sample_coverage_level(pos, 0);
-    if (radius > starts.w) {
-        vec2 weather = clouds_local_weather_field(pos);
-        if (radius >= ends.w) return weather;
-        return mix(sample_coverage_level(pos, 3), weather, smoothstep(starts.w, ends.w, radius));
-    }
     int level = radius <= starts.y ? 1 : radius <= starts.z ? 2 : 3;
     vec2 column = sample_coverage_level(pos, level);
     int finer = level - 1;

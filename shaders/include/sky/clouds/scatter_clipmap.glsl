@@ -107,6 +107,7 @@ void sample_coarse_ssbo_bilinear(vec3 uv, out vec4 field, out vec4 moment) {
     moment = mix(mix(m00, m10, f.x), mix(m01, m11, f.x), f.y);
 }
 
+// Low-VGPR 8-tap trilinear SSBO fetch (accumulates slice-by-slice: 16 live floats instead of 64)
 void sample_coarse_ssbo_trilinear(vec3 uv, out vec4 field, out vec4 moment) {
     vec3 p = vec3(
         clamp(uv.xy, 0.0, 1.0) * 64.0 - 0.5,
@@ -118,27 +119,19 @@ void sample_coarse_ssbo_trilinear(vec3 uv, out vec4 field, out vec4 moment) {
     ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
     ivec2 z01 = clamp(ivec2(i0.z, i0.z + 1), ivec2(0), ivec2(15));
 
-    vec4 f000, m000, f100, m100, f010, m010, f110, m110;
-    vec4 f001, m001, f101, m101, f011, m011, f111, m111;
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.x, z01.x))], f000, m000);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.x, z01.x))], f100, m100);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.y, z01.x))], f010, m010);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.y, z01.x))], f110, m110);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.x, z01.y))], f001, m001);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.x, z01.y))], f101, m101);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.y, z01.y))], f011, m011);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.y, z01.y))], f111, m111);
-
-    field = mix(
-        mix(mix(f000, f100, f.x), mix(f010, f110, f.x), f.y),
-        mix(mix(f001, f101, f.x), mix(f011, f111, f.x), f.y),
-        f.z
-    );
-    moment = mix(
-        mix(mix(m000, m100, f.x), mix(m010, m110, f.x), f.y),
-        mix(mix(m001, m101, f.x), mix(m011, m111, f.x), f.y),
-        f.z
-    );
+    field = vec4(0.0);
+    moment = vec4(0.0);
+    for (int zi = 0; zi < 2; ++zi) {
+        int z = (zi == 0) ? z01.x : z01.y;
+        float wz = (zi == 0) ? (1.0 - f.z) : f.z;
+        vec4 f0, m0, f1, m1, f2, m2, f3, m3;
+        cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.x, z))], f0, m0);
+        cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.x, z))], f1, m1);
+        cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.y, z))], f2, m2);
+        cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.y, z))], f3, m3);
+        field += wz * mix(mix(f0, f1, f.x), mix(f2, f3, f.x), f.y);
+        moment += wz * mix(mix(m0, m1, f.x), mix(m2, m3, f.x), f.y);
+    }
 }
 #endif
 
