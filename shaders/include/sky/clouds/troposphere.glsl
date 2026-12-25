@@ -176,13 +176,18 @@ vec3 cloud_source_weights(
     float scatter_depth_m,
     float z_pow
 ) {
-    float sun_tau = cloud_sun_depth(pos, light, jitter, cam_dist);
-    float h = troposphere_height(pos);
-    vec2 inc_fb = cloud_horizon_incident_fallback(local_h, h, scatter_depth_m, light, sun_tau);
+    bool is_fractus = local_h < 0.0;
+    float lh = abs(local_h);
+    // Fractus wisps hanging under cloud bellies inherit solar optical depth and multiple-scattered
+    // radiance directly from the overhead main cloud base across both fine and coarse cascades.
+    vec3 lit_pos = is_fractus ? (pos + vec3(0.0, 180.0, 0.0)) : pos;
+    float sun_tau = cloud_sun_depth(lit_pos, light, jitter, cam_dist);
+    float h = troposphere_height(lit_pos);
+    vec2 inc_fb = cloud_horizon_incident_fallback(lh, h, scatter_depth_m, light, sun_tau);
 
     vec2 incident = inc_fb;
 #ifdef CLOUD_HAS_LIGHT_VOLUME
-    vec2 world_xz = troposphere_world_xz(pos);
+    vec2 world_xz = troposphere_world_xz(lit_pos);
     float uz = cloud_height_to_u(h, scatter_depth_m, z_pow);
     vec2 fuv = (world_xz - fine_origin) / CLOUD_FINE_EXTENT + 0.5;
     float f_edge = max(abs(fuv.x - 0.5), abs(fuv.y - 0.5));
@@ -190,12 +195,30 @@ vec3 cloud_source_weights(
     if (f_edge <= 0.42) {
         vec4 ff, fm;
         sample_fine_light_volume(vec3(fuv, uz), ff, fm);
+        if (ff.a < 0.004) {
+            vec4 ffu, fmu;
+            sample_fine_light_volume(vec3(fuv, min(uz + 2.0 / 28.0, 1.0)), ffu, fmu);
+            if (ffu.a > ff.a) {
+                ff = ffu;
+                fm = fmu;
+            }
+        }
         incident = cloud_extract_incident(ff, fm, dir, inc_fb);
     } else if (f_edge < 0.48) {
         vec4 ff, fm, cf, cm;
         sample_fine_light_volume(vec3(fuv, uz), ff, fm);
+        if (ff.a < 0.004) {
+            vec4 ffu, fmu;
+            sample_fine_light_volume(vec3(fuv, min(uz + 2.0 / 28.0, 1.0)), ffu, fmu);
+            if (ffu.a > ff.a) { ff = ffu; fm = fmu; }
+        }
         vec2 cuv = (world_xz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5;
         sample_coarse_ssbo_trilinear(vec3(cuv, uz), cf, cm);
+        if (cf.a < 0.004) {
+            vec4 cfu, cmu;
+            sample_coarse_ssbo_trilinear(vec3(cuv, min(uz + 1.5 / 16.0, 1.0)), cfu, cmu);
+            if (cfu.a > cf.a) { cf = cfu; cm = cmu; }
+        }
         vec2 inc_f = cloud_extract_incident(ff, fm, dir, inc_fb);
         vec2 inc_c = cloud_extract_incident(cf, cm, dir, inc_fb);
         incident = mix(inc_f, inc_c, smoothstep(0.42, 0.48, f_edge));
@@ -205,6 +228,11 @@ vec3 cloud_source_weights(
         if (c_edge < 0.48) {
             vec4 cf, cm;
             sample_coarse_ssbo_trilinear(vec3(cuv, uz), cf, cm);
+            if (cf.a < 0.004) {
+                vec4 cfu, cmu;
+                sample_coarse_ssbo_trilinear(vec3(cuv, min(uz + 1.5 / 16.0, 1.0)), cfu, cmu);
+                if (cfu.a > cf.a) { cf = cfu; cm = cmu; }
+            }
             vec2 inc_c = cloud_extract_incident(cf, cm, dir, inc_fb);
             incident = mix(inc_c, inc_fb, smoothstep(0.42, 0.48, c_edge));
         }
