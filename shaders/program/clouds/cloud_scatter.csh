@@ -53,7 +53,9 @@ uniform float biome_humidity;
 
 #include "/include/weather/clouds.glsl"
 
-CloudsParameters clouds_params;
+CloudsParameters clouds_params = CloudsParameters(
+    vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0)
+);
 
 #include "/include/sky/clouds/density.glsl"
 
