@@ -500,7 +500,7 @@ void main() {
                 clamp01(shadow_distance_fade)
             );
 
-#ifdef SHADOW_SSRT
+#if INFO >= 1
             if (NoL > 1e-3 && max_of(shadows) > eps && !is_hand
 #ifdef LOD_MOD_ACTIVE
                 && !is_lod

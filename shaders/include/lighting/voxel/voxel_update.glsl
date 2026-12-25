@@ -105,6 +105,16 @@ void update_rt_voxel_grid(
         return;
     }
 
+    vec3 v_view = (gl_ModelViewMatrix * vec4(gl_Vertex.xyz, 1.0)).xyz;
+#ifdef PROGRAM_SHADOW
+    // Reject vertices outside the clipmap bounding sphere before per-vertex
+    // normal transforms, shape classification, or atomic image accesses.
+    const float clip_sphere_r = length(0.5 * rt_voxel_size_f) + 6.0;
+    if (dot(v_view, v_view) > clip_sphere_r * clip_sphere_r) {
+        return;
+    }
+#endif
+
     bool is_emitter = voxel_emitter_id(block_id);
     bool is_fixed_shape = false;
     uint fixed_shape = is_emitter ? VOXEL_SHAPE_CUBE : get_voxel_fixed_shape(block_id, is_fixed_shape);
@@ -115,7 +125,6 @@ void update_rt_voxel_grid(
         return;
     }
 
-    vec3 v_view = (gl_ModelViewMatrix * vec4(gl_Vertex.xyz, 1.0)).xyz;
     vec3 view_normal = mat3(gl_ModelViewMatrix) * gl_Normal;
 #ifdef PROGRAM_SHADOW
     vec3 raw_normal = mat3(shadowModelViewInverse) * view_normal;

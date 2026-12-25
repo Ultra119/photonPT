@@ -19,7 +19,8 @@
 vec3 resolve_cave_shadow(
     vec3 shadow, vec3 scene_pos, vec3 flat_normal, float skylight
 ) {
-    if (max_of(shadow) <= eps || skylight >= 2.0 / 15.0) {
+    if (max_of(shadow) <= eps || skylight >= 2.0 / 15.0
+        || dot(scene_pos, scene_pos) >= sqr(0.5 * float(RT_CLIPMAP_SIZE))) {
         return shadow;
     }
 
@@ -188,7 +189,8 @@ vec3 shadow_pcf(
     float depth_to_world,
     float penumbra_size,
     float dither,
-    int steps_override
+    int steps_override,
+    bool use_color_caustics
 ) {
     // Match the shadow distortion Jacobian so the anti-aliasing floor spans
     // ~1.4 shadow texels in both radial and tangential directions at all
@@ -261,7 +263,7 @@ vec3 shadow_pcf(
 
 #if defined SHADOW_COLOR || defined WATER_CAUSTICS
         vec3 color = vec3(1.0);
-        if (vis > eps && in_bounds) {
+        if (use_color_caustics && vis > eps && in_bounds) {
             ivec2 texel = clamp(
                 ivec2(uv * shadow_map_res),
                 ivec2(0),
@@ -301,7 +303,7 @@ vec3 shadow_pcf(
 
 #ifdef WATER_CAUSTICS
     // Evaluate projected caustics once per sunlit underwater pixel (outside PCF).
-    if (water_hit_weight > eps) {
+    if (use_color_caustics && water_hit_weight > eps) {
         float avg_water_depth = water_depth_sum / water_hit_weight;
         float water_frac = clamp01(water_hit_weight / max(opaque_sum, eps));
         vec3 caustics = get_projected_water_caustics(
@@ -353,6 +355,37 @@ vec3 get_filtered_shadows_core(
     if (distance_fade >= 1.0) {
         return vec3(1.0);
     }
+
+    float scene_dist_sq = dot(scene_pos, scene_pos);
+
+    // Far shadow-map tier (>= 144 blocks): single hardware 2x2 PCF tap.
+    // Distorted outer texels are already ~0.65..1.65 blocks wide, so hardware
+    // bilinear filtering naturally softens far shadows with zero stochastic
+    // noise (allowing shadow_filter.csh to early-out with 0 neighbor reads).
+    if (scene_dist_sq >= sqr(144.0)) {
+        bool in_bounds = clamp01(shadow_screen_pos.xy) == shadow_screen_pos.xy;
+        if (sss_amount > eps && in_bounds) {
+            ivec2 texel = clamp(
+                ivec2(shadow_screen_pos.xy * shadow_map_res),
+                ivec2(0),
+                ivec2(shadow_map_res - 1)
+            );
+            float depth0 = texelFetch(shadowtex0, texel, 0).x;
+            float far_depth_to_world
+                = 2.0 * abs(shadowProjectionInverse[2].z) * rcp(SHADOW_DEPTH_SCALE);
+            sss_depth = max0(shadow_screen_pos.z - depth0) * far_depth_to_world;
+        }
+        if (NoL < 1e-3) {
+            return vec3(0.0);
+        }
+        if (!in_bounds) {
+            return vec3(1.0);
+        }
+        return vec3(texture(shadowtex1, shadow_screen_pos));
+    }
+
+    bool is_mid_tier = scene_dist_sq >= sqr(64.0);
+    bool use_color_caustics = scene_dist_sq < sqr(96.0);
 
     // Exact shadow-screen depth slope dz/d(shadow_clip_xy) along the receiver
     // plane so uphill PCF / blocker taps never self-shadow grazing walls.
@@ -422,49 +455,73 @@ vec3 get_filtered_shadows_core(
         / max(depth_to_world, 1.0);
 
     // Bias blocker search so grazing walls do not self-occlude into penumbra
-    // strings along narrow skylight beams.
-    vec2 blocker_search_result = blocker_search(
-        shadow_clip_pos,
-        receiver_plane_slope,
-        floor_plane_slope,
-        slope_dir,
-        slope_compress,
-        blocker_max_slope_dz,
-        concave_slope_coeff,
-        max_concave_dz,
-        search_radius_world,
-        sss_radius_world,
-        dither_pair.x,
-        sss_amount > eps,
-        blocker_steps_override
-    );
+    // strings along narrow skylight beams. Skip blocker search in the mid tier
+    // (64..144 blocks) unless nearby foliage needs SSS depth.
+    float penumbra_world;
+    if (!is_mid_tier || (sss_amount > eps && scene_dist_sq < sqr(96.0))) {
+        vec2 blocker_search_result = blocker_search(
+            shadow_clip_pos,
+            receiver_plane_slope,
+            floor_plane_slope,
+            slope_dir,
+            slope_compress,
+            blocker_max_slope_dz,
+            concave_slope_coeff,
+            max_concave_dz,
+            search_radius_world,
+            sss_radius_world,
+            dither_pair.x,
+            sss_amount > eps,
+            blocker_steps_override
+        );
 
-    sss_depth = blocker_search_result.y;
+        sss_depth = blocker_search_result.y;
 
-    if (NoL < 1e-3) {
-        return vec3(0.0); // now we can exit early for SSS blocks
-    }
-    if (blocker_search_result.x < eps) {
-        return vec3(1.0); // blocker search empty handed => no occluders
-    }
+        if (NoL < 1e-3) {
+            return vec3(0.0); // now we can exit early for SSS blocks
+        }
+        if (blocker_search_result.x < eps) {
+            return vec3(1.0); // blocker search empty handed => no occluders
+        }
 
-    // Exact orthographic world-space blocker distance and physical sun/moon
-    // angular penumbra, widened by forward scattering through cloud droplets.
-    float blocker_distance
-        = max0(shadow_screen_pos.z - blocker_search_result.x) * depth_to_world;
+        // Exact orthographic world-space blocker distance and physical sun/moon
+        // angular penumbra, widened by forward scattering through cloud droplets.
+        float blocker_distance
+            = max0(shadow_screen_pos.z - blocker_search_result.x) * depth_to_world;
 #if defined WORLD_OVERWORLD
-    float light_angular_radius
-        = (sunAngle < 0.5) ? (SUN_ANGULAR_RADIUS * degree)
-                           : (MOON_ANGULAR_RADIUS * degree);
+        float light_angular_radius
+            = (sunAngle < 0.5) ? (SUN_ANGULAR_RADIUS * degree)
+                               : (MOON_ANGULAR_RADIUS * degree);
 #else
-    const float light_angular_radius = SUN_ANGULAR_RADIUS * degree;
+        const float light_angular_radius = SUN_ANGULAR_RADIUS * degree;
 #endif
-    float tan_angle = (tan(light_angular_radius) + 0.14 * sqr(cloud_scatter))
-        * SHADOW_PENUMBRA_SCALE;
-    float penumbra_world = min(blocker_distance * tan_angle, max_penumbra_world);
+        float tan_angle = (tan(light_angular_radius) + 0.14 * sqr(cloud_scatter))
+            * SHADOW_PENUMBRA_SCALE;
+        penumbra_world = min(blocker_distance * tan_angle, max_penumbra_world);
+    } else {
+        if (sss_amount > eps && clamp01(shadow_screen_pos.xy) == shadow_screen_pos.xy) {
+            ivec2 texel = clamp(
+                ivec2(shadow_screen_pos.xy * shadow_map_res),
+                ivec2(0),
+                ivec2(shadow_map_res - 1)
+            );
+            float depth0 = texelFetch(shadowtex0, texel, 0).x;
+            sss_depth = max0(shadow_screen_pos.z - depth0) * depth_to_world;
+        }
+        if (NoL < 1e-3) {
+            return vec3(0.0);
+        }
+        penumbra_world = min(
+            0.32 * SHADOW_PENUMBRA_SCALE * (1.0 + 1.5 * sqr(cloud_scatter)),
+            max_penumbra_world
+        );
+    }
     penumbra_world_out = penumbra_world;
     float penumbra_size = penumbra_world * shadowProjection[0].x;
 #else
+    if (NoL < 1e-3) {
+        return vec3(0.0);
+    }
     float penumbra_size
         = sqrt(0.5) * shadow_map_pixel_size * SHADOW_PENUMBRA_SCALE;
     penumbra_size *= 1.0 + 3.0 * sqr(cloud_scatter);
@@ -477,6 +534,7 @@ vec3 get_filtered_shadows_core(
     vec3 world_pos = scene_pos + cameraPosition;
 
 #ifdef SHADOW_PCF
+    int effective_pcf_steps = is_mid_tier ? 2 : pcf_steps_override;
     vec3 shadow = shadow_pcf(
         shadow_screen_pos,
         shadow_clip_pos,
@@ -491,7 +549,8 @@ vec3 get_filtered_shadows_core(
         depth_to_world,
         penumbra_size,
         dither_pair.y,
-        pcf_steps_override
+        effective_pcf_steps,
+        use_color_caustics
     );
 #else
     vec3 shadow = shadow_basic(shadow_screen_pos, world_pos, depth_to_world);

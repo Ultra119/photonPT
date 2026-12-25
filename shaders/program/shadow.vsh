@@ -94,18 +94,37 @@ void main() {
     vec3 pos = transform(gl_ModelViewMatrix, gl_Vertex.xyz);
 
 #if !defined PROGRAM_SHADOW_ENTITIES
-    // Animations
-    pos = transform(shadowModelViewInverse, pos);
-    pos = pos + cameraPosition;
-    pos = animate_vertex(
-        pos,
-        is_top_vertex,
-        clamp01(rcp(240.0) * gl_MultiTexCoord1.y),
-        material_mask
-    );
-    pos = pos - cameraPosition;
-
-    pos = transform(shadowModelView, pos);
+    // Skip expensive shadowModelViewInverse/animate_vertex/shadowModelView
+    // round-trip for static solid terrain and distant foliage (>96m, where
+    // 1cm leaf/plant sway is sub-texel in the distorted shadow map).
+    bool has_vertex_animation = false;
+    if (dot(pos, pos) < sqr(96.0)) {
+#ifdef WATER_DISPLACEMENT
+        has_vertex_animation = has_vertex_animation || material_mask == MATERIAL_WATER;
+#endif
+#ifdef WAVING_PLANTS
+        has_vertex_animation = has_vertex_animation
+            || material_mask == MATERIAL_SMALL_PLANTS
+            || material_mask == MATERIAL_OPEN_EYEBLOSSOM
+            || material_mask == MATERIAL_TALL_PLANTS_LOWER
+            || material_mask == MATERIAL_TALL_PLANTS_UPPER;
+#endif
+#ifdef WAVING_LEAVES
+        has_vertex_animation = has_vertex_animation || material_mask == MATERIAL_LEAVES;
+#endif
+    }
+    if (has_vertex_animation) {
+        pos = transform(shadowModelViewInverse, pos);
+        pos = pos + cameraPosition;
+        pos = animate_vertex(
+            pos,
+            is_top_vertex,
+            clamp01(rcp(240.0) * gl_MultiTexCoord1.y),
+            material_mask
+        );
+        pos = pos - cameraPosition;
+        pos = transform(shadowModelView, pos);
+    }
 #endif
 
     vec3 shadow_clip_pos = project_ortho(gl_ProjectionMatrix, pos);

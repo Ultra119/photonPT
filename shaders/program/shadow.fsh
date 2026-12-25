@@ -15,6 +15,17 @@ layout(location = 0) out vec4 shadowcolor0_out;
 
 /* RENDERTARGETS: 0 */
 
+#if defined PROGRAM_SHADOW_SOLID && !defined COLORWHEEL
+// Solid terrain is strictly opaque (no alpha cutout, no water/stained glass).
+// Enabling Early-Z without texture fetch or discard lets the GPU reject
+// occluded fragments at hardware Hi-Z rate while keeping shadowcolor0 zeroed.
+layout(early_fragment_tests) in;
+
+void main() {
+    shadowcolor0_out = vec4(0.0);
+}
+#else
+
 in vec2 uv;
 
 flat in uint material_mask;
@@ -106,3 +117,4 @@ void main() {
     shadowcolor0_out = vec4(outColor, 0.0);
 #endif
 }
+#endif

@@ -26,8 +26,7 @@ uniform vec2 taa_offset;
 const float gauss3_kernel[3] = float[3](0.25, 0.5, 0.25);
 
 vec3 shadow_filter_view_pos(ivec2 tap, ivec2 full_size, vec2 jitter, float linear_z) {
-    vec2 screen_xy = (vec2(tap) + 0.5) / vec2(full_size);
-    vec2 ndc_xy = screen_xy * 2.0 - 1.0 - jitter;
+    vec2 ndc_xy = rtgi_raster_ndc(vec2(tap) + 0.5, full_size, jitter);
     return vec3(
         ndc_xy.x * gbufferProjectionInverse[0].x + gbufferProjectionInverse[3].x,
         ndc_xy.y * gbufferProjectionInverse[1].y + gbufferProjectionInverse[3].y,
