@@ -110,40 +110,16 @@ float pt_mie_g_eff(float d) {
 
 #ifndef CLOUDS_FIXED_VOLUME
 // Helper: evaluate exact cloud density at local position (relative to bottom tangent plane)
-float pt_eval_density(vec3 local_pos, float total_dist, float detail_w, bool fast_path) {
-    float height = troposphere_height(local_pos);
-    vec2 shear, column;
-    if (troposphere_is_empty(local_pos, height, shear, column)) {
-        return 0.0;
-    }
-    float d;
+float pt_eval_density(vec3 local_pos, float seg_t, float cam_dist, bool fast_path) {
     if (fast_path) {
-        vec4 bf = troposphere_base_sample(local_pos.xz);
-        d = clouds_troposphere_density_fast(local_pos, height, shear, column, bf);
-    } else {
-        vec4 base_field;
-        float h_frac, above_base, anvil_frac, col_top, crevice;
-        d = clouds_troposphere_density(
-            local_pos, height, shear, column, detail_w,
-        #ifdef CLOUDS_HF_WEIGHT
-            troposphere_reference_detail(local_pos),
-        #endif
-            troposphere_base_lift(local_pos.xz),
-            h_frac, above_base, anvil_frac, col_top, crevice, base_field
-        );
+        return sample_cloud_density(local_pos, 0.0);
     }
-    if (total_dist > 0.0) {
-        const float max_ray_length = CLOUDS_VOLUMETRIC_DISTANCE;
-        d *= 1.0 - smoothstep(0.58 * max_ray_length, max_ray_length, total_dist);
-    }
-    return d;
+    return cloud_view_density(local_pos, seg_t, cam_dist);
 }
 
-// Fast empty-space check (zero 3D fetches)
+// Fast conservative empty-space check matching troposphere.glsl
 bool pt_is_empty_pos(vec3 local_pos) {
-    float height = troposphere_height(local_pos);
-    vec2 shear, column;
-    return troposphere_is_empty(local_pos, height, shear, column);
+    return cloud_column_is_empty(local_pos);
 }
 
 #endif
@@ -282,8 +258,8 @@ vec4 pt_trace_one_path(
     const float extinction = extinction_per_density;
 #else
     float overcast = clouds_overcast_factor();
-    float extinction = clouds_params.optics.x;
-    float droplet_d = mix(12.0, 16.0, clamp01(rainStrength + 0.45 * clouds_params.convection.x));
+    float extinction = troposphere_extinction();
+    const float droplet_d = 12.0;
 #endif
     vec4 mie_p = mie_hg_draine_params(droplet_d);
     float g_eff = pt_mie_g_eff(droplet_d);
@@ -321,13 +297,22 @@ vec4 pt_trace_one_path(
         float t = 0.0;
         bool hit_cloud = false;
         while (t < seg_end) {
+            vec3 probe_local = (cur_world - vec3(0.0, bottom, 0.0)) + cur_dir * t;
+            if (pt_is_empty_pos(probe_local)) {
+                float empty_dt = clamp(64.0 + 0.015 * (dists.x + t), 64.0, 320.0);
+                float t_next = min(t + empty_dt, seg_end);
+                vec3 next_local = (cur_world - vec3(0.0, bottom, 0.0)) + cur_dir * t_next;
+                if (pt_is_empty_pos(next_local)) {
+                    t = t_next;
+                    continue;
+                }
+            }
             float ds = clamp(14.0 + 0.0022 * t, 14.0, 90.0);
             ds = min(ds, seg_end - t);
             float t_mid = t + ds * pt_rand(rng);
             vec3 local_p = (cur_world - vec3(0.0, bottom, 0.0)) + cur_dir * t_mid;
             float total_dist = dists.x + t_mid;
-            float detail_w = 1.0 - smoothstep(1.8e4, 4.2e4, total_dist);
-            float d = pt_eval_density(local_p, t_mid, detail_w, false);
+            float d = pt_eval_density(local_p, t_mid, total_dist, false);
             float sigma = extinction * d;
             float dtau = sigma * ds;
             if (tau_acc + dtau >= tau_target && sigma > 1e-7) {

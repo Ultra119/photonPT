@@ -63,6 +63,7 @@
 - **[AMD FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS)** & **[Timothy Lottes](https://gpuopen.com/wp-content/uploads/2016/03/GdcVdrLottes.pdf)** — Contrast-Adaptive Sharpening and Lottes tonemapper
 - **[ACES](https://github.com/ampas/aces-dev)** & **[MJP (BakingLab)](https://github.com/TheRealMJP/BakingLab)** — ACES tonemapping and Catmull-Rom bicubic filtering
 - **Path-Tracing & Sampling Research** — ReSTIR DI & ReSTIR GI (Bitterli et al. 2020; Ouyang et al. 2021; Lin et al. 2022), Spatiotemporal Blue Noise (Wolfe et al., NVIDIA Research), and Kulla–Conty multi-scattering specular energy compensation
+- **Volumetric Clouds Research & Assets** — Guerrilla Games / Andrew Schneider (*Horizon Zero Dawn* GPU Pro 7, *Nubis 2017*, *Nubis Evolved*, *Nubis³* `NubisVoxelCloudNoise` & profile LUTs), Fredrik Häggström (anvil shaping), Jendersie & d'Eon (2023 HG+Draine droplet phase), Sigg & Hadwiger (GPU Gems 2 tricubic B-spline filtering), UCLA-LES (adiabatic LWC calibration), and Takram (`three-geospatial`) / `pmndrs/clouds` open-source cloud research references
 - **[Moments in Graphics](http://momentsingraphics.de/)** — Blue noise texture
 - **[NASA Scientific Visualization Studio](https://svs.gsfc.nasa.gov/4851)** — Night-sky galaxy texture
 - **Thanks to Claude, GPT, Gemini, Copilot, Kimi, GLM, DeepSeek, Grok, Qwen, Llama, and Mistral**

@@ -7,17 +7,16 @@ struct CloudsParameters {
     // Low/convective deck (packed to minimize varying slots)
     // x: base_radius (m), y: base_depth (m), z: tower_height (m), w: max_depth (m)
     vec4 geometry;
-    // x: coverage_min, y: coverage_max, z: stratus_blend, w: development
+    // x: approx_cov_min, y: approx_cov_max, z: stratus_blend, w: development
     vec4 low_shape;
     // x: convective_strength, y: anvil_strength, z: front_contrast, w: wind_shear
     vec4 convection;
-    // x: regional lift threshold (hi = x + tower_threshold_width),
-    // y: packed special (mammatus, virga_shafts, lenticular, supercell),
-    // z: packed org_ice (streets, open_cells, cirrus_uncinus, cirrostratus_veil),
+    // x: packed hzd_ndf (footprint, coverage_bias_01, type_bias_01, scattered_mode),
+    // y: packed hzd_shape (max_height, height_var_01, height_from_cov, table_type_cu),
+    // z: packed org_ice (bank_elong, bank_scale_01, cirrus_uncinus, cirrostratus_veil),
     // w: packed mid_wave (altocumulus, altostratus, asperitas, anvil_spread)
     vec4 organization;
-    // x: extinction_coeff, y: packed form (base_smooth, base_solid, surf_smooth, edge_soft),
-    // z: packed pattern (horiz_mass, flattening, undulation, storm_sculpt), w: micro_detail_weight
+    // x: extinction_coeff, y: detail_type, z: erosion_str, w: detail_slider
     vec4 optics;
     // x: cirrus_amount, y: cirrocumulus_amount, z: noctilucent_amount, w: crepuscular_rays_amount
     vec4 high_and_rays;
@@ -40,6 +39,26 @@ vec4 unpack_cloud_morph(float encoded) {
         u.xyz,
         clamp((u.w - 2.0 / 255.0) * (255.0 / 122.0), 0.0, 1.0)
     );
+}
+
+// Decoded HZD NDF controls:
+//   x: footprint [0..1] (0 = connected Perlin, 1 = Perlin-Worley islands)
+//   y: coverage_bias [-0.6..+0.6] (post-gate W2 bias)
+//   z: type_bias [-1.0..+1.0] (W2 NDF topType bias)
+//   w: scattered_mode [0..1] (0 = HZD_NDF_DEFAULTS, 1 = LAYOUT_PRESETS.scattered)
+vec4 clouds_unpack_hzd_ndf(CloudsParameters p) {
+    vec4 u = unpack_cloud_morph(p.organization.x);
+    return vec4(u.x, (u.y - 0.5) * 1.2, (u.z - 0.5) * 2.0, u.w);
+}
+
+// Decoded HZD shaper controls:
+//   x: max_height [0..1] (NDF layer top fraction)
+//   y: height_variation [0..0.4] (NDF regional min/max height spread)
+//   z: height_from_cov [0..1] (also height_cov_ref; 0.40 default, 0.85 scattered)
+//   w: table_type_cu [0..1] (Nubis Evolved LUT cumulus anchor: 0.40..0.75)
+vec4 clouds_unpack_hzd_shape(CloudsParameters p) {
+    vec4 u = unpack_cloud_morph(p.organization.y);
+    return vec4(u.x, u.y * 0.4, u.z, u.w);
 }
 
 vec4 clouds_unpack_special(CloudsParameters p) { return unpack_cloud_morph(p.organization.y); }
