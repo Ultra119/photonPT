@@ -1,18 +1,14 @@
 #if !defined INCLUDE_SKY_CLOUDS_COVERAGE_MAP
 #define INCLUDE_SKY_CLOUDS_COVERAGE_MAP
 
-// Guerrilla HZD / Nubis 2017 NDF weather map + world-space spatial style cells,
+// Guerrilla HZD / Nubis 2017 NDF weather map (1:1 N17 recipe + W2 post-gate biases),
 // cached in colortex8.ba across four 256^2 world-grid-snapped clipmap levels
 // (64 m / 160 m / 400 m / 1024 m pitch -> +/-127 km, zero camera-motion drift).
 //
 // Channels stored in colortex8.zw (16-bit UNORM, hardware bilinear filtered):
-//   .x (colortex8.z) = coverage [0, 1] : N17 Perlin-Worley islands + synoptic gate
-//   .y (colortex8.w) = topType  [0, 1] : spatial cloud-style cells (12-25 km):
-//                                        0.14 stratus, 0.25 stratocumulus,
-//                                        0.35 humilis, 0.55 mediocris, 0.90 congestus
-//
-// Zero analytic 2D ellipses: 3D Perlin-Worley in colortex7 + coverage inflation
-// carves all volumetric cloud bodies, towers, and living bases.
+//   .x (colortex8.z) = coverage [0, 1] : N17 Perlin / Perlin-Worley * synoptic gate + W2 post-gate bias
+//   .y (colortex8.w) = topType  [0, 1] : N17 low-frequency type cells + W2 typeBias
+//                                        (mapped via hzd_table_type 0.14 / 0.27 / table_cu in density.glsl)
 
 const vec4 coverage_pitch = vec4(64.0, 160.0, 400.0, 1024.0);
 
@@ -78,98 +74,105 @@ float cf_worley2(vec2 p, uint salt) {
     return sqrt(best);
 }
 
-// World-space Guerrilla N17 NDF weather & spatial style-cell field (pos in atmospheric metres).
+// Shared world-space convective storm core mask [0..1] (used by NDF and downwind anvil shift).
+float clouds_storm_mask(vec2 world_xz) {
+    float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
+    vec2 drift = clouds_wind * world_age;
+    vec2 adv = world_xz - 0.5 * drift;
+    float cb_n = 0.5 + 1.6 * cf_pfbm((adv + 0.15 * drift) / (6500.0 * size), 3, 823u);
+    return smoothstep(0.58, 0.86, cb_n);
+}
+
+// World-space Guerrilla N17 NDF weather & type field (pos in atmospheric metres).
 vec2 clouds_world_weather_field(vec2 pos) {
     // HZD ndfDrift = 0.5: weather map drifts at half the 3D shape wind speed for organic evolution
     vec2 drift = clouds_wind * world_age;
     vec2 adv = pos - 0.5 * drift;
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
-    vec4 low = clouds_params.low_shape;
+
+    vec4 hzd_ndf = clouds_unpack_hzd_ndf(clouds_params);
+    vec2 bank_ctrl = clouds_unpack_org_ice(clouds_params).xy;
+    float footprint = hzd_ndf.x;
+    float cov_bias = hzd_ndf.y;
+    float type_bias = hzd_ndf.z;
+    float scattered = hzd_ndf.w;
+    float bank_elong = bank_ctrl.x;
+    float bank_scale = 1.0 + 1.2 * bank_ctrl.y;
+    float anvil = clouds_params.convection.y;
 
 #ifdef BIOME_WEATHER_VARIATION
     vec2 climate = cloud_region(noisetex, pos * rcp(CLOUDS_SCALE));
     vec2 weights = cloud_region_weights(climate) * smoothstep(0.0, 1.0, rainStrength);
-    float bias = clamp(
+    float reg_bias = clamp(
         0.25 * (climate.x - 0.5) - 0.10 * (climate.y - 0.43),
         -region_coverage_limit, region_coverage_limit
     );
-    low.xy = clamp01(low.xy * (1.0 + bias));
-    vec4 regional_deck = profile_arid.low * weights.x + profile_snow.low * weights.y;
-    regional_deck.xy *= CLOUDS_VOLUMETRIC_COVERAGE;
-    low = low * (1.0 - weights.x - weights.y) + regional_deck;
-    low.xy = clamp01(low.xy);
+    cov_bias = clamp(cov_bias + reg_bias, -0.60, 0.60);
+    float w_sum = clamp01(weights.x + weights.y);
+    if (w_sum > 1e-4) {
+        vec4 reg_ndf = profile_arid.hzd_ndf * weights.x + profile_snow.hzd_ndf * weights.y;
+        footprint = mix(footprint, reg_ndf.x / w_sum, w_sum);
+        cov_bias = mix(cov_bias, reg_ndf.y / w_sum, w_sum);
+        type_bias = mix(type_bias, reg_ndf.z / w_sum, w_sum);
+    }
 #endif
 
-    float stratus = low.z;
-    float type_bias = low.w;
-    float streets = clouds_params.convection.z;
-    float anvil = clouds_params.convection.y;
+    // Wind-aligned coalescence ("long banks / tubes"):
+    // Compressing the along-wind coordinate smoothly merges frequent blobs into longer,
+    // gathered organic cloud banks separated by cleaner blue corridors (zero sine-striping).
+    vec2 wd = clouds_wind_dir;
+    vec2 side = vec2(wd.y, -wd.x);
+    float stretch = mix(1.0, 2.35, bank_elong);
+    vec2 adv_bank = wd * (dot(adv, wd) / stretch) + side * dot(adv, side);
+    float macro_scale = size * bank_scale;
 
-    // 1. Guerrilla N17 Perlin-Worley coverage footprint (ndf.wgsl.ts p.54-57):
-    //    4-octave Perlin footprint (~2.4 km cell) dilated by inverted 2-octave Worley (~3.2 km)
-    //    -> "isolated islands with connective tissue" (zero analytic circles/ellipses!)
-    vec2 p_foot = adv / (2400.0 * size);
-    float fp = cf_pfbm(p_foot, 4, 17u);
-    float cov_fp = clamp01((fp + 0.36) / 0.88);
+    // 1. Guerrilla N17 footprint (scaled by bank_scale for sparser, broader stock banks;
+    //    bank_scale ~ 1.15 preserves the frequent cellular HZD look in profile_scattered):
+    float foot_lo = mix(-0.40, -0.30, scattered);
+    float foot_hi = mix( 0.60,  0.70, scattered);
+    float island_gain = mix(1.00, 1.60, scattered);
 
-    vec2 p_w = adv / (3200.0 * size);
-    float f1 = cf_worley2(p_w, 101u);
-    float f2 = cf_worley2(p_w * 2.0 + vec2(5.3, 11.7), 211u);
-    float w_isl = clamp01(1.0 - (0.70 * f1 + 0.30 * f2));
-    float cov_pw = clamp01(cov_fp + 0.80 * (w_isl - 0.5));
+    float fp = cf_pfbm(adv_bank / (1778.0 * macro_scale), 4, 17u);
+    float coverage = clamp01((fp - foot_lo) / (foot_hi - foot_lo));
 
-    // 2. Low-frequency synoptic gate (~8.5 km): carves wide blue-sky corridors (~45-55% clear sky)
-    vec2 p_gate = (adv + 0.15 * drift) / (8500.0 * size);
-    float gate_n = cf_pfbm(p_gate, 4, 307u);
-    float gate = smoothstep(-0.14, 0.16, gate_n);
-
-    // Optional wind-aligned street / undulatus modulation
-    if (streets > 0.02) {
-        vec2 wd = clouds_wind_dir;
-        float across = adv.x * wd.y - adv.y * wd.x;
-        float along = dot(adv, wd);
-        float roll = 0.5 + 0.5 * sin(
-            across / (1100.0 * size) + 2.0 * cf_pfbm(vec2(along, across) / (5500.0 * size), 2, 409u)
-        );
-        gate = mix(gate, gate * (0.18 + 0.96 * roll), 0.70 * streets);
+    // Perlin-Worley dilation when footprint > 0 ("isolated islands with connective tissue")
+    if (footprint > 0.01) {
+        vec2 p_w = adv_bank / (2667.0 * macro_scale);
+        float f1 = cf_worley2(p_w, 101u);
+        float f2 = cf_worley2(p_w * 2.0 + vec2(5.3, 11.7), 211u);
+        float w_isl = clamp01(1.0 - (0.70 * f1 + 0.30 * f2));
+        float pw = clamp01(coverage + island_gain * (w_isl - 0.5));
+        coverage = mix(coverage, pw, footprint);
     }
 
-    // Apply W2 coverage bias BEFORE synoptic gate so closed corridors stay 100% crisp blue sky!
-    float target_cov = mix(low.x, low.y, smoothstep(-0.24, 0.28, gate_n));
-    float cov_cu = clamp01(cov_pw + (target_cov - 0.50) * 0.75) * gate;
+    // 2. Guerrilla N17 synoptic gate (clean wide clear corridors between gathered banks):
+    float gathered = smoothstep(1.15, 1.75, bank_scale) * (1.0 - scattered);
+    float gate_lo = mix(mix(-0.20, -0.15, scattered), -0.16, gathered);
+    float gate_hi = mix(0.05, 0.09, gathered);
+    vec2 adv_gate = adv_bank + 0.15 * (wd * (dot(drift, wd) / stretch) + side * dot(drift, side));
+    float gate_n = cf_pfbm(adv_gate / (5333.0 * macro_scale), 4, 307u);
+    float gate = smoothstep(gate_lo, gate_hi, gate_n);
+    coverage *= gate;
 
-    // Continuous stratus / rain nimbostratus deck (smooth-gated so trace stratus never adds ghost haze)
-    float st_w = smoothstep(0.08, 0.28, stratus);
-    float cov_st = 0.0;
-    if (st_w > 1e-4) {
-        float sheet_n = 0.5 + 1.35 * cf_pfbm(adv / (4800.0 * size), 4, 503u);
-        float sheet = smoothstep(0.24, 0.76, sheet_n + (low.y - 0.5) * 0.80);
-        float rain_floor = mix(0.70, 0.94, clamp01(sheet_n)) * low.y;
-        cov_st = mix(sheet * low.y, max(sheet * low.y, rain_floor), rainStrength);
-    }
+    // 3. W2 post-gate coverageBias (ndf.wgsl.ts HZD_NDF_COMPOSE_WGSL):
+    //    Applied AFTER the gate so overcast (+0.45) naturally closes into a continuous stratus lid
+    //    without any separate cov_st hack, while clear (-0.22) keeps clear lanes 100% open.
+    coverage = clamp01(coverage + cov_bias);
 
-    float coverage = mix(cov_cu, cov_st, st_w);
+    // 4. Guerrilla N17 topType field (typeCells=4 / 32 km -> 8000 m, typeContrast=2.0):
+    //    Dominant day preset sets typeBias; gentle spatial cells vary around it within [typeMin..1.0].
+    //    Standard N17: typeMin=0.40; P2.3a scattered: typeMin=0.75 (cumulus types only).
+    float type_min = mix(0.40, 0.75, scattered);
+    float cell_n = cf_pfbm(adv / (8000.0 * size) + vec2(19.3, 7.1), 2, 607u);
+    float top_raw = mix(type_min, 1.0, clamp01(0.5 + 3.2 * cell_n));
+    float top_type = clamp01(top_raw + type_bias);
 
-    // 3. World-space spatial style cells (~16 km wavelength -> 12-25 km sectors):
-    //    Coexisting broken stratocumulus (0.25), humilis (0.35), mediocris (0.55), and
-    //    towering congestus (0.90) in one sunny sky, gently biased by global weather/day!
-    float cell_n = cf_pfbm(adv / (16000.0 * size) + vec2(19.3, 7.1), 2, 607u);
-    float sub_n  = cf_pfbm(adv / (7000.0 * size) + vec2(4.7, 23.9), 2, 719u);
-    float style_u = clamp01(0.5 + 1.85 * cell_n + 0.55 * sub_n);
-
-    // In fair/sunny weather (stratus ~ 0), style spans [0.25..0.96] centered around type_bias
-    // (local broken Sc, Humilis, Mediocris, and tall Congestus all naturally coexist!).
-    // In stratocumulus/rain, range pulls downward toward stratiform tops (0.14..0.48).
-    float type_lo = mix(clamp(type_bias - 0.34, 0.24, 0.58), 0.14, st_w);
-    float type_hi = mix(clamp(type_bias + 0.42, 0.48, 0.98), mix(0.46, 0.28, rainStrength), st_w);
-    float top_type = mix(type_lo, type_hi, style_u);
-
-    // Preserved strong storm cells in thunder weather (boosted into deep convective fronts)
+    // 5. Convective storm cores in storm weather (surrounding sky keeps its normal regime)
     if (anvil > 0.05) {
-        float cb_n = 0.5 + 1.6 * cf_pfbm((adv + 0.15 * drift) / (6500.0 * size), 3, 823u);
-        float cb = smoothstep(0.46, 0.76, cb_n);
-        top_type = mix(top_type, 1.0, cb * anvil);
-        coverage = max(coverage, 0.84 * cb * low.y);
+        float cb = clouds_storm_mask(pos);
+        float se = cb * anvil;
+        top_type = mix(top_type, 1.0, se);
+        coverage = mix(coverage, max(coverage, 0.78 * cb), se);
     }
 
     return vec2(clamp01(coverage), clamp01(top_type));

@@ -18,7 +18,11 @@ CloudProfile blend_profiles(CloudProfile a, CloudProfile b, float w) {
         mix(a.body, b.body, w),
         mix(a.towers, b.towers, w),
         mix(a.high, b.high, w),
-        mix(a.mid, b.mid, w)
+        mix(a.mid, b.mid, w),
+        mix(a.hzd_ndf, b.hzd_ndf, w),
+        mix(a.hzd_shape, b.hzd_shape, w),
+        mix(a.cirrus_veil, b.cirrus_veil, w),
+        mix(a.bank_scale, b.bank_scale, w)
     );
 }
 
@@ -63,45 +67,59 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx) {
     float warmth = smoothstep(0.20, 0.65, weather.temperature);
     float stable = (1.0 - warmth) * (1.0 - 0.55 * weather.wind);
 
+    // Humidity-driven baseline (also serves as the clean fallback when RANDOM_WEATHER_VARIATION is off):
+    // smoothly traverses clear -> cumulus -> stratocumulus -> overcast.
     CloudProfile sky = profile_clear;
-    sky = blend_profiles(sky, profile_humilis, smoothstep(fair_cloud_range.x, fair_cloud_range.y, humidity + 0.06 * warmth));
-    sky = blend_profiles(sky, profile_cumulus, smoothstep(cumulus_range.x, cumulus_range.y, humidity + 0.08 * warmth));
+    sky = blend_profiles(sky, profile_cumulus, smoothstep(fair_cloud_range.x, fair_cloud_range.y, humidity + 0.06 * warmth));
     sky = blend_profiles(sky, profile_stratocumulus, smoothstep(stratocu_range.x, stratocu_range.y, humidity + 0.12 * stable));
-    sky = blend_profiles(sky, profile_rain, smoothstep(overcast_range.x, overcast_range.y, humidity + 0.14 * stable) * 0.50);
+    sky = blend_profiles(sky, profile_overcast, smoothstep(overcast_range.x, overcast_range.y, humidity + 0.14 * stable));
 
 #ifdef RANDOM_WEATHER_VARIATION
-    // Clean daily meteorological palette covering A1 Humilis, A2 Mediocris,
-    // A4 Congestus, A3 Cloud Streets, B2/B3 Stratocumulus, and Clear days.
-    // Deterministic benchmark anchors (worldDay 10 = A2 Mediocris, 11 = A1 Humilis, 12 = A4 Congestus):
-    float pick = clouds_day_hash(day_idx, 0.419);
+    // Deterministic benchmark anchors for all 7 HZD presets (worldDay 10..16):
+    //   10 = cumulus, 11 = clear, 12 = scattered, 13 = towering,
+    //   14 = stratocumulus, 15 = overcast, 16 = storm
     if (day_idx == 10) {
-        sky = profile_cumulus;
+        return profile_cumulus;
     } else if (day_idx == 11) {
-        sky = profile_humilis;
+        return profile_clear;
     } else if (day_idx == 12) {
-        sky = profile_congestus;
-    } else if (pick < 0.12) {
-        sky = blend_profiles(sky, profile_clear, 0.72);
-    } else if (pick < 0.34) {
-        sky = blend_profiles(sky, profile_humilis, 0.78);
-    } else if (pick < 0.62) {
-        sky = blend_profiles(sky, profile_cumulus, 0.82);
-    } else if (pick < 0.78) {
-        sky = blend_profiles(sky, profile_congestus, 0.80);
-    } else if (pick < 0.88) {
-        sky = blend_profiles(sky, profile_streets, 0.74);
+        return profile_scattered;
+    } else if (day_idx == 13) {
+        return profile_towering;
+    } else if (day_idx == 14) {
+        return profile_stratocumulus;
+    } else if (day_idx == 15) {
+        return profile_overcast;
+    } else if (day_idx == 16) {
+        return profile_storm;
+    }
+
+    // Distinct daily dominant HZD regime (softly nudged by air-mass humidity):
+    // Sparser, coalesced bank cumulus is the primary stock regime; frequent cellular
+    // scattered cumulus appears as its own distinct weather day (~12%).
+    float pick = clouds_day_hash(day_idx, 0.419);
+    if (pick < 0.18) {
+        sky = blend_profiles(sky, profile_clear, 0.85);
+    } else if (pick < 0.52) {
+        sky = blend_profiles(sky, profile_cumulus, 0.85);
+    } else if (pick < 0.64) {
+        sky = blend_profiles(sky, profile_scattered, 0.85);
+    } else if (pick < 0.80) {
+        sky = blend_profiles(sky, profile_towering, 0.85);
+    } else if (pick < 0.94) {
+        sky = blend_profiles(sky, profile_stratocumulus, 0.85);
     } else {
-        sky = blend_profiles(sky, profile_stratocumulus, 0.74);
+        sky = blend_profiles(sky, profile_overcast, 0.85);
     }
 #endif
 
-    // Active synoptic fronts on non-anchor days can build into convective thunder
-    if (day_idx < 10 || day_idx > 12) {
+    // Active synoptic fronts on non-anchor days can build into convective storms
+    if (day_idx < 10 || day_idx > 16) {
         float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
         float front = smoothstep(front_range.x, front_range.y, front_wave)
             * warmth * smoothstep(0.35, 0.68, humidity)
             * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
-        sky = blend_profiles(sky, profile_thunder, 0.72 * front);
+        sky = blend_profiles(sky, profile_storm, 0.72 * front);
     }
     return sky;
 }
@@ -112,22 +130,22 @@ CloudProfile dry_night_profile(Weather weather, float wave, int night_idx) {
     float pick = clouds_day_hash(night_idx, 0.291);
     CloudProfile sky = profile_clear;
     if (pick < 0.45) {
-        sky = blend_profiles(profile_clear, profile_humilis, 0.35 * humidity);
-    } else if (pick < 0.80) {
-        sky = blend_profiles(profile_clear, profile_stratocumulus, 0.45 + 0.35 * humidity);
+        sky = blend_profiles(profile_clear, profile_cumulus, 0.35 * humidity);
+    } else if (pick < 0.82) {
+        sky = blend_profiles(profile_clear, profile_stratocumulus, 0.50 + 0.35 * humidity);
     } else {
-        sky = blend_profiles(profile_stratocumulus, profile_rain, 0.40 * humidity);
+        sky = blend_profiles(profile_stratocumulus, profile_overcast, 0.55 * humidity);
     }
 #else
     CloudProfile sky = blend_profiles(
-        profile_clear, profile_stratocumulus, smoothstep(0.32, 0.82, humidity) * 0.65
+        profile_clear, profile_stratocumulus, smoothstep(0.32, 0.82, humidity) * 0.70
     );
 #endif
     float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
     float front = smoothstep(front_range.x, front_range.y, front_wave)
         * smoothstep(0.36, 0.70, humidity)
         * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
-    return blend_profiles(sky, profile_thunder, 0.50 * front);
+    return blend_profiles(sky, profile_storm, 0.50 * front);
 }
 
 CloudProfile get_cloud_profile(Weather weather) {
@@ -146,12 +164,12 @@ CloudProfile get_cloud_profile(Weather weather) {
 
     CloudProfile wet = blend_profiles(
         profile_stratocumulus,
-        profile_rain,
+        profile_overcast,
         smoothstep(0.15, 0.85, 0.65 * rainStrength + 0.35 * wetness)
     );
     wet = blend_profiles(
         wet,
-        profile_thunder,
+        profile_storm,
         smoothstep(thunder_range.x, thunder_range.y, clouds_thunder_strength())
     );
 
@@ -175,23 +193,44 @@ CloudsParameters get_clouds_parameters() {
 
     float thick = max(CLOUDS_VOLUMETRIC_THICKNESS, 0.25);
     float base_radius = planet_radius + clouds_base_altitude(weather, rainStrength);
+    // Unified HZD 3500 m base troposphere span so WEATHER_STATES maxHeight works 1:1
     float base_depth = profile.body.x * thick;
     float anvil = clamp01(profile.towers.y);
     float streets_undul = clamp01(profile.towers.z);
 
-    // Tropospheric cloud shell depth (scaled cleanly with CLOUDS_VOLUMETRIC_THICKNESS and CLOUDS_ANVIL_HEIGHT in thunder)
-    float anvil_scale = mix(1.0, CLOUDS_ANVIL_HEIGHT / 5500.0, anvil);
-    float tower_height = profile.towers.x * thick * anvil_scale;
+    // Storm ceiling expands smoothly to CLOUDS_ANVIL_HEIGHT while surrounding clouds stay in base_depth
+    float storm_extra = max(CLOUDS_ANVIL_HEIGHT - 3500.0, profile.towers.x);
+    float tower_height = storm_extra * anvil * thick;
     float max_depth = base_depth + tower_height;
 
-    // Preserve exact v3 LES-matched extinction (0.115 base)
+    // Preserve exact v3 UCLA-LES extinction (0.115 base)
     float extinction = 0.115 * profile.body.y * CLOUDS_VOLUMETRIC_DENSITY;
     float detail_type = clamp01(profile.body.z);
     float erosion_str = clamp01(profile.body.w);
     float wind_shear = mix(0.05, 0.12, sqr(weather.wind)) * (1.0 + 0.35 * anvil);
 
+    // HZD NDF & shaper preset parameters packed cleanly into organization.xy
+    float cov_slider_bias = (CLOUDS_VOLUMETRIC_COVERAGE - 1.0) * 0.45;
+    float cov_bias = clamp(profile.hzd_ndf.y + cov_slider_bias, -0.60, 0.60);
+    if (CLOUDS_VOLUMETRIC_COVERAGE <= 0.01) {
+        cov_bias = -0.60;
+    }
+    vec4 hzd_ndf_packed = vec4(
+        clamp01(profile.hzd_ndf.x),
+        clamp01(cov_bias / 1.2 + 0.5),
+        clamp01(profile.hzd_ndf.z * 0.5 + 0.5),
+        clamp01(profile.hzd_ndf.w)
+    );
+    vec4 hzd_shape_packed = vec4(
+        clamp01(profile.hzd_shape.x),
+        clamp01(profile.hzd_shape.y / 0.4),
+        clamp01(profile.hzd_shape.z),
+        clamp01(profile.hzd_shape.w)
+    );
+
     float cirrus_uncinus = smoothstep(0.35, 0.85, weather.wind);
-    float cirrostratus_veil = smoothstep(0.50, 0.90, weather.background_humidity) * (1.0 - stratus);
+    float cirrostratus_veil = clamp01(profile.cirrus_veil);
+    float bank_scale_01 = clamp01((profile.bank_scale - 1.0) / 1.2);
 
     float rays = dampen(clamp01(2.0 * weather.humidity))
         * linear_step(
@@ -200,16 +239,16 @@ CloudsParameters get_clouds_parameters() {
         );
 
     CloudsParameters params;
-    // geometry: x=base_radius, y=base_depth, z=tower_height, w=max_depth
+    // geometry: x=base_radius, y=base_depth (3500m), z=storm_extra_height, w=max_depth
     params.geometry = vec4(base_radius, base_depth, tower_height, max_depth);
-    // low_shape: x=cov_min, y=cov_max, z=stratus, w=tower_strength
+    // low_shape: x=approx_cov_min, y=approx_cov_max, z=stratus, w=tower_strength
     params.low_shape = vec4(low_cov, stratus, tower_strength);
-    // convection: x=tower_strength (convective), y=anvil, z=streets_undul, w=wind_shear
+    // convection: x=tower_strength, y=anvil, z=bank_elong, w=wind_shear
     params.convection = vec4(tower_strength, anvil, streets_undul, wind_shear);
     params.organization = vec4(
-        0.54,
-        pack_cloud_morph(vec4(0.0)),
-        pack_cloud_morph(vec4(streets_undul, 0.0, cirrus_uncinus, cirrostratus_veil)),
+        pack_cloud_morph(hzd_ndf_packed),
+        pack_cloud_morph(hzd_shape_packed),
+        pack_cloud_morph(vec4(streets_undul, bank_scale_01, cirrus_uncinus, cirrostratus_veil)),
         pack_cloud_morph(vec4(profile.mid.x, profile.mid.y, 0.0, anvil))
     );
     // optics: x=extinction, y=detail_type, z=erosion_str, w=detail_slider
