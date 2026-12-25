@@ -75,8 +75,11 @@ def source(defines, mode="realtime", clouds_patch=None):
         """
         uniform sampler3D shape_vol;
         uniform sampler3D detail_vol;
+        uniform sampler2D cloud_profile_lut;
         #define SAMPLER_CLOUD_SHAPE shape_vol
         #define SAMPLER_CLOUD_DETAIL detail_vol
+        uniform sampler3D cloud_light_a_sampler;
+        #define CLOUD_HAS_LIGHT_VOLUME
         #ifdef CLOUDS_VOLUMETRIC_PRECOMPUTE_LOCAL_COVERAGE
         #define CLOUDS_USE_LOCAL_COVERAGE_MAP
         #endif
@@ -104,14 +107,24 @@ def source(defines, mode="realtime", clouds_patch=None):
     ])
 
 
-def set_camera(renderer, scene):
+def _set_program_uniforms(program, values):
+    for name, value in values.items():
+        if name not in program:
+            continue
+        if isinstance(value, np.ndarray):
+            program[name].write(value.T.astype("f4").tobytes())
+        else:
+            program[name].value = value
+
+
+def _scene_camera_uniforms(scene):
     x, y, z, yaw, pitch = scene["camera"]
     heading = math.radians(yaw + 90)
     angle = math.radians(-pitch)
     right = (-math.sin(heading), 0.0, math.cos(heading))
     forward = (right[2] * math.cos(angle), math.sin(angle), -right[0] * math.cos(angle))
     pos = np.array([x, y, z], dtype=float)
-    renderer.uniforms(
+    return dict(
         cameraPosition=tuple(pos), cameraPositionInt=tuple(np.floor(pos).astype(int)),
         cameraPositionFract=tuple(pos - np.floor(pos)), eyeAltitude=y,
         gbufferModelViewInverse=np.eye(4), forward=forward, right=right,
@@ -119,7 +132,7 @@ def set_camera(renderer, scene):
     )
 
 
-def set_weather(renderer, scene):
+def _scene_weather_uniforms(scene):
     day, ticks = divmod(scene["time"], 24000)
     u = (ticks / 24000 - 0.25) % 1
     angle = (u + (0.5 - 0.5 * math.cos(u * math.pi) - u) / 3) * math.tau
@@ -135,22 +148,32 @@ def set_weather(renderer, scene):
     dawn = max(0, 1 - fade * abs(sun[1] - 0.18)) ** 2
     factor = min(1.0, abs(sun[1]) / 0.3)
     rain = float(scene["weather"] != "clear")
-    renderer.uniforms(
+    return dict(
         worldDay=day, worldTime=ticks, world_age=((day % 128) * 24000 + ticks) / 20,
         sun_dir=tuple(sun), moon_dir=tuple(-sun), light_dir=tuple(light),
         shadowModelView=shadow, shadowModelViewInverse=shadow.T,
         time_sunrise=dawn if sun[0] > 0 else 0, time_sunset=dawn if sun[0] < 0 else 0,
-        time_noon=1-dawn if sun[1] > 0 else 0, time_midnight=1-dawn if sun[1] < 0 else 0,
+        time_noon=1 - dawn if sun[1] > 0 else 0, time_midnight=1 - dawn if sun[1] < 0 else 0,
         day_factor=factor * factor * (3 - 2 * factor), sunAngle=angle / math.tau,
         moon_phase_brightness=0.8, biome_temperature=0.89, biome_humidity=0.52,
         biome_may_rain=1.0, biome_may_snow=0.0, wetness=rain, rainStrength=rain,
-        thunderStrength=float(scene["weather"] == "thunder"),
+        thunderStrength=float(scene["weather"] == "thunder"), frameCounter=1,
     )
 
 
+def set_camera(renderer, scene):
+    renderer.uniforms(**_scene_camera_uniforms(scene))
+
+
+def set_weather(renderer, scene):
+    renderer.uniforms(**_scene_weather_uniforms(scene))
+
+
 class Suite:
-    def __init__(self, renderer: Renderer):
+    def __init__(self, renderer: Renderer, defines=None, use_scatter=True):
         self.renderer = renderer
+        self.defines = list(defines) if defines else []
+        self.use_scatter = use_scatter
         assets = SHADERS / "image"
         noise = read_png(assets / "noise.png", alpha=True)
         renderer.texture("noisetex", noise.shape[1::-1], noise.tobytes(), repeat=True)
@@ -161,12 +184,65 @@ class Suite:
             data = (assets / f"cloud_{name}.dat").read_bytes()
             size = round((len(data) / 4) ** (1 / 3))
             renderer.texture(name + "_vol", (size,) * 3, data, repeat=True)
+        prof_lut = (assets / "cloud_profile_lut.dat").read_bytes()
+        renderer.texture("cloud_profile_lut", (64, 64), prof_lut, repeat=False)
         lut = (assets / "atmosphere/scattering.dat").read_bytes()
         renderer.texture("depthtex0", (32, 64, 32), lut, components=3, dtype="f2")
         buffers = (SHADERS / "include/buffers.glsl").read_text()
         fmt = re.search(r"\bcolortex8Format\s*=\s*(\w+)\s*;", buffers)[1]
         self.cache_max = {"RGBA8": 255, "RGBA16": 65535}[fmt]
         self.cache = renderer.texture("colortex8", (512, 512), dtype="f4")
+
+        # Two-cascade volumetric multiple-scattering light volume (128x128x56 rgba16f)
+        # and persistent coarse SSBO (binding = 5), identical to Iris prepare1_a..m.csh.
+        self.light_a = renderer.texture("cloud_light_a_sampler", (128, 128, 56), dtype="f2")
+        self.light_b = renderer.texture("cloud_light_b_sampler", (128, 128, 56), dtype="f2")
+        self.scatter_ssbo = renderer.ctx.buffer(reserve=1100000)
+        self.scatter_ssbo.clear()
+        self.scatter_ssbo.bind_to_storage_buffer(5)
+        self.scatter_programs = []
+        if use_scatter:
+            letters = "abcdefghijklm"
+            for ch in letters:
+                src = check.build(f"/world0/prepare1_{ch}.csh", "comp", self.defines)
+                self.scatter_programs.append(renderer.ctx.compute_shader(src))
+
+    def bake_scatter(self, scene, extra_uniforms=None, cold=True):
+        if not self.scatter_programs:
+            return
+        if cold:
+            self.scatter_ssbo.clear()
+        self.scatter_ssbo.bind_to_storage_buffer(5)
+        r = self.renderer
+        uni = {}
+        uni.update(_scene_camera_uniforms(scene))
+        uni.update(_scene_weather_uniforms(scene))
+        if extra_uniforms:
+            uni.update(extra_uniforms)
+        # Bind texture units consistently with renderer.textures
+        tex_names = list(r.textures.keys())
+        unit_of = {name: idx for idx, name in enumerate(tex_names)}
+        uni["noisetex"] = unit_of["noisetex"]
+        uni["cloud_profile_lut"] = unit_of["cloud_profile_lut"]
+        uni["colortex6"] = unit_of["shape_vol"]
+        uni["colortex7"] = unit_of["detail_vol"]
+        uni["colortex8"] = unit_of["colortex8"]
+        uni["cloud_light_a_sampler"] = unit_of["cloud_light_a_sampler"]
+        uni["cloud_light_b_sampler"] = unit_of["cloud_light_b_sampler"]
+        for p_idx, prog in enumerate(self.scatter_programs):
+            writes_a = (p_idx in (0, 2, 4, 6, 8, 10, 12))
+            dest_tex = self.light_a if writes_a else self.light_b
+            dest_name = "cloud_light_a_img" if writes_a else "cloud_light_b_img"
+            dest_tex.bind_to_image(0, read=False, write=True)
+            _set_program_uniforms(prog, uni)
+            if dest_name in prog:
+                prog[dest_name].value = 0
+            gx, gy, gz = (16, 16, 4) if p_idx <= 8 else (32, 32, 7)
+            prog.run(group_x=gx, group_y=gy, group_z=gz)
+            r.ctx.memory_barrier()
+        # Restore main texture bindings for the primary raymarch shader
+        for idx, name in enumerate(tex_names):
+            r.textures[name].use(idx)
 
     def bake(self, stage):
         data = self.renderer.dispatch(512 * 512, stage_id=stage)
@@ -225,6 +301,10 @@ class Suite:
             r.uniforms(**extra_uniforms)
         for stage in range(3):
             self.bake(stage)
+        if mode != "pt-reference" and self.use_scatter:
+            # Two warm-start passes match steady-state 16+ bounce convergence in live MC
+            self.bake_scatter(scene, extra_uniforms=extra_uniforms, cold=True)
+            self.bake_scatter(scene, extra_uniforms=extra_uniforms, cold=False)
         width, height = scene["size"]
         count = width * height
         if mode == "pt-reference":

@@ -1,61 +1,88 @@
 #if !defined INCLUDE_SKY_CLOUDS_COVERAGE_MAP
 #define INCLUDE_SKY_CLOUDS_COVERAGE_MAP
 
-// Continuous multi-scale fluid moisture & buoyancy field matching UCLA-LES 1440
-// spatial spectrum (40% @ 2-6 km, 43% @ 0.8-2 km, 14% @ 0.35-0.8 km) with zero
-// discrete cell domes or lattice grid seams.
-// Cached in colortex8.ba across four 256^2 world-grid-snapped clipmap levels.
-//   .x = continuous horizontal moisture/coverage excess [0, 1]
-//   .y = independent convective top-height / buoyancy field [0, 1]
+// Guerrilla HZD / Nubis 2017 NDF weather map + world-space spatial style cells,
+// cached in colortex8.ba across four 256^2 world-grid-snapped clipmap levels
+// (64 m / 160 m / 400 m / 1024 m pitch -> +/-127 km, zero camera-motion drift).
+//
+// Channels stored in colortex8.zw (16-bit UNORM, hardware bilinear filtered):
+//   .x (colortex8.z) = coverage [0, 1] : N17 Perlin-Worley islands + synoptic gate
+//   .y (colortex8.w) = topType  [0, 1] : spatial cloud-style cells (12-25 km):
+//                                        0.14 stratus, 0.25 stratocumulus,
+//                                        0.35 humilis, 0.55 mediocris, 0.90 congestus
+//
+// Zero analytic 2D ellipses: 3D Perlin-Worley in colortex7 + coverage inflation
+// carves all volumetric cloud bodies, towers, and living bases.
 
 const vec4 coverage_pitch = vec4(64.0, 160.0, 400.0, 1024.0);
 
 #include "base.glsl"
 
-// Rotated multi-octave gradient/value fBm (incommensurate rotation per octave
-// completely eliminates axis-aligned stripes and discrete polka-dot blobs).
 uint cf_hash_u(ivec2 p, uint salt) {
     uint h = uint(p.x) * 374761393u + uint(p.y) * 668265263u + salt * 2246822519u;
     h = (h ^ (h >> 13u)) * 1274126177u;
     return h ^ (h >> 16u);
 }
 
-float cf_vnoise(vec2 p, uint salt) {
+vec2 cf_hash2(ivec2 p, uint salt) {
+    uint h1 = cf_hash_u(p, salt);
+    uint h2 = cf_hash_u(p, h1 ^ 0x9e3779b9u);
+    return vec2(float(h1), float(h2)) * (1.0 / 4294967295.0);
+}
+
+// Smooth C2 quintic 2D Perlin gradient noise in [-0.7, +0.7], zero axis bias
+float cf_perlin2(vec2 p, uint salt) {
     ivec2 i = ivec2(floor(p));
     vec2 f = fract(p);
-    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); // C2 quintic
-    float a = float(cf_hash_u(i, salt)) * (1.0 / 4294967295.0);
-    float b = float(cf_hash_u(i + ivec2(1, 0), salt)) * (1.0 / 4294967295.0);
-    float c = float(cf_hash_u(i + ivec2(0, 1), salt)) * (1.0 / 4294967295.0);
-    float d = float(cf_hash_u(i + ivec2(1, 1), salt)) * (1.0 / 4294967295.0);
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+    float a00 = float(cf_hash_u(i, salt)) * (6.28318530718 / 4294967295.0);
+    float a10 = float(cf_hash_u(i + ivec2(1, 0), salt)) * (6.28318530718 / 4294967295.0);
+    float a01 = float(cf_hash_u(i + ivec2(0, 1), salt)) * (6.28318530718 / 4294967295.0);
+    float a11 = float(cf_hash_u(i + ivec2(1, 1), salt)) * (6.28318530718 / 4294967295.0);
+
+    float n00 = dot(vec2(cos(a00), sin(a00)), f);
+    float n10 = dot(vec2(cos(a10), sin(a10)), f - vec2(1.0, 0.0));
+    float n01 = dot(vec2(cos(a01), sin(a01)), f - vec2(0.0, 1.0));
+    float n11 = dot(vec2(cos(a11), sin(a11)), f - vec2(1.0, 1.0));
+
+    return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y);
 }
 
-// 4-octave rotated fluid fBm with variance stretched cleanly across [0..1]
-float cf_fbm4(vec2 p, uint salt) {
+// Rotated multi-octave Perlin fBm (signed, centered at 0.0)
+float cf_pfbm(vec2 p, int octaves, uint salt) {
     const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    float s = 0.0;
-    float a = 0.50;
-    float w = 0.0;
-    for (int i = 0; i < 4; ++i) {
-        s += a * cf_vnoise(p, salt + uint(i) * 19u);
-        w += a;
-        p = rot * p * 2.04 + vec2(17.3, 9.1);
-        a *= 0.50;
+    float sum = 0.0;
+    float norm = 0.0;
+    float amp = 1.0;
+    for (int i = 0; i < octaves; ++i) {
+        sum += amp * cf_perlin2(p, salt + uint(i) * 19u);
+        norm += amp;
+        p = rot * p * 2.03 + vec2(17.3, 9.1);
+        amp *= 0.5;
     }
-    return s / w;
+    return sum / norm;
 }
 
-vec2 cf_warp2(vec2 p, uint salt) {
-    return vec2(
-        cf_fbm4(p + vec2(3.1, 7.4), salt) - 0.5,
-        cf_fbm4(p + vec2(11.7, 2.9), salt + 73u) - 0.5
-    );
+// 2D Worley F1 distance in cell units (for N17 Perlin-Worley "islands with connective tissue")
+float cf_worley2(vec2 p, uint salt) {
+    ivec2 c = ivec2(floor(p));
+    vec2 f = fract(p);
+    float best = 9.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2 d = vec2(float(x), float(y)) + cf_hash2(c + ivec2(x, y), salt) - f;
+            best = min(best, dot(d, d));
+        }
+    }
+    return sqrt(best);
 }
 
-// World-space continuous moisture & buoyancy field (pos in atmospheric metres).
+// World-space Guerrilla N17 NDF weather & spatial style-cell field (pos in atmospheric metres).
 vec2 clouds_world_weather_field(vec2 pos) {
+    // HZD ndfDrift = 0.5: weather map drifts at half the 3D shape wind speed for organic evolution
     vec2 drift = clouds_wind * world_age;
+    vec2 adv = pos - 0.5 * drift;
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
     vec4 low = clouds_params.low_shape;
 
@@ -63,7 +90,7 @@ vec2 clouds_world_weather_field(vec2 pos) {
     vec2 climate = cloud_region(noisetex, pos * rcp(CLOUDS_SCALE));
     vec2 weights = cloud_region_weights(climate) * smoothstep(0.0, 1.0, rainStrength);
     float bias = clamp(
-        0.30 * (climate.x - 0.5) - 0.10 * (climate.y - 0.43),
+        0.25 * (climate.x - 0.5) - 0.10 * (climate.y - 0.43),
         -region_coverage_limit, region_coverage_limit
     );
     low.xy = clamp01(low.xy * (1.0 + bias));
@@ -73,61 +100,79 @@ vec2 clouds_world_weather_field(vec2 pos) {
     low.xy = clamp01(low.xy);
 #endif
 
-    vec2 adv = pos - drift;
     float stratus = low.z;
-    float convective = clouds_params.convection.x;
-    float front_contrast = clouds_params.convection.z;
+    float type_bias = low.w;
+    float streets = clouds_params.convection.z;
+    float anvil = clouds_params.convection.y;
 
-    // 1. Synoptic airmass (~9-14 km wavelength) creates wide blue-sky clearings
-    //    and broad multi-km cloud fields (matches LES 2000-6400 m spectral band).
-    vec2 p_syn = (adv + 0.22 * drift) / (9500.0 * size);
-    float syn_raw = cf_fbm4(p_syn, 11u);
-    float synoptic = smoothstep(0.26, 0.74, syn_raw);
-    synoptic = mix(synoptic, smoothstep(0.18, 0.82, synoptic), 0.60 * front_contrast);
+    // 1. Guerrilla N17 Perlin-Worley coverage footprint (ndf.wgsl.ts p.54-57):
+    //    4-octave Perlin footprint (~2.4 km cell) dilated by inverted 2-octave Worley (~3.2 km)
+    //    -> "isolated islands with connective tissue" (zero analytic circles/ellipses!)
+    vec2 p_foot = adv / (2400.0 * size);
+    float fp = cf_pfbm(p_foot, 4, 17u);
+    float cov_fp = clamp01((fp + 0.36) / 0.88);
 
-    // 2. Domain-warped fluid moisture field (~2.8 km base -> 1.4 km -> 0.7 km -> 0.35 km)
-    //    No discrete circles or ellipses: clouds coalesce organically into irregular
-    //    multi-km banks, arms, bridges and clear pockets exactly like LES 1440.
-    vec2 p_macro = adv / (2900.0 * size);
-    vec2 warp = cf_warp2(p_macro * 0.75, 41u);
-    float fluid = cf_fbm4(p_macro + 0.95 * warp, 101u);
+    vec2 p_w = adv / (3200.0 * size);
+    float f1 = cf_worley2(p_w, 101u);
+    float f2 = cf_worley2(p_w * 2.0 + vec2(5.3, 11.7), 211u);
+    float w_isl = clamp01(1.0 - (0.70 * f1 + 0.30 * f2));
+    float cov_pw = clamp01(cov_fp + 0.80 * (w_isl - 0.5));
 
-    // Stretch contrast gently around 0.5 (4-oct quintic fBm has std ~ 0.115)
-    float fluid_n = clamp((fluid - 0.5) * 2.9 + 0.5, 0.0, 1.0);
+    // 2. Low-frequency synoptic gate (~8.5 km): carves wide blue-sky corridors (~45-55% clear sky)
+    vec2 p_gate = (adv + 0.15 * drift) / (8500.0 * size);
+    float gate_n = cf_pfbm(p_gate, 4, 307u);
+    float gate = smoothstep(-0.14, 0.16, gate_n);
 
-    // Cumulus coverage: regional synoptic field modulates local condensation threshold
-    float local_cov = mix(low.x, low.y, synoptic);
-    float cov_cu = clamp01((fluid_n - (1.0 - local_cov)) / max(local_cov, 0.08));
-    // Soft organic feathering at edges (never a hard step)
-    cov_cu = cov_cu * (0.72 + 0.28 * cov_cu);
+    // Optional wind-aligned street / undulatus modulation
+    if (streets > 0.02) {
+        vec2 wd = clouds_wind_dir;
+        float across = adv.x * wd.y - adv.y * wd.x;
+        float along = dot(adv, wd);
+        float roll = 0.5 + 0.5 * sin(
+            across / (1100.0 * size) + 2.0 * cf_pfbm(vec2(along, across) / (5500.0 * size), 2, 409u)
+        );
+        gate = mix(gate, gate * (0.18 + 0.96 * roll), 0.70 * streets);
+    }
 
-    // Continuous stratus / rain nimbostratus deck
+    // Apply W2 coverage bias BEFORE synoptic gate so closed corridors stay 100% crisp blue sky!
+    float target_cov = mix(low.x, low.y, smoothstep(-0.24, 0.28, gate_n));
+    float cov_cu = clamp01(cov_pw + (target_cov - 0.50) * 0.75) * gate;
+
+    // Continuous stratus / rain nimbostratus deck (smooth-gated so trace stratus never adds ghost haze)
+    float st_w = smoothstep(0.08, 0.28, stratus);
     float cov_st = 0.0;
-    if (stratus > 1e-4) {
-        float sheet_n = cf_fbm4(adv / (4200.0 * size) + 0.55 * warp, 211u);
-        float sheet = smoothstep(0.28, 0.72, sheet_n + (low.y - 0.5) * 0.75);
-        float rain_floor = mix(0.68, 0.92, sheet_n) * low.y;
+    if (st_w > 1e-4) {
+        float sheet_n = 0.5 + 1.35 * cf_pfbm(adv / (4800.0 * size), 4, 503u);
+        float sheet = smoothstep(0.24, 0.76, sheet_n + (low.y - 0.5) * 0.80);
+        float rain_floor = mix(0.70, 0.94, clamp01(sheet_n)) * low.y;
         cov_st = mix(sheet * low.y, max(sheet * low.y, rain_floor), rainStrength);
     }
 
-    float coverage = mix(cov_cu, cov_st, stratus);
+    float coverage = mix(cov_cu, cov_st, st_w);
 
-    // 3. Independent buoyancy / top-height field (~2.4 km + 0.9 km) so neighboring
-    //    regions vary smoothly from thin wispy margins (0.3x) to towering cumulus heads (1.0x).
-    vec2 p_buoy = (adv + 0.10 * drift) / (2300.0 * size) + vec2(13.4, 5.8);
-    float buoy_raw = cf_fbm4(p_buoy + 0.60 * warp, 307u);
-    float buoyancy = clamp((buoy_raw - 0.5) * 3.1 + 0.5, 0.0, 1.0);
-    // Larger moisture cores naturally sustain taller buoyant tops
-    buoyancy = clamp01(mix(buoyancy * 0.55, 0.35 + 0.65 * buoyancy, smoothstep(0.08, 0.65, coverage)));
+    // 3. World-space spatial style cells (~16 km wavelength -> 12-25 km sectors):
+    //    Coexisting broken stratocumulus (0.25), humilis (0.35), mediocris (0.55), and
+    //    towering congestus (0.90) in one sunny sky, gently biased by global weather/day!
+    float cell_n = cf_pfbm(adv / (16000.0 * size) + vec2(19.3, 7.1), 2, 607u);
+    float sub_n  = cf_pfbm(adv / (7000.0 * size) + vec2(4.7, 23.9), 2, 719u);
+    float style_u = clamp01(0.5 + 1.85 * cell_n + 0.55 * sub_n);
 
-    if (convective > 1e-4) {
-        vec2 p_cb = (adv + 0.16 * drift) / (5800.0 * size) + vec2(27.1, 14.3);
-        float cb_core = smoothstep(0.48, 0.72, cf_fbm4(p_cb, 409u));
-        buoyancy = mix(buoyancy, max(buoyancy, cb_core), convective);
-        coverage = mix(coverage, max(coverage, 0.80 * cb_core * low.y), convective);
+    // In fair/sunny weather (stratus ~ 0), style spans [0.25..0.96] centered around type_bias
+    // (local broken Sc, Humilis, Mediocris, and tall Congestus all naturally coexist!).
+    // In stratocumulus/rain, range pulls downward toward stratiform tops (0.14..0.48).
+    float type_lo = mix(clamp(type_bias - 0.34, 0.24, 0.58), 0.14, st_w);
+    float type_hi = mix(clamp(type_bias + 0.42, 0.48, 0.98), mix(0.46, 0.28, rainStrength), st_w);
+    float top_type = mix(type_lo, type_hi, style_u);
+
+    // Preserved strong storm cells in thunder weather (boosted into deep convective fronts)
+    if (anvil > 0.05) {
+        float cb_n = 0.5 + 1.6 * cf_pfbm((adv + 0.15 * drift) / (6500.0 * size), 3, 823u);
+        float cb = smoothstep(0.46, 0.76, cb_n);
+        top_type = mix(top_type, 1.0, cb * anvil);
+        coverage = max(coverage, 0.84 * cb * low.y);
     }
 
-    return vec2(clamp01(coverage), clamp01(buoyancy));
+    return vec2(clamp01(coverage), clamp01(top_type));
 }
 
 vec2 clouds_local_weather_field(vec2 pos) {

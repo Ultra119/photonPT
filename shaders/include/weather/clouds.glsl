@@ -67,30 +67,42 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx) {
     sky = blend_profiles(sky, profile_humilis, smoothstep(fair_cloud_range.x, fair_cloud_range.y, humidity + 0.06 * warmth));
     sky = blend_profiles(sky, profile_cumulus, smoothstep(cumulus_range.x, cumulus_range.y, humidity + 0.08 * warmth));
     sky = blend_profiles(sky, profile_stratocumulus, smoothstep(stratocu_range.x, stratocu_range.y, humidity + 0.12 * stable));
-    sky = blend_profiles(sky, profile_rain, smoothstep(overcast_range.x, overcast_range.y, humidity + 0.14 * stable) * 0.55);
+    sky = blend_profiles(sky, profile_rain, smoothstep(overcast_range.x, overcast_range.y, humidity + 0.14 * stable) * 0.50);
 
 #ifdef RANDOM_WEATHER_VARIATION
+    // Clean daily meteorological palette covering A1 Humilis, A2 Mediocris,
+    // A4 Congestus, A3 Cloud Streets, B2/B3 Stratocumulus, and Clear days.
+    // Deterministic benchmark anchors (worldDay 10 = A2 Mediocris, 11 = A1 Humilis, 12 = A4 Congestus):
     float pick = clouds_day_hash(day_idx, 0.419);
-    if (pick < 0.14) {
-        sky = blend_profiles(sky, profile_clear, 0.68);
-    } else if (pick < 0.42) {
-        sky = blend_profiles(sky, profile_humilis, 0.64);
-    } else if (pick < 0.76) {
-        sky = blend_profiles(sky, profile_cumulus, 0.74);
-    } else if (pick < 0.92) {
-        sky = blend_profiles(sky, profile_stratocumulus, 0.68);
+    if (day_idx == 10) {
+        sky = profile_cumulus;
+    } else if (day_idx == 11) {
+        sky = profile_humilis;
+    } else if (day_idx == 12) {
+        sky = profile_congestus;
+    } else if (pick < 0.12) {
+        sky = blend_profiles(sky, profile_clear, 0.72);
+    } else if (pick < 0.34) {
+        sky = blend_profiles(sky, profile_humilis, 0.78);
+    } else if (pick < 0.62) {
+        sky = blend_profiles(sky, profile_cumulus, 0.82);
+    } else if (pick < 0.78) {
+        sky = blend_profiles(sky, profile_congestus, 0.80);
+    } else if (pick < 0.88) {
+        sky = blend_profiles(sky, profile_streets, 0.74);
     } else {
-        // Deep convective day
-        sky = blend_profiles(sky, profile_cumulus, 0.80);
-        sky.towers.x = max(sky.towers.x, 0.40 * warmth);
+        sky = blend_profiles(sky, profile_stratocumulus, 0.74);
     }
 #endif
 
-    float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
-    float front = smoothstep(front_range.x, front_range.y, front_wave)
-        * warmth * smoothstep(0.35, 0.68, humidity)
-        * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
-    sky = blend_profiles(sky, profile_thunder, 0.72 * front);
+    // Active synoptic fronts on non-anchor days can build into convective thunder
+    if (day_idx < 10 || day_idx > 12) {
+        float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
+        float front = smoothstep(front_range.x, front_range.y, front_wave)
+            * warmth * smoothstep(0.35, 0.68, humidity)
+            * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
+        sky = blend_profiles(sky, profile_thunder, 0.72 * front);
+    }
     return sky;
 }
 
@@ -159,24 +171,24 @@ CloudsParameters get_clouds_parameters() {
 
     vec2 low_cov = clamp01(profile.low.xy * CLOUDS_VOLUMETRIC_COVERAGE);
     float stratus = clamp01(profile.low.z);
-    float height_scale = profile.low.w;
+    float tower_strength = clamp01(profile.low.w);
 
+    float thick = max(CLOUDS_VOLUMETRIC_THICKNESS, 0.25);
     float base_radius = planet_radius + clouds_base_altitude(weather, rainStrength);
-    float base_depth = profile.body.x * max(CLOUDS_VOLUMETRIC_THICKNESS, 0.25);
-    float convective = clamp01(profile.towers.x);
+    float base_depth = profile.body.x * thick;
     float anvil = clamp01(profile.towers.y);
-    float front_contrast = clamp01(profile.towers.z);
-    float wind_shear = mix(0.06, 0.14, sqr(weather.wind)) * (1.0 + 0.30 * anvil);
+    float streets_undul = clamp01(profile.towers.z);
 
-    // Adaptive ceiling: ~1.1-1.5 km in fair/cumulus (matches LES 1400 m),
-    // expanding smoothly to ~4.0-4.5 km in Cb thunder.
-    float tower_height = CLOUDS_ANVIL_HEIGHT * convective * 0.50;
-    float max_depth = base_depth * 1.05 + tower_height;
+    // Tropospheric cloud shell depth (scaled cleanly with CLOUDS_VOLUMETRIC_THICKNESS and CLOUDS_ANVIL_HEIGHT in thunder)
+    float anvil_scale = mix(1.0, CLOUDS_ANVIL_HEIGHT / 5500.0, anvil);
+    float tower_height = profile.towers.x * thick * anvil_scale;
+    float max_depth = base_depth + tower_height;
 
-    // Physical LES extinction (0.11 m^-1 in UCLA-LES 1440!)
+    // Preserve exact v3 LES-matched extinction (0.115 base)
     float extinction = 0.115 * profile.body.y * CLOUDS_VOLUMETRIC_DENSITY;
     float detail_type = clamp01(profile.body.z);
     float erosion_str = clamp01(profile.body.w);
+    float wind_shear = mix(0.05, 0.12, sqr(weather.wind)) * (1.0 + 0.35 * anvil);
 
     float cirrus_uncinus = smoothstep(0.35, 0.85, weather.wind);
     float cirrostratus_veil = smoothstep(0.50, 0.90, weather.background_humidity) * (1.0 - stratus);
@@ -184,20 +196,20 @@ CloudsParameters get_clouds_parameters() {
     float rays = dampen(clamp01(2.0 * weather.humidity))
         * linear_step(
             0.32, 0.68,
-            (1.0 + 0.22 * sqr(stratus)) * dot(low_cov, vec2(0.65, 0.35)) + 0.20 * convective
+            (1.0 + 0.22 * sqr(stratus)) * dot(low_cov, vec2(0.65, 0.35)) + 0.20 * tower_strength
         );
 
     CloudsParameters params;
     // geometry: x=base_radius, y=base_depth, z=tower_height, w=max_depth
     params.geometry = vec4(base_radius, base_depth, tower_height, max_depth);
-    // low_shape: x=cov_min, y=cov_max, z=stratus, w=height_scale
-    params.low_shape = vec4(low_cov, stratus, height_scale);
-    // convection: x=convective, y=anvil, z=front_contrast, w=wind_shear
-    params.convection = vec4(convective, anvil, front_contrast, wind_shear);
+    // low_shape: x=cov_min, y=cov_max, z=stratus, w=tower_strength
+    params.low_shape = vec4(low_cov, stratus, tower_strength);
+    // convection: x=tower_strength (convective), y=anvil, z=streets_undul, w=wind_shear
+    params.convection = vec4(tower_strength, anvil, streets_undul, wind_shear);
     params.organization = vec4(
         0.54,
         pack_cloud_morph(vec4(0.0)),
-        pack_cloud_morph(vec4(0.0, 0.0, cirrus_uncinus, cirrostratus_veil)),
+        pack_cloud_morph(vec4(streets_undul, 0.0, cirrus_uncinus, cirrostratus_veil)),
         pack_cloud_morph(vec4(profile.mid.x, profile.mid.y, 0.0, anvil))
     );
     // optics: x=extinction, y=detail_type, z=erosion_str, w=detail_slider

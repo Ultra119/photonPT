@@ -87,6 +87,26 @@ void sample_coarse_ssbo_nearest(vec3 uv, out vec4 field, out vec4 moment) {
     cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(c)], field, moment);
 }
 
+// Fast 4-tap XY bilinear SSBO fetch (single Z-slice) for distant coarse clouds (3.5..13.5 km):
+// halves SSBO bandwidth vs 8-tap trilinear while staying smooth horizontally.
+void sample_coarse_ssbo_bilinear(vec3 uv, out vec4 field, out vec4 moment) {
+    vec2 p = clamp(uv.xy, 0.0, 1.0) * 64.0 - 0.5;
+    ivec2 i0 = ivec2(floor(p));
+    vec2 f = p - vec2(i0);
+    ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
+    ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
+    int iz = clamp(int(floor(clamp(uv.z, 0.0, 1.0) * 16.0)), 0, 15);
+
+    vec4 f00, m00, f10, m10, f01, m01, f11, m11;
+    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.x, iz))], f00, m00);
+    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.x, iz))], f10, m10);
+    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.y, iz))], f01, m01);
+    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.y, iz))], f11, m11);
+
+    field = mix(mix(f00, f10, f.x), mix(f01, f11, f.x), f.y);
+    moment = mix(mix(m00, m10, f.x), mix(m01, m11, f.x), f.y);
+}
+
 void sample_coarse_ssbo_trilinear(vec3 uv, out vec4 field, out vec4 moment) {
     vec3 p = vec3(
         clamp(uv.xy, 0.0, 1.0) * 64.0 - 0.5,

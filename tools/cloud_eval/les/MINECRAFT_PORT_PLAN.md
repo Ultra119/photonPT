@@ -1,110 +1,108 @@
-# Handoff & План переноса нового рендерера облаков в Minecraft (от 24.12.2026)
+# Handoff & План развития объёмных облаков Photon (актуально на 25.12.2026)
 
-**Текущий статус:**
-- **Офлайн-этап на UCLA-LES (`1440.r8`)** — **ЗАВЕРШЁН И ПРИНЯТ** (4 сцены, 8 стресс-тестов, 1.15 мс холодный / 0.15 мс аморт. пересчёт + 0.76/1.06 мс 1 spp проход, `glslang = 0`).
-- **Фаза 0 (аудит смежных файлов)** — **ЗАВЕРШЕНА.**
-- **Фаза 1 (Game-First интеграция в живой Minecraft на временном `1440.r8`)** — **ЗАВЕРШЕНА И ПРИНЯТА ПО ФИЗИКЕ** (`Iris reload = 0` ошибок, `NaN/Inf = 0` во всех 7 буферах, самый тяжёлый проход всего кадра `Shadow Terrain solid 1.30 мс`).
-- **Следующий шаг после `/compact` или в новом чате:** начинать с **Фазы 2** (двухкаскадный клипмап бесконечного мира + геймплейный стресс-тест) и **Фазы 3** (новая чистая процедурная плотность и погода vs PT, с удалением временного `tmp_les_1440.dat`).
+> **Старт для нового агента:** Прочитай этот документ целиком + `.agents/skills/photon-pt/SKILL.md`, затем проверь `git status --short` и `git log -2`.
+> **Текущий стабильный чекпоинт:** ветка `copy-arena`, коммит с портом **Guerrilla HZD / N17 + Nubis Evolved LUT + `NubisVoxelCloudNoise` (`b22b8fe`) + фиксом шипов на крыше облаков** (поверх `b22b8fe`).
+> **Внимание по масштабу/высоте (временный тест!):** в `shaders/settings.glsl` сейчас выставлены реалистичные тестовые `CLOUDS_SCALE = 1.0` и `CLOUDS_VOLUMETRIC_ALTITUDE = 1500.0` (раньше было `10.0` и `1800.0`) по просьбе пользователя — позже согласовать, оставить или вернуть.
 
 ---
 
-## 1. Жёсткие правила пользователя (соблюдать строго)
+## 1. Жёсткие правила пользователя (соблюдать БЕЗ ИСКЛЮЧЕНИЙ)
 
-2. **Старый `shaders/include/sky/clouds/troposphere.glsl` НЕ читать** (уже снесён и переписан с нуля; не откатывать и не подсматривать в `git show` старую логику).
-3. **Вычищать старые костыли и хаки в смежных файлах** — ничего лишнего не оставлять.
-4. **Не верить своим «глазам» — всё проверять числами** (линейный Rec.2020 `Y`, RGB bias, `p10/p90`, `|Δα|`, `1 spp` std/`p99`, `NaN`/`Inf`, GPU мс). Когда нужна визуальная проверка/сравнение — **собирать PNG-лист в `tools/cloud_eval/les/scratch/` и отдавать пользователю через `ask_question`** (не новым сообщением).
-5. **Всё хранить внутри репозитория** (`tools/cloud_eval/les/`, прогоны в `scratch/`), ничего вовне.
-6. **Коммиты не создавать** до финальной приёмки. Не трогать предсуществующий `.gitignore` и индексированные `docs/research/cloud_refs/`.
-7. **Границы правок:**
-   - **В объёме:** тропосфера, перенос света (`cloud_scatter.csh`), `d1_clouds`, `d2_clouds_upscaling`, `cloud_shadows`, `d0_sky_map` (совместимость), новая процедурная плотность + погода, синхронная чистка меню/профилей.
-   - **НЕ трогать:** игровую автоэкспозицию, баланс белого, тонмаппер; верхние слои (`altocumulus.glsl`, `cirrus.glsl`, `noctilucent.glsl`) — оставить совместимыми.
-8. **Целевой бюджет в игре:** **≤ 4.0 мс макс** на RX 6800 XT суммарно на всю облачную подсистему.
-9. **В начале нового чата:** прочитать `.agents/skills/photon-pt/SKILL.md` и проверить `git status --short` (ветка `copy-arena`, актуальный HEAD `53689c4` `update eval`; незакоммичены только правки Фаз 0–1 в `shaders/`).
+1. **СКРИНЫ НЕ АНАЛИЗИРОВАТЬ САМОМУ И НЕ ПРОВЕРЯТЬ ЦИФРЫ ПО СКРИНАМ!** При пулле любых скриншотов (из `viewfinder` или офлайн-рендеров) **НЕ открывать их `read_file`, НЕ оценивать визуал словами, НЕ снимать метрики с PNG-скринов** — просто сохранить в `tools/cloud_eval/les/scratch/` + оформить артефакт и отдать напрямую пользователю на просмотр.
+   - Для собственной диагностики используй **только** `check.py`, `Suite.verify()`, 3D-аудит геометрии/плотности (`sample_geometry_grid`), `find_nan_source`, `profile_frames` и линейные HDR-буферы PT vs RT.
+2. **Старый `shaders/include/sky/clouds/troposphere.glsl` НЕ читать** (не лезть в `git show` до Фазы 1).
+3. **Поверхность, края и физику света из коммита `b22b8fe` (v3) НЕ ЛОМАТЬ!** Пользователь подтвердил: детали/края текущего шейдера нравятся.
+   - **Сохраняем нетронутыми:**
+     - Двухкаскадный физический солвер `cloud_scatter.csh` + `scatter_clipmap.glsl` (`128×128×28` fine `8×8 км` + `64×64×16` coarse `28×28 км` в `bufferObject.5` SSBO + аналитический горизонт >13.4 км) и транспорт в `troposphere.glsl`.
+     - Официальный 128³ шум `shaders/image/cloud_shape.dat` (`colortex6`, `NubisVoxelCloudNoise`: `R/G` Curly-Alligator, `B/A` Alligator) — используется для `GP7/b22b8fe` `ValueErosion` поверхности и `F1 Fractus`.
+     - **UCLA-LES адиабатическую кривую плотности** (`lwc = d * (0.38 + 0.62 * d) * adiabatic`, `extinction ≈ 0.115` — **НИКАКОГО** `pow(d, 0.45)`!).
+     - Базовая 3D-текстура формы теперь запечена в `shaders/image/cloud_detail.dat` (`colortex7`, `128³ RGBA8`, `2×2×2` SS): точный Guerrilla HZD Perlin-Worley (`R`: `mean=0.503, std=0.104`) + 3 октавы Worley fBm (`G/B/A`: `mean≈0.695, std≈0.103`).
+     - Таблицы профилей `Nubis Evolved` запечены в `shaders/image/cloud_profile_lut.dat` (`customTexture.cloud_profile_lut`, `64×64 RGBA8`, `16 КБ`, `0` новых слотов `image.*`).
+4. **Только Iris** (`CUSTOM_IMAGES`, `COMPUTE_SHADERS`, `SSBO`). Лимит `image.*` — **строго ≤ 16** (сейчас `14/16` в норме, `15/16` с `GI_DEBUG`).
+5. **Целевой бюджет GPU:** **≤ 4.0 мс макс** на RX 6800 XT суммарно на всю облачную подсистему (текущий `cloud_scatter.csh` 13 проходов = `1.82 мс`).
+6. **Границы правок:**
+   - **НЕ трогать:** игровую автоэкспозицию, баланс белого, тонмаппер; верхние слои (`altocumulus.glsl`, `cirrus.glsl`, `noctilucent.glsl`) — оставлять совместимыми.
+   - **Временный `#define CLOUDS_PHASE1_LES`** и `shaders/image/tmp_les_1440.dat` (`customTexture.les_water_tex`) удалить только в самом конце (Шаг 4).
+   - **Не трогать** `.gitignore` и `docs/research/cloud_refs/`. Новые коммиты делать только после приёмки / по запросу пользователя.
 
-### Быстрые команды окружения
+---
+
+## 2. Что уже сделано и принято в текущем чекпоинте
+
+### Готовая архитектура (Guerrilla HZD / N17 + Nubis Evolved LUT + `b22b8fe` `Nubis³`)
+1. **Офлайн-стенд с реальным `cloud_scatter.csh`:** [tools/offline/clouds.py](../../offline/clouds.py) (`Suite(r, use_scatter=True)`), привязаны `colortex6` (`NubisVoxelCloudNoise`), `colortex7` (`HZD Perlin-Worley`), `cloud_profile_lut` (`64×64 RGBA8`), `bufferObject.5` SSBO.
+2. **Карта погоды Guerrilla `N17` + пространственные ячейки стилей `12–25 км`:** [coverage_map.glsl](../../../shaders/include/sky/clouds/coverage_map.glsl)
+   - 4-октавный Perlin, дилатированный 2-октавным Worley («острова с соединительной тканью») × синоптический гейт (**0 аналитических эллипсов** — полностью убрало «НЛО» и «частые пупляхи»).
+   - В `colortex8.zw` (`512×512 RGBA16`, 4 уровня клипмапа `±127 км`) хранятся `(coverage, topType)` с 16-битным bilinear-фильтром; `(bottomType, minHeight, maxHeight)` дочитываются в `sample_cloud_ndf()` из `topType` + 1 фетч `noisetex`.
+   - В ясный день по ячейкам `12–25 км` одновременно сосуществуют `broken Stratocumulus`, `Humilis`, `Mediocris` и башни `Congestus`, а глобальная погода/`worldDay` плавно сдвигает `bias`.
+3. **3D-шейпер HZD «в лоб» + сохранённая поверхность `b22b8fe`:** [density.glsl](../../../shaders/include/sky/clouds/density.glsl)
+   - Tricubic B-spline чтение `colortex7` (`5.2 км` тайл, до `24 км`) + `cloud_profile_lut` (`Nubis Evolved` `top/bottom/peak` с плавным `top_taper` у верха) + `H7 baseLump` (живое 3D-дно из `A.g` Worley без плоского среза и без НЛО-линзы) + `H6` гладкий `hzd_column_top` + `H5 Horizon Ring` (`18–48 км`) + `P2.5d Edge Character` + `F1` multi-tap `Fractus`.
+   - **Фикс шипов на крыше облаков (последняя правка):** убраны экспериментальные `hzd_flank_delta` (`+0.42` узкие Worley-пики в `top_m`/`cov`) и `hzd_turrets` (`sqrt(1 - d²)` с бесконечным наклоном на краю `900 м`), добавлен `top_taper = smoothstep(1.0, 0.92, h)` в `hzd_lut_profile` — в результате внутренние пики `int_spike p99` упали до `0.083`, `clip = 0.0%`.
+   - **Поверхность и физика `b22b8fe`:** порядок `GP7` — поверх HZD-профиля `P` работает `colortex6` `NubisVoxelCloudNoise` `ValueErosion` (с мягкой модуляцией `P2.5d`), ближний HHF fold (`< 220 м`), адиабатическая кривая UCLA-LES и `cloud_scatter.csh`.
+4. **Статус проверок перед коммитом:**
+   - `check.py`: `prepare.fsh`, `prepare1.fsh`, `prepare1_a.csh`, `deferred.fsh`, `deferred1.fsh` (Overworld + Nether + End) — **0 ошибок**;
+   - `Suite.verify()`: **`max_drift = 0`, `max_cache_drift = 0.0`**;
+   - Линейные HDR-буферы контрольных рендеров (`tools/cloud_eval/les/scratch/hzd_n1_nospike_A1_A2_A4.png`): **0 NaN / Inf**;
+   - 3D-аудит (`24×24 км`): `A1 cov3D=17.3%`, `A2_mixed cov3D=30.7% (zb=0.07/0.16/0.30, zt=0.45/0.57/0.76)`, `A4 cov3D=38.1%`, `E1_rain cov3D=97.1%`, `D1_thunder cov3D=97.5%`, `clip=0.0%` везде.
+
+### История неудачных тупиков (НЕ ПОВТОРЯТЬ!)
+- **v1:** плоский 2.5D блин + `385 м` тайл + `pow(d, 0.45)` → полосы-обои и плоский серый потолок.
+- **v2 / Шаг 2 v1–v2 / `pmndrs/clouds` `P9-B/C`:** дискретные аналитические 2D-эллипсы (`cellDome` / `cf_massif_layer`) + большой `edge_lift` (`280 м`) + `head_bulge` → мультяшные «пупляхи», линзовидные «НЛО» и «грибы». **Никаких 2D-эллипсов!**
+- **Экспериментальные `P2.6b flankBulge` и `P2.3c hzdTurrets` поверх `hzd_column_top`:** давали острые шипы на крыше облаков (выключены и убраны, как в Guerrilla `N1` default).
+
+---
+
+## 3. Что делать дальше (для следующего агента)
+
+### Ближайший этап — Шаг 2.5: Проверка фикса шипов, замер GPU мс и полировка шероховатостей дневного Cumulus
+1. **Показать/проверить фикс шипов и собрать фидбек по «шероховатостям»:** контрольный лист уже лежит в `tools/cloud_eval/les/scratch/hzd_n1_nospike_A1_A2_A4.png` (плюс при необходимости отрендерить панораму 360° после фикса).
+2. **Замерить реальный бюджет GPU в живом Minecraft (`viewfinder` → `profile_frames` с замороженными тиками):**
+   - Целевой бюджет всей облачной подсистемы — **≤ 4.0 мс** на RX 6800 XT.
+   - Сейчас `density.glsl` портирован «в лоб» (tricubic `8-tap` на `colortex7` до `24 км`, `P2.5d` с доп. 3D-чтением `h_m + 80 m`, 3-tap `F1 Fractus`).
+   - **Если `profile_frames` вылезет за `4.0 мс`** — оптимизировать по порядку убывания цены (сохраняя визуал):
+     1. сузить дальность tricubic `colortex7` (например, `< 8–10 км` или перевести на аппаратный trilinear, так как `colortex6` `Nubis³` на `460 м` скрывает фасетки);
+     2. перевести `P2.5d` с 3D `d_up` на высоту `h` + 2D-градиент покрытия в `colortex8` (`0` доп. 3D-фетчей);
+     3. сократить `F1 Fractus` до 1–2 upwind-сэмплов и дальности `< 10 км`;
+     4. при необходимости добавить `PF1` 2D bounds-ускоритель пустого пространства.
+3. **Согласовать с пользователем `CLOUDS_SCALE` и `CLOUDS_VOLUMETRIC_ALTITUDE`:** оставить реалистичные `1.0 / 1500.0` или вернуть игровые `10.0 / 1800.0` (либо привязать к опциям).
+
+### Следующий этап — Шаг 3: Калибровка всех метео-режимов + пространственные ячейки + PT-валидация
+*(После подтверждения дневного Cumulus и бюджета ≤ 4 мс!)*
+1. Откалибровать на новом HZD+N1 ядре все режимы:
+   - **Пространственные ячейки стилей (`12–25 км`):** проверить читаемость переходов `Humilis ↔ Mediocris ↔ Congestus ↔ broken Stratocumulus` на 360° и в полёте, при желании расширить разнообразие стилей ячеек.
+   - **Cloud Streets (`A3`)** — вытянутые вдоль ветра гряды с чистыми коридорами.
+   - **Stratocumulus / Undulatus (`B1`, `B2`, `B3`)** — волнистые гряды и разрывы (особенно на закате и сверху).
+   - **Rain / Nimbostratus (`E1`)** — плотный связный дождевой покров с живым волнистым дном + `F1 Fractus/scud` (без плоского потолка и без «дырок-прожекторов»).
+   - **Thunderstorm / Cumulonimbus (`D1`–`D4`)** — сохранить сильную текущую грозу и проверить наковальню/горизонт.
+   - **Sunset & Night (`sunset`, `night`, `rain_horizon`)** — баланс освещения, серебряный край, лунный свет.
+2. Обновить `tools/offline/clouds_pt.comp` (проверить совместимость с `cloud_profile_lut` и `colortex7`!) и прогнать **PT vs Новый RT** по линейным HDR-буферам на полном наборе `tools/cloud_eval/scenes.py` (обновить `fly_at_base` под текущий `CLOUDS_SCALE` или вычислять динамически из stage 8). Цель: линейная ошибка `Y ≤ 4–5%`, без тайлинга и 1 spp точек. Показать PNG-лист пользователю без собственного анализа.
+
+### Финальный этап — Шаг 4: Удаление временного LES, чистка меню/профилей и полная валидация
+*(Запускать ТОЛЬКО после приёмки Шага 3!)*
+1. **Удалить временный LES:** убрать `#ifdef CLOUDS_PHASE1_LES` из `density.glsl` / `troposphere.glsl`, убрать `customTexture.les_water_tex` из `shaders/shaders.properties` и удалить `rm shaders/image/tmp_les_1440.dat`.
+2. **Синхронно почистить меню и профили** (`shaders/settings.glsl` — читать только через `grep`!, `shaders/shaders.properties`, `shaders/lang/en_US.lang`):
+   - убрать мёртвую `CLOUDS_VOLUMETRIC_AMBIENT_STEPS` (единственный текущий фейл `properties_lint.py`!) и другие неиспользуемые опции, сохранив `#ifdef`-декои для булевых опций Iris;
+   - проверить профили `Low` / `Medium` / `High` / `Ultra` / `Screenshot`.
+3. **Полный прогон проверок:**
+   - `bash tools/shadercheck/run_checks.sh` → `matrix.py` = **0 ошибок** (все измерения `world0`/`world-1`/`world1`, `TAA`/`TAAU`, `VL`, `DISTANT_HORIZONS`/`VOXY`), `properties_lint.py` = **OK**;
+   - `Suite.verify()` → `drift = 0`;
+   - живой Minecraft (`viewfinder`): `Iris reload` = **0 ошибок**, `find_nan_source` = **0 NaN/Inf**, `profile_frames` (день, закат, дождь, гроза, ночь) → **≤ 4.0 мс макс** на всю облачную подсистему;
+   - финальный парный PNG-лист **`PT (Эталон)` | `Новый RT` | `Живой Minecraft`** + таблица GPU мс → финальный коммит после подтверждения пользователя.
+
+---
+
+## 4. Справка по ключевым файлам и командам
+- **Локальные фото-референсы (`A1`–`F4`):** `docs/research/cloud-photo-references.md` и `docs/research/cloud_refs/`
+- **Локальный архив Guerrilla HZD / Nubis³ / Takram:** `/home/ultra119/photon-cloud-archive.V0zqjxUl/cloud_refs/`
+  - Guerrilla HZD/N17 NDF & shaper (выбранная база!): `repos/clouds/packages/runtime/src/procedural/hzd/{ndf.wgsl.ts,shaper.wgsl.ts,noise.wgsl.ts}` + `generate/profile-tables.ts` + `procedural/weather/states.ts`
+  - Takram (`X3`): `repos/clouds/packages/runtime/src/procedural/density.wgsl.ts` (`PROC_TAKRAM_WGSL`)
+  - Nubis³ noise sampler: `repos/clouds/assets/nubis-voxel-clouds/Code Fragments/VoxelCloudSampler.cg`
+- **Канонические сцены:** `tools/cloud_eval/scenes.py` (`clear_near`, `clear_mid`, `clear_horizon`, `sunset`, `rain_up`, `night`, `rain_horizon`, `fly_at_base`)
+- **Офлайн-стенд с реальным `cloud_scatter.csh`:** `tools/offline/clouds.py` (`Suite(r, use_scatter=True)`)
+- **Окружение:**
 ```bash
 export PHOTON_GPU=1 SHADER_ROOT="$PWD/shaders" NO_INJECT=shadowtex0
 PY="${PHOTON_PYTHON:-$HOME/.cache/photon-offline/bin/python}"
-# Последовательная компиляция шейдеров (НЕ параллелить!):
 python3 tools/shadercheck/check.py /world0/deferred1.fsh frag
 python3 tools/shadercheck/properties_lint.py
-# Офлайн-оценка 4 сцен LES:
-python3 -B tools/cloud_eval/les/eval_suite.py --dir tools/cloud_eval/les/scratch/optimized_4views
 ```
-
----
-
-## 2. Что уже сделано и проверено (точное состояние рабочего дерева)
-
-### Офлайн-база (`tools/cloud_eval/les/`)
-- [scatter.comp](scatter.comp): двухсеточный brick-compacted солвер `64×64×16 → 128×128×28`, полный `beam` до 16 км, без подогнанного `beam_scale = 0.89`.
-- [troposphere.glsl](troposphere.glsl): иерархический консервативный пропуск пустоты (`max_water`), 9-шаговый `cloud_sun_depth` со сглаженным дальним джиттером, физичная `sky_radiance` (`w = 0.32 + 0.68 * z`), закрытие хвоста `T < 0.025`.
-- [render.py](render.py), [eval_suite.py](eval_suite.py): 4-сценовый стенд (`close`, `backlit`, `lowsun`, `overhead`) против чистых PT-эталонов `results/{reference,ref_backlit,ref_lowsun,ref_overhead}.npz`.
-- [results/gpu_optimized.txt](results/gpu_optimized.txt): холодный пересчёт `1.145 мс` (`1.537 мс` на 100% overcast), 1 аморт. fine-итерация `0.152 мс`, проход `0.763 / 1.063 мс` (640×360 / 960×503). Средняя ошибка по 4 сценам: `Y_sol = 3.65%`, `Y_edg = 3.47%`, `1spp p99_bot = 1.5%` на `close` (было `11.6%`).
-
-### Интеграция в игру — Фазы 0 и 1 (уже в `shaders/`, компилируется `check.py` и `Iris reload = 0`)
-- **`shaders/include/sky/clouds/density.glsl` (НОВЫЙ):** единый источник истины для геометрии слоя и `sample_cloud_density` (сейчас временно `#define CLOUDS_PHASE1_LES` читает `les_water_tex` = `shaders/image/tmp_les_1440.dat`; **файл `tmp_les_1440.dat` лежит на диске и игнорируется Git — обязательно удалить `rm shaders/image/tmp_les_1440.dat` и убрать `customTexture.les_water_tex` при переходе к Фазе 3!**).
-- **`shaders/include/sky/clouds/troposphere.glsl` (ПЕРЕПИСАН С НУЛЯ, ~260 строк):**
-  - Точная 8-tap трилинейная выборка через `texelFetch` из упакованного `128×128×56` `cloud_light_a_sampler` (**критично:** Iris создаёт кастомные `image.*` с `GL_NEAREST`, обычная `textureLod` давала контурные кольца!).
-  - Широкое 9-tap усреднение `colortex8` по полусфере земли в `cloud_ground_radiance` с плавным выходом до границы круга (`r2 < 0.85`) — убрало проекцию резких теней на основания облаков.
-  - Поддержка ночи (`light = moon_dir` при `sun_dir.y < -0.04`) и слайдеров `CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H/Z` + `CLOUDS_VOLUMETRIC_LIGHTING_STEPS`.
-- **`shaders/program/clouds/cloud_scatter.csh` (НОВЫЙ) + `shaders/world0/prepare_a.csh`..`prepare_m.csh` (13 тонких обёрток):**
-  - Использует **всего 2 `image.*`** (`cloud_light_a_img`, `cloud_light_b_img` `128×128×56 rgba16f`: `z=0..27` field, `z=28..55` moments; 14/16 активных `image.*` в норме, 15/16 с `GI_DEBUG` — строго `≤ 16`).
-  - `bufferObject.5 = 1100000` (SSBO ~1.05 МБ): хранит сохранённую грубую `64×64×16` сетку (`packHalf2x16`) для тёплого старта между кадрами.
-  - Проходы: `prepare_a` (coarse init) → `prepare_b..i` (8 coarse итераций, pass 8 сохраняет в SSBO) → `prepare_j` (fine init + 8-tap trilinear seed от coarse) → `prepare_k..m` (3 fine итерации 8/8/16 лучей → итог в `cloud_light_a_sampler`).
-- **Вычищенные костыли Фазы 0:**
-  - `shaders/include/sky/clouds/common.glsl`: удалены ~15 мёртвых констант старого оптимизатора, удалён хак 62% серого обесцвечивания воздушной перспективы и костыль `min_altitude > 50` / `mu_lift` / `skim` в `clouds_aerial_perspective`.
-  - `shaders/include/sky/clouds/sampling.glsl`: убран принудительный `moving_lod = 0.55..1.35` блюр при движении (оставлен мягкий `0.45 → 0.0` только на кадре дизокклюзии).
-  - `shaders/program/d2_clouds_upscaling.fsh`: убран постоянный 3×3 блюр `0.65 * grazing` на низком солнце, снижены `early_blur` (`0.45/0.25`) и `turn_blur` (`0.15`).
-  - `shaders/include/lighting/cloud_shadows.glsl`: переведён на `density.glsl` (`sample_cloud_density` + `troposphere_extinction`).
-  - `shaders/program/d1_clouds.vsh` / `d1_clouds.fsh` / `d0_sky_map.fsh`: прокинуты `cloud_sky_radiance` и `cloud_light_a_sampler`.
-- **Остаточная заметка по `properties_lint.py`:** сейчас падает ровно на 1 мёртвой опции `CLOUDS_VOLUMETRIC_AMBIENT_STEPS` (её синхронно вычистим на Фазе 4 в `settings.glsl`, `shaders.properties`, `en_US.lang`).
-
-### Замер контраста в живом Minecraft на Фазе 1 (объяснение замечания пользователя)
-Сравнили правое облако (`x=600..820, y=180..410`) на [scratch/phase1_minecraft_parity.png](scratch/phase1_minecraft_parity.png) и [scratch/phase1_minecraft.png](scratch/phase1_minecraft.png):
-- **PT 32k (ACES 0.19):** `p95_lin = 0.546`, `p10_lin = 0.219` (`ratio = 0.402`), `top_sRGB = (0.792, 0.763, 0.721)`, `R/B = 1.099`, `sky_sRGB = (0.167, 0.280, 0.455)`
-- **Offline RT (ACES 0.19):** `p95_lin = 0.540`, `p10_lin = 0.237` (`ratio = 0.439`), `top_sRGB = (0.788, 0.757, 0.712)`, `R/B = 1.108`, `sky_sRGB = (0.168, 0.281, 0.455)`
-- **Live MC (Lottes + AutoExposure):** `p95_lin = 0.458`, `p10_lin = 0.234` (`ratio = 0.510`), `top_sRGB = (0.738, 0.712, 0.678)`, `R/B = 1.088`, `sky_sRGB = (0.300, 0.361, 0.477)`
-
-**Вывод по цифрам:**
-- Цвет самой облачной физики (`R/B = 1.088` против `1.099` в PT) **совпал практически 1-в-1** — облако не ушло в синеву/желтизну по физике.
-- Более тусклая белая шапка (`p95_lin 0.458` vs `0.546`) и сниженный визуальный контраст (`ratio 0.510` vs `0.402`) вызваны **исключительно игровой постобработкой + верхними слоями:** `AUTO_EXPOSURE_HISTOGRAM` на 100%-небесном кадре зажал экспозицию, `tonemap_lottes` мягче жмёт плечо светов (чем ACES в офлайне) и поднимает тёмное небо (`sky_sRGB 0.300` vs `0.167`), плюс в живом MC были активны `CLOUDS_CIRRUS`/виньетка. По решению пользователя экспозицию/ББ/тонмаппер в игре не трогаем — физический HDR-выход облаков уже выровнен!
-
-*(Примечание: перед выходом `control_ticks` в живом Minecraft был в состоянии `freeze` на `time=1650, clear`, поза `(320, 121, 320, yaw=180, pitch=-35)`.)*
-
----
-
-## 3. Оставшиеся фазы плана (продолжать отсюда)
-
-### Фаза 2 — Вложенный двухкаскадный клипмап бесконечного мира + геймплейный стресс-тест
-*(Дебаг-переключатель `#define CLOUDS_PHASE1_LES` сохраняем до полной приёмки Фазы 3, `tmp_les_1440.dat` удаляем в самом конце.)*
-1. Перевести `cloud_scatter.csh` и `troposphere.glsl` с периодического тайла 6.4 км на **камерно-центрированный двухкаскадный клипмап с привязкой к мировой сетке** (`floor(cam_xz / cell) * cell`):
-   - **Широкая грубая сетка (`64×64×16`, 28×28 км, шаг 437.5 м):** хранится в `bufferObject.5` (`CloudScatterState`, ~1.05 МБ), доступна в `troposphere.glsl` (в `world0/deferred.fsh` и `world0/deferred1.fsh` под `#version 430 compatibility`) для средних и дальних облаков (`~3.4..13.5 км`) с плавным кроссфейдом — убирает жёсткий обрыв поля на 3.2 км.
-   - **Ближняя детальная сетка (`128×128×28`, 8×8 км, шаг 62.5 м):** хранится в `cloud_light_a_sampler`, сидируется трилинейно из широкой грубой сетки в мировых координатах + ближний `beam()`.
-   - **Адаптивная нелинейная Z-сетка:** при процедурной погоде потолок адаптируется под текущую погоду (`~1.8–2.5 км` в ясные кучевые → `~5–6 км` в грозу/Cb), со сгущением слоёв Z внизу у LCL (`z = u^p`, `p ≈ 1.45` в высоком слое, `p = 1.0` на LES/низком слое).
-   - **Дальний горизонт (`>13–14 км`):** плавный физический фолбэк (высота в слое + прямое затухание солнца + воздушная перспектива).
-   - **Корректный сдвиг/сброс warm-start в `bufferObject.5`:** при сдвиге `coarse_origin` — реиндексировать `coarse_saved` по `delta_cells` (в пределах `[0..63]`), при телепорте (`|delta_cells| > 8`) / `/time set` / резкой смене погоды или потолка — мгновенный холодный сброс.
-   - **Пересчёт по умолчанию:** полный пересчёт каждый кадр (8 coarse + 3 fine, ~1.0 мс, 0 лага на элитрах/телепорте); амортизацию включать только если стресс-тест превысит бюджет `4.0 мс`.
-2. **Геймплейный стресс-тест** в `viewfinder`: ходьба/бег (отсутствие шиммера), полёт/элитры (отсутствие швов), телепорт / `/time set` (день → закат → ночь), 360° горизонт, `find_nan_source = 0`, `profile_frames ≤ 4.0 мс`.
-
-### Фаза 3 — Форма и Up-Rez строго по Nubis, Cubed (Advances 2023) + новая чистая 6-режимная погода
-*(Освещение оставляем наше принятое физическое PT-калиброванное Фазы 1; из `Nubis, Cubed` копируем моделинг, официальный 128³ шум, `ValueErosion`, `GetUprezzedVoxelCloudDensity`, `mProfile`/`mFull`, дистанционный LOD. Второй 3D-шум `cloud_detail.dat`/`colortex7` оставляем на диске нетронутым, но не используем.)*
-1. **Официальный 3D-шум Nubis³ (`shaders/image/cloud_shape.dat`):** сконвертировать 128 официальных слайсов `NubisVoxelCloudNoise.001..128.tga` (локально в `/home/ultra119/photon-cloud-archive.V0zqjxUl/cloud_refs/repos/clouds/assets/nubis-voxel-clouds/Noise/Examples/TGA/`) в `128×128×128 RGBA8` `cloud_shape.dat` (`R/G` = Curly-Alligator low/high, `B/A` = Alligator low/high) с учётом ориентации осей (Z-up → Y-up).
-2. **Новая чистая система погоды с нуля (6 состояний):** `Clear`, `Humilis`, `Cumulus`, `Stratocumulus`, `Overcast / Rain Nimbostratus`, `Thunder / Cumulonimbus + Anvil` + суточная смена по `worldDay` + ванильные `rainStrength`/`wetness`/`thunderStrength` + региональный климат; сохранить тонкий чистый интерфейс для верхних слоёв (`altocumulus.glsl`, `cirrus.glsl`, `noctilucent.glsl`) и `overcast`.
-3. **Чистый `density.glsl` по `VoxelCloudSampler.cg`:**
-   - Процедурное макро-поле `(DimensionalProfile, DetailType, DensityScale)` из новой чистой 2D-карты погоды (кэш в `colortex8.ba`) + высотные профили Nubis³ (плоский LCL, купола, слоистый покров, грозовая наковальня);
-   - Дословный `GetUprezzedVoxelCloudDensity` (`ValueErosion`, `billowy_type_gradient = pow(P, 0.25)`, `HHF` folding вблизи, `pow` sharpening, дистанционное смягчение/эмуляция MIP для Iris `.dat`, ветер + `wind_shear` + лёгкое «кипение» по Y);
-   - Разделение `mProfile = P * S` (дёшево для `cloud_scatter.csh` / `d0_sky_map`) и `mFull` (полный up-rez для `troposphere.glsl` и ближнего `cloud_sun_depth`) как в `VoxelCloudSampler.cg`!
-4. Прогнать офлайн-сравнение **PT vs Новый RT** на погодных сценах + проверить живой Minecraft (скрины отдавать пользователю напрямую без собственного анализа/замеров по скринам).
-5. **Только после приёмки Фазы 3:** удалить `#define CLOUDS_PHASE1_LES`, `customTexture.les_water_tex` и `shaders/image/tmp_les_1440.dat`.
-
-### Фаза 4 — Чистка меню/профилей, полная валидация пака и финальная приёмка
-1. Синхронно обновить `shaders/settings.glsl` (читать только целевые строки через `grep`!), `shaders/shaders.properties`, `shaders/lang/en_US.lang`:
-   - вычистить мёртвую `CLOUDS_VOLUMETRIC_AMBIENT_STEPS` (и другие неиспользуемые опции старого рендера, если появятся, сохраняя `#ifdef`-декои для остающихся булевых опций);
-   - проверить профили `Low` / `Medium` / `High` / `Ultra` / `Screenshot`.
-2. Прогнать полный набор проверок:
-   - `bash tools/shadercheck/run_checks.sh` → `matrix.py` = **0 ошибок** (все измерения `world0`/`world-1`/`world1`, `TAA`/`TAAU`, `VL`, `DISTANT_HORIZONS`/`VOXY`), `properties_lint.py` = **OK**;
-   - `bash tools/offline/run.sh clouds --only base --verify ...` → инвариантность при сдвиге камеры и биомов;
-   - `Iris reload` в живом Minecraft → **0 ошибок**, `find_nan_source` → **0 NaN/Inf**;
-   - `profile_frames` в живом Minecraft (день, закат, гроза, ночь) → **≤ 4.0 мс макс** на всю облачную подсистему.
-3. Собрать финальный парный PNG-лист **`PT (Эталон)` | `Новый RT (офлайн)` | `Живой Minecraft`** (день крупно, день средний, закат, дождь/гроза) + таблицу GPU мс и показать пользователю через `ask_question`. Коммит не создавать до подтверждения.
