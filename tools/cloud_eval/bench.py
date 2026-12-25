@@ -323,7 +323,8 @@ def cmd_ablate(args):
         prog = r.ctx.compute_shader(make_d1_w32_src(defs, pfn))
         buf.bind_to_storage_buffer(0); setup_buf.bind_to_storage_buffer(6)
         bind_tex(r, prog); _set_program_uniforms(prog, uni)
-        ms = bench_ms(r, lambda: (prog.run(gx, gy, 1), r.ctx.memory_barrier()), warm=18, n=15)
+        # Stronger warmup (45 dispatches) keeps RDNA2 boost clock steady (~210W) across variants
+        ms = bench_ms(r, lambda: (prog.run(gx, gy, 1), r.ctx.memory_barrier()), warm=45, n=15)
         if base_ms is None:
             base_ms = ms
         delta = ms - base_ms
@@ -443,6 +444,114 @@ def cmd_render(args):
     print(f"Saved {out} ({grid.shape[1]}x{grid.shape[0]})")
 
 
+def cmd_live(args):
+    """Profile live Minecraft via Viewfinder MCP (wall_ms, FPS, scatter, RTGI, unrecorded fragment ms)."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from viewfinder_benchmark import Viewfinder
+
+    vf = Viewfinder()
+    def raw(name, **kw):
+        return vf.rpc("tools/call", {"name": name, "arguments": kw}).get("structuredContent", {})
+
+    if args.reload:
+        raw("reload_shaders")
+    raw("run_actions", actions=[{"type": "wait_frames", "frames": args.warmup, "maxSeconds": 30}])
+    p1 = raw("profile_frames", frames=args.frames, maxSeconds=25, includeSamples=True)
+    p2 = raw("profile_frames", frames=args.frames, maxSeconds=25, includeSamples=True)
+    w1 = p1["request"]["executionMillis"] / max(p1["framesCaptured"], 1)
+    w2 = p2["request"]["executionMillis"] / max(p2["framesCaptured"], 1)
+    wall = 0.5 * (w1 + w2)
+    passes = p2["passes"]
+    fc = max(p2["framesCaptured"], 1)
+    rec = sum(sum(v.get("samples", [])) / fc / 1e6 for v in passes.values())
+    sc = sum(sum(v.get("samples", [])) / fc / 1e6 for k, v in passes.items() if k.startswith("prepare1_"))
+    rt = sum(sum(v.get("samples", [])) / fc / 1e6 for k, v in passes.items() if k.startswith("deferred"))
+    sh = sum(sum(v.get("samples", [])) / fc / 1e6 for k, v in passes.items() if k.startswith("Shadow "))
+    print(f"Live MC: wall={wall:.2f} ms ({1000.0/wall:.1f} FPS, ±{abs(w1-w2):.2f}) | rec={rec:.2f} | frag_unrec={wall-rec:.2f} | sc={sc:.2f} | rtgi={rt:.2f} | shd={sh:.2f} | TDP={read_power()}")
+    if args.nan:
+        nans = raw("find_nan_source")
+        print(f"  NaN check: {nans.get('message')}")
+
+
+def cmd_ab_git(args):
+    """Compare working tree against a git commit ref: linear HDR metrics + side-by-side A/B PNG."""
+    import subprocess, tempfile
+    W, H = map(int, args.size.split("x"))
+    names = args.scenes.split(",") if args.scenes else ["Day10_Sunset", "Day20_MultiZ_Sun", "Day16_StormSun", "Day10_Cumulus"]
+
+    # 1. Render CURRENT working tree
+    r_new = Renderer(source([], mode="realtime"))
+    s_new = Suite(r_new, defines=[], use_scatter=True)
+    r_new.accum = r_new.ctx.buffer(reserve=W * H * 16)
+    r_new.accum.bind_to_storage_buffer(1)
+    new_hdr, new_rgb = {}, {}
+    for nm in names:
+        sc = SCENES[nm]
+        for idx, tn in enumerate(r_new.textures): r_new.textures[tn].use(idx)
+        set_camera(r_new, sc); set_weather(r_new, sc)
+        s_new.bake(0); s_new.bake_scatter(sc, cold=True)
+        for idx, tn in enumerate(r_new.textures): r_new.textures[tn].use(idx)
+        set_camera(r_new, sc); set_weather(r_new, sc)
+        data = r_new.dispatch(W * H, stage_id=7, samples=args.spp, resolution=(W, H), exposure=sc["exposure"])
+        new_hdr[nm] = np.frombuffer(r_new.accum.read(), np.float32).reshape(H, W, 4).copy()
+        new_rgb[nm] = np.clip(data[:, :3].reshape(H, W, 3) * 255.0, 0, 255).astype(np.uint8)
+    r_new.ctx.release()
+
+    # 2. Export git ref shaders into temp worktree and render REF
+    with tempfile.TemporaryDirectory() as td:
+        subprocess.run(["git", "worktree", "add", "--detach", td, args.ref], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            ref_shaders = Path(td) / "shaders"
+            old_root = check.ROOT
+            check.ROOT = ref_shaders
+            import clouds as clouds_mod
+            import runtime as runtime_mod
+            clouds_mod.SHADERS = ref_shaders
+            runtime_mod.SHADERS = ref_shaders
+            r_ref = Renderer(clouds_mod.source([], mode="realtime"))
+            s_ref = clouds_mod.Suite(r_ref, defines=[], use_scatter=True)
+            r_ref.accum = r_ref.ctx.buffer(reserve=W * H * 16)
+            r_ref.accum.bind_to_storage_buffer(1)
+            ref_hdr, ref_rgb = {}, {}
+            for nm in names:
+                sc = SCENES[nm]
+                for idx, tn in enumerate(r_ref.textures): r_ref.textures[tn].use(idx)
+                set_camera(r_ref, sc); set_weather(r_ref, sc)
+                s_ref.bake(0); s_ref.bake_scatter(sc, cold=True)
+                for idx, tn in enumerate(r_ref.textures): r_ref.textures[tn].use(idx)
+                set_camera(r_ref, sc); set_weather(r_ref, sc)
+                data = r_ref.dispatch(W * H, stage_id=7, samples=args.spp, resolution=(W, H), exposure=sc["exposure"])
+                ref_hdr[nm] = np.frombuffer(r_ref.accum.read(), np.float32).reshape(H, W, 4).copy()
+                ref_rgb[nm] = np.clip(data[:, :3].reshape(H, W, 3) * 255.0, 0, 255).astype(np.uint8)
+            r_ref.ctx.release()
+            check.ROOT = old_root
+            clouds_mod.SHADERS = old_root
+            runtime_mod.SHADERS = old_root
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", td], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    luma_w = np.array([0.2627, 0.6780, 0.0593], dtype=np.float32)
+    print(f"=== A/B HDR Comparison: REF ({args.ref}) vs WORKING TREE ({W}x{H}, {args.spp} spp) ===")
+    rows = []
+    for nm in names:
+        a0, a1 = ref_hdr[nm], new_hdr[nm]
+        y0 = (a0[..., :3] * luma_w).sum(axis=-1)
+        y1 = (a1[..., :3] * luma_w).sum(axis=-1)
+        mask = a0[..., 3] > 0.15
+        rel = np.abs(y1[mask] - y0[mask]) / np.maximum(y0[mask], 1e-4)
+        ratio = y1[mask] / np.maximum(y0[mask], 1e-4)
+        dark_edge = float((ratio < 0.72).mean() * 100.0) if mask.any() else 0.0
+        nans = int((~np.isfinite(a1)).sum())
+        print(f"  {nm:18s}: med_ratio={np.median(ratio):.4f}  p50_rel={np.median(rel)*100:5.2f}%  p95_rel={np.percentile(rel,95)*100:5.2f}%  dark<0.72={dark_edge:4.2f}%  NaN={nans}")
+        rows.append(np.concatenate([ref_rgb[nm], new_rgb[nm]], axis=1))
+    if args.out:
+        sheet = np.concatenate(rows, axis=0)
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        write_png(out, sheet)
+        print(f"Saved A/B sheet (LEFT={args.ref} | RIGHT=NEW): {out} ({sheet.shape[1]}x{sheet.shape[0]})")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Photon cloud GPU benchmark, ablation, audit & render CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -463,8 +572,21 @@ def main():
     p_rn.add_argument("--spp", type=int, default=4)
     p_rn.add_argument("--size", default="800x450")
 
+    p_lv = sub.add_parser("live", help="Profile live Minecraft via Viewfinder MCP")
+    p_lv.add_argument("--frames", type=int, default=45)
+    p_lv.add_argument("--warmup", type=int, default=45)
+    p_lv.add_argument("--reload", action="store_true")
+    p_lv.add_argument("--nan", action="store_true")
+
+    p_df = sub.add_parser("ab_git", help="A/B linear HDR diff & side-by-side PNG vs git commit ref")
+    p_df.add_argument("--ref", default="HEAD")
+    p_df.add_argument("--scenes", default="")
+    p_df.add_argument("--spp", type=int, default=4)
+    p_df.add_argument("--size", default="800x450")
+    p_df.add_argument("--out", default="")
+
     args = ap.parse_args()
-    {"gpu": cmd_gpu, "ablate": cmd_ablate, "audit": cmd_audit, "render": cmd_render}[args.cmd](args)
+    {"gpu": cmd_gpu, "ablate": cmd_ablate, "audit": cmd_audit, "render": cmd_render, "live": cmd_live, "ab_git": cmd_ab_git}[args.cmd](args)
 
 
 if __name__ == "__main__":
