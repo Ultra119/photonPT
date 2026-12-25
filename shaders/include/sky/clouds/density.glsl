@@ -98,7 +98,7 @@ vec2 sample_cloud_weather_world(vec2 world_xz) {
 
 // 5-channel Guerrilla NDF sample per world column:
 //   coverage, topType from colortex8.zw (16-bit bilinear)
-//   bottomType, minHeight, maxHeight from topType + 1 smooth 2D noisetex fetch
+//   bottomType, minHeight, maxHeight from topType + smooth C2 Perlin (zero white-noise roof spikes!)
 struct CloudNdf {
     float coverage;
     float top_type;
@@ -110,31 +110,48 @@ struct CloudNdf {
 CloudNdf sample_cloud_ndf(vec2 world_xz) {
     vec2 w = sample_cloud_weather_world(world_xz);
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
-    vec2 adv = world_xz - 0.5 * clouds_wind * world_age;
-    vec3 nf = textureLod(noisetex, adv / (24000.0 * size) + vec2(0.13, 0.37), 0.0).rgb;
+    vec2 adv = (world_xz - 0.5 * clouds_wind * world_age) / (14000.0 * size);
+    float n_bot = cf_perlin2(adv + vec2(3.7, 11.3), 911u);
+    float n_min = cf_perlin2(adv * 1.15 + vec2(17.1, 5.9), 947u);
+    float n_max = cf_perlin2(adv * 1.05 + vec2(29.3, 13.7), 991u);
 
     CloudNdf n;
     n.coverage = w.x;
     n.top_type = w.y;
     // F2 correlation: crisp flat-ish bases under cumulus/congestus, softer/ragged under stratiform
-    n.bottom_type = clamp(0.45 - 0.55 * (w.y - 0.5) + 0.55 * (nf.r - 0.5), 0.0, 1.0);
-    // Gentle regional LCL and inversion lid variation
-    n.min_h = clamp(0.02 + 0.10 * nf.g, 0.0, 0.18);
-    n.max_h = clamp(0.88 + 0.18 * (nf.b - 0.5), n.min_h + 0.20, 1.0);
+    n.bottom_type = clamp(0.45 - 0.55 * (w.y - 0.5) + 0.40 * n_bot, 0.0, 1.0);
+    // Gentle smooth regional LCL and inversion lid variation (~12-14 km wavelength)
+    n.min_h = clamp(0.05 + 0.06 * n_min, 0.0, 0.14);
+    n.max_h = clamp(0.88 + 0.14 * n_max, n.min_h + 0.22, 1.0);
     return n;
+}
+
+// Explicit hardware-independent 4-tap bilinear fetch on 64x64 cloud_profile_lut
+// (Iris binds raw .dat customTexture with GL_NEAREST, ignoring .mcmeta).
+vec3 hzd_lut_bilinear(float u, float v) {
+    vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
+    ivec2 i0 = ivec2(floor(p));
+    vec2 f = p - vec2(i0);
+    ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
+    ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
+    vec3 c00 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.x), 0).rgb;
+    vec3 c10 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.x), 0).rgb;
+    vec3 c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).rgb;
+    vec3 c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).rgb;
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
 // Nubis Evolved 64x64 vertical profile LUT (R: topTable, G: bottomTable, B: peakTable)
 // PROFILE_TABLE_FLOOR = 17/64 = 0.265625 maps minHeight cleanly to the column floor.
 float hzd_lut_profile(float top_type, float bottom_type, float h, float hr) {
     const float floor0 = 17.0 / 64.0;
-    float u_top = (clamp(top_type, 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
-    float u_bot = (clamp(bottom_type, 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
+    float u_top = clamp(top_type, 0.0, 1.0);
+    float u_bot = clamp(bottom_type, 0.0, 1.0);
     float v_top = floor0 + clamp(h, 0.0, 1.0) * (1.0 - floor0);
     float v_bot = floor0 + clamp(hr, 0.0, 1.0) * (1.0 - floor0);
-    float top_v = textureLod(cloud_profile_lut, vec2(u_top, v_top), 0.0).r;
-    float bot_v = textureLod(cloud_profile_lut, vec2(u_bot, v_bot), 0.0).g;
-    float pk = max(textureLod(cloud_profile_lut, vec2(u_top, u_bot), 0.0).b, 0.05);
+    float top_v = hzd_lut_bilinear(u_top, v_top).r;
+    float bot_v = hzd_lut_bilinear(u_bot, v_bot).g;
+    float pk = max(hzd_lut_bilinear(u_top, u_bot).b, 0.05);
     float top_taper = smoothstep(1.0, 0.92, clamp(h, 0.0, 1.0));
     return clamp((top_v * bot_v / pk) * top_taper, 0.0, 1.0);
 }
@@ -276,7 +293,7 @@ float hzd_fractus_density(vec2 world_xz, float h_m, float ray_dist, float max_de
     const float frac_drop = 220.0;
     const float frac_trail = 850.0;
     vec2 wd = clouds_wind_dir;
-    float jit = 0.4 * frac_drop * (textureLod(noisetex, world_xz / (4000.0 * size), 0.0).r * 2.0 - 1.0);
+    float jit = 0.4 * frac_drop * cf_perlin2(world_xz / (1800.0 * size) + vec2(7.3, 19.1), 1013u);
 
     float F = 0.0;
     float over = 0.0;
