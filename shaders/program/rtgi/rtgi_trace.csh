@@ -24,8 +24,9 @@ layout(rgba32ui) writeonly uniform uimage2D rtgi_guide_even_img;
 layout(rgba32ui) writeonly uniform uimage2D rtgi_guide_odd_img;
 #ifdef RTGI_USE_RESTIR_DI
 layout(rgba32ui) uniform uimage2D rtgi_frame_state_img;
-layout(rgba32ui) writeonly uniform uimage2D rtgi_reservoir_even_img;
-layout(rgba32ui) writeonly uniform uimage2D rtgi_reservoir_odd_img;
+layout(std430, binding = 3) writeonly buffer RtgiRestirDiBuffer {
+    uvec4 di_reservoirs[];
+};
 #else
 layout(rgba32ui) writeonly uniform uimage2D rtgi_frame_state_img;
 #endif
@@ -112,6 +113,14 @@ void store_gi_reservoir(ivec2 texel, ivec2 target_res, int bank, RestirGiSlot sl
 #endif
 
 #ifdef RTGI_USE_RESTIR_DI
+void store_di_reservoir(ivec2 texel, ivec2 target_res, int bank, uvec4 reservoir) {
+    uint stride = uint(target_res.x) * uint(target_res.y);
+    uint idx = uint(bank) * stride + uint(texel.y) * uint(target_res.x) + uint(texel.x);
+    if (idx < di_reservoirs.length()) {
+        di_reservoirs[idx] = reservoir;
+    }
+}
+
 // Matches restir_pack_bounce_witness in rtgi_restir.glsl without pulling all of
 // rtgi_restir.glsl into the primary path-trace kernel.
 uint rtgi_pack_bounce_witness_cell(ivec3 cell) {
@@ -125,17 +134,15 @@ uint rtgi_pack_bounce_witness_cell(ivec3 cell) {
 
 void store_trace(ivec2 texel, vec4 raw, uvec4 guide, vec4 hits, vec4 emitter, uvec4 reservoir) {
     imageStore(rtgi_raw_img, texel, raw);
-    if ((frameCounter & 1) == 0) {
+    int bank = frameCounter & 1;
+    if (bank == 0) {
         imageStore(rtgi_guide_even_img, texel, guide);
-#ifdef RTGI_USE_RESTIR_DI
-        imageStore(rtgi_reservoir_even_img, texel, reservoir);
-#endif
     } else {
         imageStore(rtgi_guide_odd_img, texel, guide);
-#ifdef RTGI_USE_RESTIR_DI
-        imageStore(rtgi_reservoir_odd_img, texel, reservoir);
-#endif
     }
+#ifdef RTGI_USE_RESTIR_DI
+    store_di_reservoir(texel, imageSize(rtgi_raw_img), bank, reservoir);
+#endif
 #if GI_DEBUG == GI_DEBUG_HIT
     imageStore(rtgi_hit_img, texel, hits);
 #elif GI_DEBUG == GI_DEBUG_EMITTER && !defined RTGI_USE_RESTIR_DI

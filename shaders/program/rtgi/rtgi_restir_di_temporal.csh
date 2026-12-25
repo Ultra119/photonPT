@@ -24,8 +24,23 @@ layout(rgba32ui) uniform uimage2D rtgi_guide_odd_img;
 uniform usampler2D rtgi_guide_even_sampler;
 uniform usampler2D rtgi_guide_odd_sampler;
 layout(rgba32ui) uniform uimage2D rtgi_frame_state_img;
-layout(rgba32ui) uniform uimage2D rtgi_reservoir_even_img;
-layout(rgba32ui) uniform uimage2D rtgi_reservoir_odd_img;
+layout(std430, binding = 3) buffer RtgiRestirDiBuffer {
+    uvec4 di_reservoirs[];
+};
+
+uvec4 load_di_reservoir(ivec2 texel, ivec2 target_res, int bank) {
+    uint stride = uint(target_res.x) * uint(target_res.y);
+    uint idx = uint(bank) * stride + uint(texel.y) * uint(target_res.x) + uint(texel.x);
+    return idx < di_reservoirs.length() ? di_reservoirs[idx] : uvec4(0u);
+}
+
+void store_di_reservoir(ivec2 texel, ivec2 target_res, int bank, uvec4 reservoir) {
+    uint stride = uint(target_res.x) * uint(target_res.y);
+    uint idx = uint(bank) * stride + uint(texel.y) * uint(target_res.x) + uint(texel.x);
+    if (idx < di_reservoirs.length()) {
+        di_reservoirs[idx] = reservoir;
+    }
+}
 
 #include "/include/lighting/rt/voxel_samplers.glsl"
 
@@ -122,7 +137,7 @@ bool restir_find_previous_tap(
 }
 
 RestirReservoir restir_temporal_reuse(
-    bool prev_found, ivec2 best_tap, vec3 best_prev_world_normal, int prev_bank,
+    bool prev_found, ivec2 best_tap, ivec2 target_res, vec3 best_prev_world_normal, int prev_bank,
     vec3 origin, vec3 world_normal, RestirReservoir initial, uint seed, bool two_sided,
     inout bool emitter_removed, out ivec3 prev_bounce_witness
 ) {
@@ -131,9 +146,7 @@ RestirReservoir restir_temporal_reuse(
         return initial;
     }
 
-    bool previous_even = prev_bank == 0;
-    uvec4 packed_prev = previous_even ? imageLoad(rtgi_reservoir_even_img, best_tap)
-                                      : imageLoad(rtgi_reservoir_odd_img, best_tap);
+    uvec4 packed_prev = load_di_reservoir(best_tap, target_res, prev_bank);
     ivec3 grid_shift = camera_grid_shift();
     ivec3 witness_cell;
     if (restir_unpack_bounce_witness(packed_prev, witness_cell)) {
@@ -217,7 +230,7 @@ void main() {
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
     int bank = frameCounter & 1;
     bool even = bank == 0;
-    ivec2 target_res = even ? imageSize(rtgi_reservoir_even_img) : imageSize(rtgi_reservoir_odd_img);
+    ivec2 target_res = even ? imageSize(rtgi_guide_even_img) : imageSize(rtgi_guide_odd_img);
     if (!rtgi_in_bounds(texel, target_res)) {
         return;
     }
@@ -299,15 +312,14 @@ void main() {
         );
         RestirReservoir temporal_res = prev_any_emitter_seen
             ? restir_temporal_reuse(
-                prev_found, prev_tap, prev_world_normal, prev_bank,
+                prev_found, prev_tap, target_res, prev_world_normal, prev_bank,
                 origin, world_normal, initial_res, lowbias32(seed ^ 0xc2b2ae3du), two_sided,
                 emitter_removed, prev_bounce_witness
             )
             : initial_res;
         packed_reservoir = restir_pack(temporal_res);
         if ((packed_reservoir.x >> 31u) == 0u) {
-            uvec4 existing = even ? imageLoad(rtgi_reservoir_even_img, texel)
-                                  : imageLoad(rtgi_reservoir_odd_img, texel);
+            uvec4 existing = load_di_reservoir(texel, target_res, bank);
             ivec3 cur_witness;
             if (restir_unpack_bounce_witness(existing, cur_witness)) {
                 packed_reservoir.x = existing.x;
@@ -318,17 +330,13 @@ void main() {
         }
     } else {
         restir_temporal_reuse(
-            prev_found, prev_tap, prev_world_normal, prev_bank,
+            prev_found, prev_tap, target_res, prev_world_normal, prev_bank,
             origin, world_normal, restir_empty_reservoir(), lowbias32(seed ^ 0xc2b2ae3du), two_sided,
             emitter_removed, prev_bounce_witness
         );
     }
 
-    if (even) {
-        imageStore(rtgi_reservoir_even_img, texel, packed_reservoir);
-    } else {
-        imageStore(rtgi_reservoir_odd_img, texel, packed_reservoir);
-    }
+    store_di_reservoir(texel, target_res, bank, packed_reservoir);
 
     if ((packed_reservoir.x >> 31u) != 0u
         && imageLoad(rtgi_frame_state_img, ivec2(3, bank)).x != uint(frameCounter)) {

@@ -5,10 +5,13 @@
 #include "/include/utility/random.glsl"
 #include "voxel_dda.glsl"
 
-uniform usampler2D rtgi_emitter_index_sampler;
+layout(std430, binding = 4) readonly buffer RtgiEmitterIndexBuffer {
+    uint rtgi_emitter_index_buf[];
+};
 
 uint load_emitter_word(int word) {
-    return texelFetch(rtgi_emitter_index_sampler, emitter_index_texel(word), 0).r;
+    uint idx = uint(word);
+    return idx < rtgi_emitter_index_buf.length() ? rtgi_emitter_index_buf[idx] : 0u;
 }
 
 bool has_voxel_emitters() {
