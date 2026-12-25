@@ -1,12 +1,9 @@
 #if !defined INCLUDE_SKY_CLOUDS_SCATTER_CLIPMAP
 #define INCLUDE_SKY_CLOUDS_SCATTER_CLIPMAP
 
-// Shared two-cascade infinite-world light-volume clipmap contract for
-// cloud_scatter.csh (prepare1_a..m.csh) and troposphere.glsl (d0_sky_map, d1_clouds).
-//
-//   Fine cascade   : 128x128x28 in cloud_light_a_sampler ( 8.0 km x  8.0 km,  62.5 m cell)
-//   Coarse cascade : 64x64x16   in bufferObject.5 SSBO   (48.0 km x 48.0 km, 750.0 m cell)
-//   Horizon (>23 km): two-stream vertical-diffusion + similarity analytic fallback
+// Two-cascade world-grid-snapped volumetric multiple-scattering clipmap:
+//   Fine   : 96x96x24 in cloud_light_a_sampler (8 km x 8 km, 83.3 m cell)
+//   Coarse : 64x64x16 in bufferObject.5 SSBO   (48 km x 48 km, 750 m cell)
 
 const ivec3 CLOUD_FINE_SIZE = ivec3(96, 96, 24);
 const ivec3 CLOUD_COARSE_SIZE = ivec3(64, 64, 16);
@@ -25,9 +22,8 @@ vec2 cloud_coarse_origin(vec2 cam_world_xz) {
     return floor(cam_world_xz / CLOUD_COARSE_CELL) * CLOUD_COARSE_CELL;
 }
 
-// Adaptive non-linear Z-mapping: linear (p = 1.0) for shallow layers (<= 2.2 km,
-// including Phase 1 LES at 1.4 km), stretching smoothly toward p = 1.55 in deep
-// thunderstorm/Cb layers (~5-6 km) to keep dense vertical resolution near LCL.
+// Non-linear Z mapping: linear for shallow decks (<= 2.2 km), stretched toward
+// p = 1.55 in deep storm layers to preserve vertical resolution near cloud base.
 float cloud_z_power(float depth_m) {
     return mix(1.0, 1.55, smoothstep(2200.0, 5500.0, depth_m));
 }
@@ -66,8 +62,7 @@ void cloud_unpack_fm(uvec4 p, out vec4 f, out vec4 m) {
 }
 
 #if defined CLOUD_SCATTER_SSBO_RW || defined CLOUD_HAS_LIGHT_VOLUME || defined CLOUD_D1_SETUP_SSBO
-// Persistent two-cascade state + per-frame d1_clouds setup in bufferObject.5
-// (1,048,832 bytes < 1,100,000)
+// Persistent two-cascade state and per-frame cloud setup in bufferObject.5
 #ifdef CLOUD_SCATTER_SSBO_RW
 layout(std430, binding = 5) buffer CloudScatterState {
 #else
@@ -78,7 +73,7 @@ layout(std430, binding = 5) readonly buffer CloudScatterState {
     vec4 cloud_state_fine;   // xy = fine_origin_xz, z = z_power, w = frameCounter
     vec4 cloud_state_meta;   // x = warm-start flag, yzw = reserved
     uvec4 coarse_saved[65536]; // xy = packHalf2x16(field), zw = packHalf2x16(moment)
-    // Per-frame setup published by deferred1_g.csh and read by deferred1_h.csh
+    // Per-frame setup published by deferred2_b.csh and read by deferred2_c.csh
     vec4 cloud_d1_sun;       // rgb = sun_color, a = aurora_amount
     vec4 cloud_d1_moon;      // rgb = moon_color
     vec4 cloud_d1_sky;       // rgb = sky_color
@@ -101,8 +96,7 @@ void sample_coarse_ssbo_nearest(vec3 uv, out vec4 field, out vec4 moment) {
     cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(c)], field, moment);
 }
 
-// Fast 4-tap XY bilinear SSBO fetch (single Z-slice) for distant coarse clouds (3.5..13.5 km):
-// halves SSBO bandwidth vs 8-tap trilinear while staying smooth horizontally.
+// Single-Z bilinear SSBO fetch for distant coarse clouds.
 void sample_coarse_ssbo_bilinear(vec3 uv, out vec4 field, out vec4 moment) {
     vec2 p = clamp(uv.xy, 0.0, 1.0) * 64.0 - 0.5;
     ivec2 i0 = ivec2(floor(p));
@@ -121,7 +115,7 @@ void sample_coarse_ssbo_bilinear(vec3 uv, out vec4 field, out vec4 moment) {
     moment = mix(mix(m00, m10, f.x), mix(m01, m11, f.x), f.y);
 }
 
-// Low-VGPR 8-tap trilinear SSBO fetch (accumulates slice-by-slice: 16 live floats instead of 64)
+// Slice-by-slice trilinear SSBO fetch.
 void sample_coarse_ssbo_trilinear(vec3 uv, out vec4 field, out vec4 moment) {
     vec3 p = vec3(
         clamp(uv.xy, 0.0, 1.0) * 64.0 - 0.5,

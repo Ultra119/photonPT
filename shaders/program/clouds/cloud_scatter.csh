@@ -1,24 +1,8 @@
-// Two-cascade world-grid-snapped volumetric multiple-scattering solver for
-// Iris Overworld prepare compute passes (prepare1_a.csh .. prepare1_m.csh).
-//
-// Cascades (camera-centered, world-grid-snapped to eliminate motion shimmer):
-//   Coarse 64x64x16  : 28.0 km x 28.0 km (437.5 m cell) -> saved in bufferObject.5 SSBO
-//   Fine   128x128x28:  8.0 km x  8.0 km ( 62.5 m cell) -> output in cloud_light_a_sampler
-//
-// Packed 3D storage (uses only 2 image.* slots total, strictly <= 16 Iris limit):
-//   cloud_light_a_img / cloud_light_b_img: 128x128x56 rgba16f
-//     z in [0..27]  -> diffuse_field (x: beam, y: multi_sun, z: sky_prob, a: water)
-//     z in [28..55] -> angular moments (xyz: solar_flux [world x,z,y], w: sky_flux_y)
-//   Coarse 64x64x16 uses the lower corner x in [0..63], y in [0..63],
-//     z in [0..15] (field) and z in [28..43] (moments).
-//
-// Pass schedule (CLOUD_PASS):
-//   0      : Coarse 64x64x16 init (beam + shifted warm-start from SSBO) -> writes A
-//   1..8   : 8 coarse iterations (odd: A -> B, even: B -> A; pass 8 saves coarse to SSBO)
-//   9      : Fine 128x128x28 init (beam + world-aligned trilinear seed from coarse in A) -> writes B
-//   10     : Fine iter 1 (8 rays, out-of-box fallback to coarse SSBO): B -> A
-//   11     : Fine iter 2 (8 rays, out-of-box fallback to coarse SSBO): A -> B
-//   12     : Fine iter 3 (16 rays, out-of-box fallback to coarse SSBO): B -> A (final output!)
+// Two-cascade world-grid-snapped volumetric multiple-scattering solver (prepare1_a..m.csh).
+//   Coarse 64x64x16 : 48 km x 48 km (750 m cell), persisted in bufferObject.5
+//   Fine   96x96x24 :  8 km x  8 km (83.3 m cell), stored in cloud_light_a_img
+//   z in [0..23]    : diffuse field (beam, multi_sun, sky_prob, water)
+//   z in [28..51]   : angular moments (solar_flux xyz, sky_flux_y)
 
 #include "/include/global.glsl"
 #include "/include/utility/camera_motion.glsl"
@@ -65,10 +49,10 @@ CloudsParameters clouds_params = CloudsParameters(
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
 
 #if CLOUD_PASS <= 8
-const ivec3 workGroups = ivec3(8, 16, 16); // 64x64x16 (Wave32 single-Z slice)
+const ivec3 workGroups = ivec3(8, 16, 16);
 const ivec3 GRID_SIZE = CLOUD_COARSE_SIZE;
 #else
-const ivec3 workGroups = ivec3(12, 24, 24); // 96x96x24 (Wave32 single-Z slice, 2.07x faster!)
+const ivec3 workGroups = ivec3(12, 24, 24);
 const ivec3 GRID_SIZE = CLOUD_FINE_SIZE;
 #endif
 
@@ -91,36 +75,21 @@ vec3 active_light_direction() {
     return (sun_dir.y < -0.04) ? moon_dir : sun_dir;
 }
 
-// Box-average water density across the target world-space voxel footprint.
-// Coarse (750 m cell) averages 4 horizontal corners x 2 heights (shares 1 NDF per corner);
-// Fine (62.5 m cell < 1.5x colortex7 texel) uses 1 center pair (h0, h1) -> 4x faster pass 9!
+// Box-average water density across the voxel footprint.
 float sample_cell_water_world(vec2 world_xz, float h, float cell_xy, float cell_z) {
     float hz = 0.25 * cell_z;
     float h0 = h - hz;
     float h1 = h + hz;
-#if CLOUD_PASS > 8 && !defined CLOUDS_PHASE1_LES
+#if CLOUD_PASS > 8
     return 0.5 * sample_cloud_density_profile_pair(world_xz, h0, h1);
 #else
     vec2 hxy = vec2(0.25 * cell_xy);
-#ifdef CLOUDS_PHASE1_LES
-    float s = 0.0;
-    s += sample_cloud_density_profile_world(world_xz + vec2(-hxy.x, -hxy.y), h0);
-    s += sample_cloud_density_profile_world(world_xz + vec2( hxy.x, -hxy.y), h0);
-    s += sample_cloud_density_profile_world(world_xz + vec2(-hxy.x,  hxy.y), h0);
-    s += sample_cloud_density_profile_world(world_xz + vec2( hxy.x,  hxy.y), h0);
-    s += sample_cloud_density_profile_world(world_xz + vec2(-hxy.x, -hxy.y), h1);
-    s += sample_cloud_density_profile_world(world_xz + vec2( hxy.x, -hxy.y), h1);
-    s += sample_cloud_density_profile_world(world_xz + vec2(-hxy.x,  hxy.y), h1);
-    s += sample_cloud_density_profile_world(world_xz + vec2( hxy.x,  hxy.y), h1);
-    return s * 0.125;
-#else
     float s = 0.0;
     s += sample_cloud_density_profile_pair(world_xz + vec2(-hxy.x, -hxy.y), h0, h1);
     s += sample_cloud_density_profile_pair(world_xz + vec2( hxy.x, -hxy.y), h0, h1);
     s += sample_cloud_density_profile_pair(world_xz + vec2(-hxy.x,  hxy.y), h0, h1);
     s += sample_cloud_density_profile_pair(world_xz + vec2( hxy.x,  hxy.y), h0, h1);
     return s * 0.125;
-#endif
 #endif
 }
 
@@ -129,8 +98,6 @@ float compute_beam_world(vec2 world_xz, float h, float depth_m, vec3 light, floa
     float max_range = mix(16000.0, 24000.0, low_sun);
     float max_dist = min((depth_m - h) / max(light.y, 0.01), max_range);
     if (max_dist <= 1.0) return 1.0;
-    // Adaptive step count with gr = 1.11 (matches 1.08^40 near-field resolution at N=28,
-    // and shrinks cleanly to N=10 near cloud top / high sun)
     int N = clamp(int(ceil(max_dist / 220.0)), 10, 28);
     const float gr = 1.11;
     float init_k = (gr - 1.0) / (pow(gr, float(N)) - 1.0);
@@ -208,15 +175,12 @@ void main() {
     if (any(greaterThanEqual(id, GRID_SIZE))) return;
 
 #if (CLOUD_PASS >= 1) && (CLOUD_PASS <= 4)
-    // Temporal coarse amortization: on steady-state warm frames (cloud_state_meta.x > 0.5),
-    // skip passes 1..4 so coarse runs 4 iterations/frame (pass 5..8, exact A<->B ping-pong parity);
-    // cold-start / weather or sun jumps / teleports / offline evals automatically run all 8 passes.
+    // Amortize coarse cascade to 4 iterations/frame when warm-started.
     if (cloud_state_meta.x > 0.5) return;
 #endif
 
     clouds_params = get_clouds_parameters();
 
-#ifndef CLOUDS_PHASE1_LES
     // Instant early-out on completely clear / upper-layers-only days (0% lower clouds)
     if (clouds_params.low_shape.y <= 0.001
         && clouds_params.convection.z <= 0.001
@@ -228,7 +192,6 @@ void main() {
 #endif
         return;
     }
-#endif
 
     vec2 cam_xz = camera_world_xz() * CLOUDS_SCALE;
     vec2 coarse_origin = cloud_coarse_origin(cam_xz);
@@ -285,7 +248,7 @@ void main() {
     store_voxel(id, vec4(b, init_ms, init_sky, 1.0) * water, vec4(0.0));
 
 #elif CLOUD_PASS == 9
-    // Fine 128x128x28 init: compute fine beam and world-aligned trilinear seed from coarse in A
+    // Fine cascade init: compute beam and seed from coarse cascade in A.
     float water = sample_cell_water_world(world_xz, h, cell_xy, cell_z);
     if (water <= 0.0) {
         store_voxel(id, vec4(0.0), vec4(0.0));

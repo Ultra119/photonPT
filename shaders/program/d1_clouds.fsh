@@ -223,8 +223,6 @@ void main() {
     int cycle = frameCounter / checkerboard_area;
     float dither = r1(cycle, blue_seed.r);
 
-    // Clear-sky airlight is evaluated lazily inside clouds_aerial_perspective
-    // on cloud hits so d1_clouds does not hold a vec3 live across the march.
     CloudsResult result = draw_clouds(
         ray_origin,
         ray_dir,

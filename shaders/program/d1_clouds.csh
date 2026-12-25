@@ -1,16 +1,5 @@
-/*
---------------------------------------------------------------------------------
-
-  Photon Shader by SixthSurge
-
-  program/d1_clouds.csh:
-  Wave32 compute shader rendering volumetric clouds, upper layers, crepuscular
-  rays, and aurora into colortex9 / colortex10 (colorimg9 / colorimg10).
-  Replaces Wave64 fragment deferred1.fsh on Overworld for ~1.7x occupancy &
-  lower divergence at 100% identical visual output.
-
---------------------------------------------------------------------------------
-*/
+// Wave32 compute pass rendering volumetric clouds, upper cloud layers,
+// crepuscular rays, and aurora into colortex9 / colortex10.
 
 #include "/include/global.glsl"
 
@@ -253,8 +242,7 @@ void main() {
     int cycle = frameCounter / checkerboard_area;
     float dither = r1(cycle, blue_seed.r);
 
-    // Mathematically exact convexity early-out: if both ray endpoints lie strictly below
-    // the lowest cloud shell sphere, the segment can never intersect any cloud layer.
+    // Skip all cloud layers when the ray segment stays strictly below the lowest cloud shell.
     CloudsResult result = clouds_not_hit;
 #ifdef CLOUDS_VOLUMETRIC
     float lowest_cloud_r = troposphere_bottom();
@@ -266,8 +254,6 @@ void main() {
         && (length(ray_origin + ray_dir * distance_to_terrain) < lowest_cloud_r);
 
     if (!below_all_clouds) {
-        // Clear-sky airlight is evaluated lazily inside clouds_aerial_perspective
-        // on cloud hits so d1_clouds does not hold a vec3 live across the march.
         result = draw_clouds(
             ray_origin,
             ray_dir,

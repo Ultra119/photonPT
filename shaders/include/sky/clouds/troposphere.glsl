@@ -1,11 +1,8 @@
 #if !defined INCLUDE_SKY_CLOUDS_TROPOSPHERE
 #define INCLUDE_SKY_CLOUDS_TROPOSPHERE
 
-// Physically based volumetric cloud renderer:
-//   - Transport & multiple scattering: calibrated Phase 1 two-cascade solver
-//     (8 km fine 128x128x28 + 28 km coarse 64x64x16 SSBO + analytic horizon)
-//   - Shape & up-rez: exact Nubis, Cubed (pmndrs/clouds + VoxelCloudSampler.cg)
-//     with conservative analytical empty-space skipping and crisp near-surface sun taps.
+// Physically based volumetric tropospheric cloud renderer using a two-cascade
+// multiple-scattering clipmap and conservative empty-space skipping.
 
 #include "/include/lighting/cloud_shadow_projection.glsl"
 #include "/include/sky/clouds/common.glsl"
@@ -49,7 +46,6 @@ void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux) {
         f.y
     );
     field = mix(s0, s1, f.z);
-    // Skip 8 moment 3D texelFetches on empty light-volume voxels (100% lossless)
     if (field.a <= 1e-5) {
         flux = vec4(0.0);
         return;
@@ -77,9 +73,7 @@ void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux) {
 #endif
 }
 
-// Directional physical multi-order scattering fallback beyond the 48 km coarse clipmap or on billow edges.
-// Includes forward-peaked low-order Mie phase (matches PT both facing-sun and away-from-sun horizons)
-// plus conservative top-down vertical diffusion so distant backlit clouds never collapse to dark blotches.
+// Multi-order scattering fallback beyond the 48 km coarse clipmap and on thin edges.
 vec2 cloud_horizon_incident_fallback(float local_h, float h_m, float scatter_depth_m, vec3 light, vec3 dir, float sun_tau) {
     float lh = clamp01(local_h);
     float hf = clamp(h_m / max(scatter_depth_m, 1.0), 0.0, 1.0);
@@ -123,9 +117,7 @@ float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float vi
     float height = troposphere_height(pos);
     float vertical = dir.y >= 0.0 ? max(depth_max - height, 0.0) : height;
     if (vertical <= 1.0) return 0.0;
-    // Two-zone anti-aliased solar optical depth (matches 080b90d/80105bc quality):
-    //   0 .. 5.2 km: crisp 3D march (max ds ~ 1.3 km, zero multi-km 3D point-sampling noise!)
-    //   5.2 .. 20 km (low sun only): 2-3 smooth 2D colortex8 macro taps (0 3D texture fetches)
+    // Two-zone solar optical depth: 0..5.2 km 3D march, 5.2..20 km 2D macro taps at low sun.
     float low_sun = 1.0 - smoothstep(0.04, 0.32, abs(dir.y));
     float total_limit = min(vertical / max(abs(dir.y), 0.01), mix(5200.0, 20000.0, low_sun));
     float near_limit = min(total_limit, 5200.0);
@@ -139,8 +131,6 @@ float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float vi
     for (int i = 0; i < count && depth < max_depth; ++i) {
         float dist = t + ds * mix(0.5, jitter, j_w);
         vec3 p = pos + dir * dist;
-        // First near-surface tap uses crisp Nubis^3 erosion (Nubis^3 s113) without
-        // tricubic/P2.5d/fractus overhead; deeper taps use optically matched macro density.
         float tap_dist = (i == 0 && cam_dist < 9000.0 && view_trans >= 0.30) ? (cam_dist + dist) : 0.0;
         depth += ds * sample_cloud_sun_density_cached(p, tap_dist, zone_hft, cb_cache);
         t += ds;
@@ -287,9 +277,7 @@ vec3 cloud_source_weights(
     }
 #endif
 
-    // Reuse precomputed fine solar beam ONLY inside the high-res fine cascade (never 750 m coarse
-    // on primary view, which can bleed sun through backlit storm rims!); d0_sky_map (192x108)
-    // safely reuses lv_beam across the full 48 km volume.
+    // Reuse fine solar beam inside the fine cascade; d0_sky_map reuses across the full volume.
     float sun_tau;
 #if defined PROGRAM_DEFERRED0
     if (lv_w > 0.85) {
@@ -346,14 +334,12 @@ CloudsResult draw_troposphere_clouds(
     float dither,
     vec2 light_dither
 ) {
-#ifndef CLOUDS_PHASE1_LES
     // Instant 0-cost early-out on completely clear / upper-layers-only days
     if (clouds_params.low_shape.y <= 0.001
         && clouds_params.convection.z <= 0.001
         && clouds_params.convection.y <= 0.02) {
         return clouds_not_hit;
     }
-#endif
     vec2 interval = troposphere_view_interval(eye, dir);
     float span = min(interval.y - interval.x, CLOUDS_VOLUMETRIC_DISTANCE);
     if (distance_to_terrain >= 0.0) {
@@ -387,7 +373,7 @@ CloudsResult draw_troposphere_clouds(
     CloudIntegral integral = CloudIntegral(1.0, 0.0, vec3(0.0));
 
 #if defined PROGRAM_DEFERRED0
-    // 192x108 omnidirectional sky map for reflections & hemisphere SH: fast macro march (-0.7 ms/frame)
+    // Fast macro march for the 192x108 reflection / SH sky map.
     float steps = 16.0;
     float scale = clamp(450.0 + 0.22 * interval.x, 450.0, 6000.0);
     float growth = exp2(log2(1.0 + span / scale) / steps) - 1.0;
@@ -423,10 +409,8 @@ CloudsResult draw_troposphere_clouds(
         // Prevent thin shallow decks (e.g. 600 m overcast) from shrinking coarse below ~32 m
         float coarse = max((scale + t) * growth, skin_init * 1.8);
         float cam_dist = interval.x + t;
-#ifndef CLOUDS_PHASE1_LES
         if ((t - cache_check_t) > 2000.0) {
             vec3 cache_pos = origin + dir * t;
-            // 5.6 km pad conservatively covers both the 2.0 km view stride and 5.2 km sun ray!
             if (has_cb_global) {
                 cb_cache = cloud_cb_cache_nearby(cache_pos, 5600.0);
             }
@@ -442,7 +426,6 @@ CloudsResult draw_troposphere_clouds(
                 continue;
             }
         }
-#endif
         // Coarse-to-fine search inside occupied columns: march empty Worley pockets / sub-base air
         // at 2.5x skin step with cheap trilinear + 1-tap LUT, then refine surface from exact t at skin_init!
         bool probe = !fine;

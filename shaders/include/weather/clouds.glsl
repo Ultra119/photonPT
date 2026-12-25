@@ -77,34 +77,6 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx) {
     sky = blend_profiles(sky, profile_overcast, smoothstep(overcast_range.x, overcast_range.y, humidity + 0.14 * stable));
 
 #ifdef RANDOM_WEATHER_VARIATION
-    // Deterministic benchmark anchors (worldDay 10..20):
-    //   10 = cumulus, 11 = clear (0% lower + trace cirrus), 12 = scattered,
-    //   13 = towering, 14 = stratocumulus, 15 = overcast, 16 = storm,
-    //   17 = A3 cloud streets, 18 = B2/B3 stratocumulus undulatus,
-    //   19 = upper layers only (0% lower + cirrus & altocumulus),
-    //   20 = multi-zone mesoscale sky showcase (~24 km spatial cells + clear windows)
-    if (day_idx >= 10 && day_idx <= 19) {
-        CloudProfile anchor = profile_cumulus;
-        if (day_idx == 11) anchor = profile_clear;
-        else if (day_idx == 12) anchor = profile_scattered;
-        else if (day_idx == 13) anchor = profile_towering;
-        else if (day_idx == 14) anchor = profile_stratocumulus;
-        else if (day_idx == 15) anchor = profile_overcast;
-        else if (day_idx == 16) anchor = profile_storm;
-        else if (day_idx == 17) anchor = profile_streets;
-        else if (day_idx == 18) anchor = profile_undulatus;
-        else if (day_idx == 19) anchor = profile_upper_only;
-        // Pure homogeneous preset on anchors Day 10..19 for clean reference verification
-        anchor.spatial_mix = 0.0;
-        return anchor;
-    } else if (day_idx == 20) {
-        return profile_multizone;
-    }
-
-    // Distinct daily dominant weather regime:
-    //   ~12% completely clear (0% lower + ~5% trace cirrus)
-    //   ~15% upper layers only (0% lower + expressive cirrus/cirrocumulus/altocumulus)
-    //   ~73% volumetric lower regimes with ~24 km mesoscale spatial zones & clear windows
     float pick = clouds_day_hash(day_idx, 0.419);
     if (pick < 0.12) {
         return profile_clear;
@@ -129,10 +101,7 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx) {
     }
 #endif
 
-    // Active synoptic fronts on non-anchor days build convective cumulus congestus,
-    // and only strong warm-humid fronts spawn rare isolated distant Cb incus cells
-    // without turning sunny skies into solid storm overcast.
-    if (day_idx < 10 || day_idx > 20) {
+    {
         float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
         float front = smoothstep(front_range.x, front_range.y, front_wave)
             * warmth * smoothstep(0.35, 0.68, humidity)
@@ -219,21 +188,25 @@ CloudsParameters get_clouds_parameters() {
     float base_radius = planet_radius + clouds_base_altitude(weather, rainStrength);
     // Unified HZD 3500 m base troposphere span so WEATHER_STATES maxHeight works 1:1
     float base_depth = profile.body.x * thick;
+#ifdef CLOUDS_CUMULONIMBUS_ANVILS
     float anvil = clamp01(profile.towers.y);
+#else
+    float anvil = 0.0;
+#endif
     float bank_elong = clamp01(profile.towers.z);
     float streets_a3 = clamp01(profile.custom.x);
     float undulatus_b2 = clamp01(profile.custom.y);
     // Rain and strong thunderstorms form continuous fronts without clear-sky spatial holes,
     // while rare isolated dry-afternoon Cb cells preserve surrounding mesoscale sky variety.
     float wet_lock = smoothstep(0.0, 0.35, max(rainStrength, clouds_thunder_strength()));
-    float spatial_mix = clamp01(profile.spatial_mix) * (1.0 - wet_lock) * (1.0 - smoothstep(0.42, 0.85, anvil));
+    float spatial_mix = clamp01(profile.spatial_mix * CLOUDS_SPATIAL_VARIETY)
+        * (1.0 - wet_lock) * (1.0 - smoothstep(0.42, 0.85, anvil));
 
     // Storm ceiling expands smoothly to CLOUDS_ANVIL_HEIGHT while surrounding clouds stay in base_depth
     float storm_extra = max(CLOUDS_ANVIL_HEIGHT - 3500.0, profile.towers.x);
     float tower_height = storm_extra * anvil * thick;
     float max_depth = base_depth + tower_height;
 
-    // Preserve exact v3 UCLA-LES extinction (0.115 base)
     float extinction = 0.115 * profile.body.y * CLOUDS_VOLUMETRIC_DENSITY;
     float detail_type = clamp01(profile.body.z);
     float erosion_str = clamp01(profile.body.w);

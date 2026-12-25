@@ -1,14 +1,10 @@
 #if !defined INCLUDE_SKY_CLOUDS_COVERAGE_MAP
 #define INCLUDE_SKY_CLOUDS_COVERAGE_MAP
 
-// Guerrilla HZD / Nubis 2017 NDF weather map (1:1 N17 recipe + W2 post-gate biases),
-// cached in colortex8.ba across four 256^2 world-grid-snapped clipmap levels
-// (64 m / 160 m / 400 m / 1024 m pitch -> +/-127 km, zero camera-motion drift).
-//
-// Channels stored in colortex8.zw (16-bit UNORM, hardware bilinear filtered):
-//   .x (colortex8.z) = coverage [0, 1] : N17 Perlin / Perlin-Worley * synoptic gate + W2 post-gate bias
-//   .y (colortex8.w) = topType  [0, 1] : N17 low-frequency type cells + W2 typeBias
-//                                        (mapped via hzd_table_type 0.14 / 0.27 / table_cu in density.glsl)
+// 2D cloud weather map cached in colortex8.zw across four 256^2 clipmap levels
+// (64 m / 160 m / 400 m / 1024 m pitch).
+//   .x (colortex8.z) = coverage [0, 1]
+//   .y (colortex8.w) = topType  [0, 1]
 
 const vec4 coverage_pitch = vec4(64.0, 160.0, 400.0, 1024.0);
 
@@ -26,7 +22,6 @@ vec2 cf_hash2(ivec2 p, uint salt) {
     return vec2(float(h1), float(h2)) * (1.0 / 4294967295.0);
 }
 
-// Branchless 8-direction unit Perlin gradient dot (0 arrays, 0 scratch spill, 0 cos/sin!)
 float cf_grad_dot(ivec2 p, vec2 f, uint salt) {
     uint h = cf_hash_u(p, salt);
     float u = ((h & 2u) == 0u) ? f.x : f.y;
@@ -36,7 +31,6 @@ float cf_grad_dot(ivec2 p, vec2 f, uint salt) {
     return ((h & 8u) == 0u) ? su : (0.70710678 * (su + sv));
 }
 
-// Smooth C2 quintic 2D Perlin gradient noise in [-0.7, +0.7], zero axis bias, zero trig/spill
 float cf_perlin2(vec2 p, uint salt) {
     ivec2 i = ivec2(floor(p));
     vec2 f = fract(p);
@@ -50,7 +44,6 @@ float cf_perlin2(vec2 p, uint salt) {
     return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y);
 }
 
-// Rotated multi-octave Perlin fBm (signed, centered at 0.0)
 float cf_pfbm(vec2 p, int octaves, uint salt) {
     const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
     float sum = 0.0;
@@ -65,7 +58,6 @@ float cf_pfbm(vec2 p, int octaves, uint salt) {
     return sum / norm;
 }
 
-// 2D Worley F1 distance in cell units (for N17 Perlin-Worley "islands with connective tissue")
 float cf_worley2(vec2 p, uint salt) {
     ivec2 c = ivec2(floor(p));
     vec2 f = fract(p);
@@ -79,12 +71,8 @@ float cf_worley2(vec2 p, uint salt) {
     return sqrt(best);
 }
 
-// Sparse isolated Cumulonimbus supercell lookup (34 km rotated jittered macro grid, 2x2 exact).
-// Guarantees at most 1 isolated Cb per ~34x34 km cell (1-3 monumental storms across a 100 km sky),
-// zero packed canyon walls, and exact continuous wind-aligned (along, across) coordinates.
-// extra_pad_m expands the bounding box for ray/sun-ray hoisting (0.0 for exact evaluation).
-// Returns vec4(along_m, across_m, core_radius_m, cell_act):
-//   cell_act == 0.0 when outside every active Cb bounding envelope.
+// Sparse isolated cumulonimbus cell lookup (34 km rotated jittered grid).
+// Returns vec4(along_m, across_m, core_radius_m, cell_act).
 vec4 clouds_storm_cell_padded(vec2 world_xz, float anvil, float size, float extra_pad_m) {
     const float CB_CELL_PITCH = 34000.0;
     const mat2 cb_rot = mat2(0.8746197, -0.4848096, 0.4848096, 0.8746197);
@@ -132,9 +120,7 @@ vec4 clouds_storm_cell(vec2 world_xz, float anvil, float size) {
     return clouds_storm_cell_padded(world_xz, anvil, size, 0.0);
 }
 
-// Hoisted sparse Cb cell cache for a 2.4 km ray stride + 5.2 km sun ray:
-// Stores vec4(center_along, center_across, core_radius_m, cell_act) in wind coordinates,
-// reducing ~200 4-cell hash loops per pixel to 2 dot products per sample (100% exact).
+// Cached sparse Cb cell center in wind coordinates for ray-marched reuse.
 vec4 clouds_storm_cell_cache(vec2 world_xz, float anvil, float size, float extra_pad_m) {
     vec4 cb = clouds_storm_cell_padded(world_xz, anvil, size, extra_pad_m);
     if (cb.w <= 0.005) return vec4(0.0);
@@ -172,9 +158,7 @@ float clouds_storm_mask(vec2 world_xz) {
     return (1.0 - smoothstep(0.30, 1.15, d)) * cb.w;
 }
 
-// Mesoscale ~24 km spatial weather cell grid (rotated 33 deg + organic smooth Perlin warp).
-// Shared identically between coverage_map.glsl (2D weather field) and density.glsl (3D heights).
-// Uses 1 hardware-bilinear noisetex.rg fetch instead of 2 analytic cf_perlin2 (8 hashes) -> -0.7 ms!
+// Mesoscale (~24 km) rotated spatial weather cell grid shared with density.glsl.
 vec4 cloud_zone_cell_weights(vec2 adv, float size, out ivec2 c00) {
     const mat2 zone_rot = mat2(0.84, -0.54, 0.54, 0.84);
     vec2 zp = (zone_rot * adv) / (24000.0 * size);
@@ -191,10 +175,7 @@ vec4 cloud_zone_cell_weights(vec2 adv, float size, out ivec2 c00) {
     );
 }
 
-// Corner archetype selector for mesoscale ~24 km spatial weather cells:
-//   0 = clear-sky window, 1 = day's dominant regime, 2 = gathered cumulus banks,
-//   3 = towering massifs, 4 = A3 cloud streets, 5 = B2/B3 stratocumulus undulatus,
-//   6 = scattered cellular cumulus.
+// Archetype IDs: 0=clear, 1=day base, 2=cumulus, 3=towering, 4=streets, 5=undulatus, 6=scattered.
 int cloud_zone_corner_id(ivec2 cell) {
     float r = float(cf_hash_u(cell, 1543u)) * (1.0 / 4294967295.0);
     if (r < 0.22) return 0;
@@ -206,18 +187,16 @@ int cloud_zone_corner_id(ivec2 cell) {
     return 6;
 }
 
-// Corner vertical-shape tuple (max_h, h_from_cov, table_cu) for a mesoscale cell corner.
 vec3 cloud_zone_corner_shape(ivec2 cell, vec3 base_hft) {
     int id = cloud_zone_corner_id(cell);
     if (id <= 1) return base_hft;
-    if (id == 2) return vec3(0.88, 0.42, 0.50); // gathered cumulus banks
-    if (id == 3) return vec3(1.00, 0.45, 0.72); // towering convection
-    if (id == 4) return vec3(0.62, 0.45, 0.50); // A3 cloud streets
-    if (id == 5) return vec3(0.46, 0.40, 0.40); // B2/B3 stratocumulus undulatus
-    return vec3(0.68, 0.80, 0.52);              // scattered cellular cumulus
+    if (id == 2) return vec3(0.88, 0.42, 0.50);
+    if (id == 3) return vec3(1.00, 0.45, 0.72);
+    if (id == 4) return vec3(0.62, 0.45, 0.50);
+    if (id == 5) return vec3(0.46, 0.40, 0.40);
+    return vec3(0.68, 0.80, 0.52);
 }
 
-// Lightweight 4-corner mesoscale vertical shape lookup for density.glsl (0 texture fetches).
 vec3 sample_cloud_spatial_shape(vec2 adv, float size, vec3 base_hft, float spatial_mix) {
     if (spatial_mix <= 0.005) return base_hft;
     ivec2 c00;
@@ -229,9 +208,7 @@ vec3 sample_cloud_spatial_shape(vec2 adv, float size, vec3 base_hft, float spati
     return mix(base_hft, s, spatial_mix);
 }
 
-// Strictly constant-scale Guerrilla N17 evaluator:
-// stretch_c and bank_scale_c MUST be spatially constant (uniform or compile-time constants)
-// so dividing world coordinates never induces phase shearing at large world_xz / world_age.
+// Constant-scale weather archetype evaluator (scale arguments must remain spatially constant).
 vec2 clouds_eval_n17_const(
     vec2 adv,
     vec2 drift,
@@ -356,7 +333,7 @@ vec2 clouds_b2_undulatus_eval(
     return vec2(cov, top_type);
 }
 
-// World-space Guerrilla N17 NDF weather & type field (pos in atmospheric metres).
+// World-space cloud coverage and top-type weather field (pos in atmospheric metres).
 vec2 clouds_world_weather_field(vec2 pos) {
     float low_active = smoothstep(0.0, 0.04, clouds_params.low_shape.y);
     float spatial_mix = clamp01(clouds_params.convection.z);
@@ -450,9 +427,7 @@ vec2 clouds_world_weather_field(vec2 pos) {
     vec2 side = vec2(wd.y, -wd.x);
     float cell_n = cf_pfbm(adv / (8000.0 * size) + vec2(19.3, 7.1), 2, 607u);
 
-    // Strictly constant-scale archetype evaluation (blend OUTPUTS, never divide world_xz / world_age
-    // by time-varying or weather-blended stretch/bank_scale — prevents jerky phase-shearing during
-    // weather transitions and diurnal/front blends!).
+    // Blend outputs of constant-scale archetypes to avoid coordinate phase shearing.
     float w_base_n17 = w_base * max0(1.0 - clamp01(base_streets + base_undul));
     float w_base_scat = w_base_n17 * clamp01(scattered);
     float w_base_bank = w_base_n17 * (1.0 - clamp01(scattered));

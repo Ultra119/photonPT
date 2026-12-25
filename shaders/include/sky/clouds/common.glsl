@@ -180,9 +180,7 @@ float clouds_overcast_factor() {
     return clamp01(max(dry_overcast * 0.85, rainStrength));
 }
 
-// Analytic under-cloud horizon mist fallback (used on frame 0 and offline
-// renders without colortex4). Attenuates direct sun scatter strongly through
-// thick overcast decks so rainy sunsets stay naturally neutral instead of orange.
+// Analytic under-cloud horizon mist fallback when colortex4 is unavailable.
 vec3 overcast_horizon_mist(
     vec3 sky_col,
     vec3 sun_col,

@@ -1,26 +1,20 @@
 #if !defined INCLUDE_WEATHER_PROFILES
 #define INCLUDE_WEATHER_PROFILES
 
-// 7 canonical Guerrilla HZD / Nubis 2017 / Nubis Evolved presets on top of the
-// preserved b22b8fe Nubis^3 surface & UCLA-LES physical transport.
-//
-// Stock regimes (cumulus, clear, towering, stratocumulus) coalesce into sparser,
-// broader wind-aligned cloud banks ("long tubes/ridges") separated by clean blue
-// corridors; the frequent cellular HZD island regime is preserved as its own
-// distinct weather profile (`profile_scattered`) with realistic dome aspect ratio.
+// Weather cloud profiles for volumetric troposphere and upper cloud layers.
 //
 // Field layout:
-//   low        : x=approx_cov_min, y=approx_cov_max, z=stratus [0..1], w=tower_strength [0..1]
-//   body       : x=base_depth_m (unified 3500 m HZD shell), y=extinction_scale, z=detail_type, w=erosion_str
-//   towers     : x=storm_extra_height_m, y=anvil [0..1], z=bank_elong [0..1] (wind-aligned coalescence)
-//   high       : x=cirrus_coverage, y=cirrocumulus_coverage, z=noctilucent_vis
-//   mid        : x=altocumulus, y=altostratus
-//   hzd_ndf    : x=footprint [0..1], y=coverage_bias [-0.6..+0.6], z=type_bias [-1..+1], w=scattered_mode [0..1]
-//   hzd_shape  : x=max_height [0..1], y=height_variation [0..0.4], z=height_from_cov [0..1], w=table_type_cu [0..1]
-//   cirrus_veil: cirrostratus veil amount from WEATHER_STATES [0..1]
-//   bank_scale : horizontal macro footprint/gate scale multiplier [1.0..2.2]
-//   custom     : x=streets_a3 [0..1], y=undulatus_b2 [0..1]
-//   spatial_mix: mesoscale ~24 km spatial weather cell strength [0..1]
+//   low        : approx_cov_min, approx_cov_max, stratus, tower_strength
+//   body       : base_depth_m, extinction_scale, detail_type, erosion_str
+//   towers     : storm_extra_height_m, anvil, bank_elong
+//   high       : cirrus_coverage, cirrocumulus_coverage, noctilucent_vis
+//   mid        : altocumulus, altostratus
+//   hzd_ndf    : footprint, coverage_bias, type_bias, scattered_mode
+//   hzd_shape  : max_height, height_variation, height_from_cov, table_type_cu
+//   cirrus_veil: cirrostratus veil amount
+//   bank_scale : horizontal macro scale multiplier
+//   custom     : cloud_streets, stratocumulus_undulatus
+//   spatial_mix: mesoscale (~24 km) regional cell blend strength
 struct CloudProfile {
     vec4 low;
     vec4 body;
@@ -35,8 +29,7 @@ struct CloudProfile {
     float spatial_mix;
 };
 
-// Day 10 anchor: Stock default cumulus — sparser, gathered, wind-aligned cloud banks
-// Connected Perlin footprint elongated along wind into cohesive banks with clean blue sky lanes.
+// Fair-weather cumulus banks
 const CloudProfile profile_cumulus = CloudProfile(
     vec4(0.28, 0.52, 0.00, 0.56),
     vec4(3500.0, 1.00, 0.82, 0.72),
@@ -51,7 +44,7 @@ const CloudProfile profile_cumulus = CloudProfile(
     1.00
 );
 
-// Day 11 anchor: Completely clear sky — 0% lower volumetric clouds + subtle trace cirrus (~5%)
+// Clear sky with trace cirrus
 const CloudProfile profile_clear = CloudProfile(
     vec4(0.00, 0.00, 0.00, 0.00),
     vec4(3500.0, 0.96, 0.74, 0.76),
@@ -66,9 +59,7 @@ const CloudProfile profile_clear = CloudProfile(
     0.00
 );
 
-// Day 12 anchor: Preserved frequent cellular cumulus profile (P2.3a islands)
-// Distinct popcorn/cellular sky with controlled height (maxHeight 0.68, Cu LUT 0.52)
-// so individual cells form realistic rounded domes instead of narrow 3 km pillars.
+// Scattered cellular cumulus
 const CloudProfile profile_scattered = CloudProfile(
     vec4(0.24, 0.46, 0.00, 0.52),
     vec4(3500.0, 1.02, 0.84, 0.72),
@@ -83,8 +74,7 @@ const CloudProfile profile_scattered = CloudProfile(
     1.00
 );
 
-// Day 13 anchor: Towering convection — broad, monumental convective banks & massifs
-// Wide 3.5 km footprint scale (bank_scale 1.95) ensures tall 2.5 km towers stay wide & majestic.
+// Towering cumulus congestus
 const CloudProfile profile_towering = CloudProfile(
     vec4(0.36, 0.64, 0.00, 0.84),
     vec4(3500.0, 1.08, 0.88, 0.70),
@@ -99,7 +89,7 @@ const CloudProfile profile_towering = CloudProfile(
     1.00
 );
 
-// Day 14 anchor: Broken stratocumulus — long wind-aligned undulating rolls with crisp breaks
+// Broken stratocumulus rolls
 const CloudProfile profile_stratocumulus = CloudProfile(
     vec4(0.48, 0.76, 0.48, 0.28),
     vec4(3500.0, 1.02, 0.62, 0.74),
@@ -114,8 +104,7 @@ const CloudProfile profile_stratocumulus = CloudProfile(
     1.00
 );
 
-// Dry-day semi-overcast bridge: thin soft broken stratus/stratocumulus veil with gentle sky breaks
-// (preserves the light, airy broken-overcast sky between cumulus and heavy rain overcast).
+// Thin broken overcast veil
 const CloudProfile profile_broken_overcast = CloudProfile(
     vec4(0.76, 0.94, 0.82, 0.16),
     vec4(3500.0, 1.08, 0.42, 0.66),
@@ -130,7 +119,7 @@ const CloudProfile profile_broken_overcast = CloudProfile(
     0.45
 );
 
-// Day 15 anchor: Solid thick nimbostratus rain / heavy overcast deck (zero blue-sky gaps under rain)
+// Continuous nimbostratus rain / heavy overcast deck
 const CloudProfile profile_overcast = CloudProfile(
     vec4(0.92, 1.00, 0.92, 0.25),
     vec4(3500.0, 1.15, 0.42, 0.58),
@@ -145,7 +134,7 @@ const CloudProfile profile_overcast = CloudProfile(
     0.00
 );
 
-// Day 16 anchor: Storm / Cumulonimbus + downwind anvil (preserves UCLA-LES physics)
+// Thunderstorm / cumulonimbus with downwind anvil
 const CloudProfile profile_storm = CloudProfile(
     vec4(0.68, 0.98, 0.50, 0.95),
     vec4(3500.0, 1.18, 0.84, 0.70),
@@ -160,7 +149,7 @@ const CloudProfile profile_storm = CloudProfile(
     0.00
 );
 
-// Day 17 anchor: A3 Cloud Streets — parallel wind-aligned cumulus rows with clean blue lanes
+// Wind-aligned cloud streets
 const CloudProfile profile_streets = CloudProfile(
     vec4(0.24, 0.46, 0.00, 0.48),
     vec4(3500.0, 1.02, 0.84, 0.74),
@@ -175,7 +164,7 @@ const CloudProfile profile_streets = CloudProfile(
     1.00
 );
 
-// Day 18 anchor: B2/B3 Stratocumulus undulatus — transverse gravity-wave rolls with sunlit gaps
+// Transverse stratocumulus undulatus rolls
 const CloudProfile profile_undulatus = CloudProfile(
     vec4(0.46, 0.74, 0.58, 0.24),
     vec4(3500.0, 1.04, 0.58, 0.72),
@@ -190,7 +179,7 @@ const CloudProfile profile_undulatus = CloudProfile(
     1.00
 );
 
-// Day 19 anchor: Upper layers only — 0% lower cumulus, expressive cirrus + cirrocumulus + altocumulus
+// Upper layers only (cirrus, cirrocumulus, altocumulus)
 const CloudProfile profile_upper_only = CloudProfile(
     vec4(0.00, 0.00, 0.00, 0.00),
     vec4(3500.0, 0.96, 0.74, 0.76),
@@ -205,7 +194,7 @@ const CloudProfile profile_upper_only = CloudProfile(
     0.00
 );
 
-// Day 20 anchor: Multi-zone mesoscale sky showcase (~24 km cells with clear windows & mixed regimes)
+// Mixed mesoscale sky profile
 const CloudProfile profile_multizone = CloudProfile(
     vec4(0.28, 0.54, 0.10, 0.58),
     vec4(3500.0, 1.02, 0.82, 0.72),
