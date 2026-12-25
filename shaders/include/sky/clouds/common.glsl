@@ -2,6 +2,7 @@
 #define INCLUDE_SKY_CLOUDS_COMMON
 
 #include "/include/sky/atmosphere.glsl"
+#include "/include/sky/horizon.glsl"
 #include "/include/sky/clouds/constants.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/utility/fast_math.glsl"
@@ -22,6 +23,14 @@ struct CloudsResult {
 };
 
 const CloudsResult clouds_not_hit = CloudsResult(vec4(0.0), 1.0, 1e6, false);
+
+// Keep neighbouring pixels on the same blue-noise slice but vary its phase
+// between tiles. The offset stays fixed over the temporal R1/R2 sequence.
+ivec2 cloud_seed_texel(ivec2 pixel) {
+    ivec2 tile = pixel >> 6;
+    ivec2 shift = tile.x * ivec2(17, 11) + tile.y * ivec2(29, -18);
+    return (pixel + shift) & 63;
+}
 
 // ----
 
@@ -54,62 +63,112 @@ vec2 curl2D(vec2 coord) {
     return vec2(gradient.y, -gradient.x);
 }
 
-// Normalized Mie-inspired phase mixture: broad forward lobe, crisp solar
-// silver-lining diffraction peak, and gentle backscatter.
-float clouds_phase_single(float cos_theta) {
-    return 0.68 * henyey_greenstein_phase(cos_theta, 0.74)
-        + 0.09 * henyey_greenstein_phase(cos_theta, 0.92)
-        + 0.23 * henyey_greenstein_phase(cos_theta, -0.22);
+// Jendersie & d'Eon (2023) HG + Draine Mie phase evaluated across 4 Wrenninge
+// scattering octaves (eccentricity decay c = 0.50 per octave). Call once per
+// ray outside the march loop.
+vec4 clouds_phase_octaves(float cos_theta, float droplet_diameter_um) {
+    vec4 p = mie_hg_draine_params(droplet_diameter_um);
+    // Clamp forward diffraction spike to emulate solar-disc convolution (~3.6 sr^-1
+    // ~ 45x isotropic: crisp glowing silver lining without checkerboard fireflies).
+    float ph0 = mie_hg_draine_phase(cos_theta, p, 3.6);
+    // Octave 1 (c = 0.52): broad forward/side multiple scattering
+    vec4 p1 = vec4(p.x * 0.52, p.y * 0.52, p.z * 0.50, p.w);
+    float ph1 = mie_hg_draine_phase(cos_theta, p1, 3.6);
+    // Octave 2 (c^2 = 0.26): softer anisotropic fill
+    vec4 p2 = vec4(p.x * 0.26, p.y * 0.26, p.z * 0.25, p.w);
+    float ph2 = mie_hg_draine_phase(cos_theta, p2, 3.6);
+    // Octave 3 (c^3 = 0.11): near-isotropic deep body scattering
+    float ph3 = henyey_greenstein_phase_safe(cos_theta, p.x * 0.11);
+    return vec4(ph0, ph1, ph2, ph3);
 }
 
-float clouds_phase_multi(float cos_theta, vec3 g) {
-    return 0.65 * henyey_greenstein_phase(cos_theta, g.x)
-        + 0.10 * henyey_greenstein_phase(cos_theta, g.y)
-        + 0.25 * henyey_greenstein_phase(cos_theta, -g.z);
+// Ice-crystal Mie/HG+Draine phase for high cirrus & cirrostratus, with optional
+// sharp-inside 22-degree hexagonal-plate halo (reference: cirrus/render.wgsl.ts).
+vec4 clouds_phase_ice_octaves(float cos_theta, float halo_strength) {
+    vec4 oct = clouds_phase_octaves(cos_theta, 18.0);
+    if (halo_strength > 0.01) {
+        float da = fast_acos(clamp(cos_theta, -1.0, 1.0)) - 0.3840; // 22 deg
+        float width = da > 0.0 ? 0.00065 : 0.00005;
+        oct.x += halo_strength * 0.14 * exp(-(da * da) / width);
+    }
+    return oct;
 }
 
-// Energy-conserving multi-octave scattering (Wrenninge / Nubis style):
-// Crisp bright sunlit slopes and silver lining with luminous multi-scattered
-// interiors so fair-weather cumulus stay bright white while deep storm bases
-// naturally darken into cool slate-blue.
-float clouds_scattering_orders(
+// Scattering helpers retained for upper planar layers (altocumulus/cirrus).
+const float cloud_wren_a = 0.34;
+const float cloud_wren_b = 0.72;
+const float cloud_ms_w = 0.4;
+const float cloud_diff_w = 1.05;
+const float cloud_diff_k = 0.05;
+
+#ifdef ATMOSPHERE_SCATTERING_LUT
+// Upper-hemisphere mean sky radiance seen by escaping cloud paths (weighted
+// toward zenith escape: w = 0.32 + 0.68 * z). Matches GPU Path Tracer sky energy.
+vec3 atmosphere_cloud_sky_radiance(
+    vec3 sun_col,
+    vec3 s_dir,
+    vec3 moon_col,
+    vec3 m_dir
+) {
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    const int N = 128;
+    for (int i = 0; i < N; ++i) {
+        float z = (float(i) + 0.5) / float(N);
+        float a = float(i) * 2.39996323;
+        vec3 d = vec3(vec2(cos(a), sin(a)) * sqrt(max(0.0, 1.0 - z * z)), z).xzy;
+        vec3 L = atmosphere_scattering(d, sun_col, s_dir, moon_col, m_dir, false);
+        float w = 0.32 + 0.68 * z;
+        sum += L * w;
+        wsum += w;
+    }
+    return sum / wsum;
+}
+#endif
+
+// Four scattering orders followed by an approximate diffusion tail.
+vec2 clouds_scattering_direct(
     float optical_depth,
-    vec3 phase,
+    vec4 phase_octaves,
     float albedo,
     float powder
 ) {
+    float a = cloud_wren_a; // contribution attenuation (strictly a <= b)
+    float b = cloud_wren_b; // extinction attenuation
+    float ms_w = cloud_ms_w;
+    float diff_w = cloud_diff_w;
+
     float a2 = albedo * albedo;
-    // Sharp near-surface single/low-order scattering (sculpts bright sunlit
-    // tops, crisp silver lining, and directional cauliflower lobe contrast)
-    float oct0 = 1.48 * exp(-optical_depth) * phase.x * powder;
-    float oct1 = 0.78 * exp(-0.50 * optical_depth) * phase.y * mix(1.0, powder, 0.50);
-    float top_albedo = 0.42 * exp(-0.92 * optical_depth) * isotropic_phase * powder;
-    // Luminous liquid-water multi-scattering: keeps shadowed cloud interiors
-    // clean and airy instead of dark charcoal soot while preserving strong
-    // sunlit-vs-shadow separation across every cauliflower dome.
-    float oct2 = 0.25 * exp(-0.16 * optical_depth) * phase.z;
-    float diffuse = 0.34 * exp(-(1.0 - albedo) * optical_depth)
-        / (1.0 + 0.16 * optical_depth) * isotropic_phase;
-    return albedo * (oct0 + albedo * (oct1 + top_albedo + a2 * (oct2 + diffuse)));
+    float a3 = a2 * albedo;
+    float a4 = a2 * a2;
+
+    float oct0 = albedo * exp(-optical_depth) * phase_octaves.x * powder;
+
+    float tau1 = optical_depth * b;
+    float tau2 = tau1 * b;
+    float tau3 = tau2 * b;
+    float oct1 = (a * a2) * exp(-tau1) * phase_octaves.y * mix(1.0, powder, 0.30);
+    float oct2 = (a * a * a3) * exp(-tau2) * phase_octaves.z;
+    float oct3 = (a * a * a * a4) * exp(-tau3) * phase_octaves.w;
+
+    // Two-stream similarity diffusion tail for orders >> 4
+    float kappa_abs = sqrt(max0(0.45 * (1.0 - albedo)));
+    float diffuse = a4 * diff_w * isotropic_phase
+        * exp(-kappa_abs * optical_depth)
+        * rcp(1.0 + cloud_diff_k * optical_depth);
+
+    return vec2(oct0, (oct1 + oct2 + oct3) * ms_w + diffuse);
 }
 
-// Returns vec2(direct_sun_and_ground_bounce, sky_ambient)
-vec2 clouds_scattering_source(
-    vec3 optical_depth,
-    vec3 phase,
-    float albedo,
-    float ground_bounce,
-    float powder
-) {
-    vec3 iso = vec3(isotropic_phase);
-    float sun = clouds_scattering_orders(optical_depth.x, phase, albedo, powder);
-    float sky = clouds_scattering_orders(optical_depth.y, iso, albedo, 1.0);
-    float ground = clouds_scattering_orders(optical_depth.z, iso, albedo, 1.0);
-    return vec2(sun + ground_bounce * ground, sky);
+// Two-stream diffuse multi-scattered ambient transmittance (lighting.wgsl.ts H3):
+// smooth, blotch-free vertical transfer of upper-hemisphere sky light and
+// lower-hemisphere ground bounce into cloud bodies.
+float clouds_ambient_transfer(float optical_depth, float albedo) {
+    float abs_atten = exp(-(1.0 - albedo) * optical_depth * 3.0);
+    return albedo * isotropic_phase * abs_atten * rcp(1.0 + 0.52 * optical_depth);
 }
 
 float clouds_overcast_factor() {
-    // Pure single-layer volumetric overcast (no separate flat mid-layer pancake)
     float l0_cover = 0.0;
 #ifdef CLOUDS_VOLUMETRIC
     l0_cover = clamp01(
@@ -176,46 +235,19 @@ vec3 clouds_aerial_perspective(
         exp(-air_extinction_coefficients * airmass.xyx)
     );
 
-    vec3 aerial_sky;
-#if defined ATMOSPHERE_SCATTERING_LUT
-    // The background sky LUT is precomputed at sea level, where low-altitude
-    // Mie haze (H = 1.25 km) and long sea-level horizon paths produce a warm
-    // yellow/peach horizon glow. When the entire segment stays above the
-    // boundary layer (min_altitude > 0), Mie density drops exponentially with
-    // min_altitude and Rayleigh airlight is cleaner than the sea-level horizon.
-    if (min_altitude > 50.0) {
-        float alt_t = smoothstep(50.0, 400.0, min_altitude);
-        float mie_alt = mix(1.0, exp(-min_altitude * rcp(air_scale_heights.y)), alt_t);
-        float mu_lift = 0.09 * (1.0 - exp(-min_altitude * rcp(3500.0)))
-            * (1.0 - smoothstep(0.05, 0.35, ray_dir.y)) * alt_t;
-        aerial_sky = atmosphere_scattering_scaled(
-            ray_dir,
-            sun_color,
-            sun_dir,
-            moon_color,
-            moon_dir,
-            /* use_klein_nishina_phase */ false,
-            mie_alt,
-            mu_lift
-        );
-    } else
-#endif
-    {
+    float tangent = smoothstep(4.0e4, 1.0e5, distance_to_entry);
 #if defined PROGRAM_DEFERRED1 && defined ATMOSPHERE_SCATTERING_LUT
-        // Evaluate clear-sky airlight only on cloud hits so d1_clouds does not
-        // hold a vec3 clear_sky live across the volumetric raymarch.
-        aerial_sky = atmosphere_scattering(
-            ray_dir,
-            sun_color,
-            sun_dir,
-            moon_color,
-            moon_dir,
-            /* use_klein_nishina_phase */ false
-        );
+    vec3 aerial_sky = atmosphere_scattering(
+        ray_dir,
+        sun_color,
+        sun_dir,
+        moon_color,
+        moon_dir,
+        /* use_klein_nishina_phase */ false
+    );
 #else
-        aerial_sky = clear_sky;
+    vec3 aerial_sky = clear_sky;
 #endif
-    }
 
     float overcast = clouds_overcast_factor();
     // Above the cloud base the intervening air is clear Rayleigh atmosphere,
@@ -226,7 +258,7 @@ vec3 clouds_aerial_perspective(
         length(ray_origin)
     );
     float overcast_haze = clamp01(
-        max(0.55 * smoothstep(0.55, 0.95, overcast), rainStrength)
+        max(smoothstep(0.50, 0.85, overcast), rainStrength)
     ) * below_clouds;
 #if defined CLOUDS_USE_SKY_MAP_HORIZON
     vec3 overcast_mist = texelFetch(colortex4, ivec2(191, 3), 0).rgb;
@@ -242,11 +274,12 @@ vec3 clouds_aerial_perspective(
     air_transmittance
         = mix(air_transmittance, vec3(air_transmittance.x), 0.8 * overcast_haze);
 
-    return mix(
-        (1.0 - clouds_transmittance) * aerial_sky,
-        clouds_scattering,
-        air_transmittance
-    );
+    // Moist air below a deck loses contrast faster than clear Rayleigh air.
+    air_transmittance *= exp(-distance_to_entry * (0.000046 * overcast_haze));
+    // At the planetary tangent the ground test rejects the entire shell.
+    air_transmittance *= 1.0 - tangent;
+    vec3 airlight = (1.0 - air_transmittance) * aerial_sky;
+    return (1.0 - clouds_transmittance) * airlight + clouds_scattering * air_transmittance;
 }
 
 CloudsResult blend_layers(CloudsResult old, CloudsResult new) {

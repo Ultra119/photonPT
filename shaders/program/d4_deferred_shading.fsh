@@ -477,7 +477,12 @@ void main() {
 
             // Calculate distant shadows
             if (shadow_distance_fade >= eps) {
+                float NoL_flat = dot(flat_normal, light_dir);
 #ifdef SHADOW_SSRT
+                bool is_thin_plant = material_mask == 2u || material_mask == 3u
+                    || material_mask == 4u || material_mask == 14u
+                    || material_mask == 15u || material_mask == 37u
+                    || material_mask == 59u;
                 shadow_distant = get_screen_space_shadows(
                     uv,
                     position_view,
@@ -486,12 +491,17 @@ void main() {
                     depth_lod,
 #endif
                     light_levels.y,
+                    NoL_flat,
                     material.sss_amount > eps,
+                    is_thin_plant,
                     sss_depth_distant
                 );
 #else
                 shadow_distant = get_lightmap_shadows(light_levels.y);
 #endif
+                if (NoL_flat < 1e-3) {
+                    shadow_distant = 0.0;
+                }
             }
 
             shadows = mix(
@@ -613,6 +623,16 @@ void main() {
             vec3 border_fog_color
                 = sky_with_horizon_haze(direction_world, atmosphere, sky_overcast)
                 * (1.0 - biome_cave);
+            // Terrain masks the checkerboard ray. In a wet night use the
+            // clouded sky in that direction as the upper bound for border
+            // fog, instead of letting the clear moonlit LUT outline trees.
+            float wet_night = rainStrength * (1.0 - smoothstep(-0.18, 0.0, sun_dir.y));
+            if (wet_night > 0.0 && clouds_apparent_distance >= view_distance) {
+                vec3 backdrop = max0(textureLod(colortex4, project_sky(direction_world), 0.0).rgb);
+                vec3 limit = min(border_fog_color, backdrop * (1.0 - biome_cave));
+                float grey = dot(limit, luminance_weights_rec2020);
+                border_fog_color = mix(border_fog_color, mix(limit, vec3(grey), 0.45) * 0.84, wet_night);
+            }
 #else
             vec3 border_fog_color
                 = texture(colortex4, project_sky(direction_world)).rgb;

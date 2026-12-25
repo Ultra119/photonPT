@@ -14,6 +14,7 @@ bool raymarch_shadow(
     vec3 ray_origin_view,
     vec3 ray_dir_view,
     bool has_sss,
+    bool is_thin_plant,
     float dither,
     out float sss_depth
 ) {
@@ -88,11 +89,13 @@ bool raymarch_shadow(
     float rcp_steps = rcp(float(step_count));
 
     bool hit = false;
-    bool hit_after_sss = false;
-    bool sss_raymarch = has_sss;
-    bool found_exit = false;
-    float exit_s = 0.0;
-    float exit_z = z0;
+    float sss_max_hit_dist = 0.0;
+    // Match blocker_search()'s 0.5 * world_blocks scale so near PCSS, distant
+    // shadow-map taps, and SSRT share the same SSS transmittance curve.
+    const float sss_opaque_depth = 8.0;
+    float sss_hit_thickness_pad = is_thin_plant ? 0.0 : 0.75;
+    float sss_opaque_world_dist
+        = 2.0 * sss_opaque_depth - sss_hit_thickness_pad;
 
     for (int i = 0; i < step_count; ++i) {
         // Quadratic step distribution concentrates fine taps near the receiver
@@ -118,6 +121,7 @@ bool raymarch_shadow(
         );
         float depth = texelFetch(depth_sampler, sample_texel, 0).x;
 
+        float t_world = 0.0;
         bool inside = false;
         if (depth > 0.0 && depth < 1.0) {
             float z_sample
@@ -131,7 +135,7 @@ bool raymarch_shadow(
             // the ray: thin near floating tree canopies (t < 6 blocks), then
             // expanding smoothly to full ridge/mountain thickness while
             // rejecting unrelated foreground geometry close to the camera.
-            float t_world = probe_dist * (s_dithered * rcp(delta_xy_len)) * (z_ray * inv_z1);
+            t_world = probe_dist * (s_dithered * rcp(delta_xy_len)) * (z_ray * inv_z1);
             float mountain_ramp = smoothstep(5.0, 18.0, t_world);
             float z_tol = 1.4 + 0.25 * t_world
                 + 1.35 * max0(t_world - 5.0) * mountain_ramp;
@@ -140,29 +144,26 @@ bool raymarch_shadow(
             float away_weight = smoothstep(-0.08 * z0, 0.08 * z0, z_ray - z0);
             float min_valid_z = mix(min_valid_z_toward, min_valid_z_away, away_weight);
             z_tol = min(z_tol, max0(z_ray - min_valid_z));
-            inside = dz > z_bias && dz < z_tol;
+            // Paper-thin cross-quad grass/flowers should not self-shadow on
+            // adjacent blades inside the same tuft; real canopies/walls lie >= 1.2m away.
+            inside = dz > z_bias && dz < z_tol && (!is_thin_plant || t_world >= 1.2);
         }
-        hit = inside || hit;
 
-        if (sss_raymarch) {
-            if (!inside) {
-                exit_s = s_dithered;
-                exit_z = z_ray;
-                found_exit = true;
-                sss_raymarch = false;
+        if (inside) {
+            hit = true;
+            if (!has_sss) {
+                break;
             }
-        } else {
-            hit_after_sss = inside || hit_after_sss;
-            if (hit) {
+            sss_max_hit_dist = max(sss_max_hit_dist, t_world);
+            if (sss_max_hit_dist >= sss_opaque_world_dist) {
                 break;
             }
         }
     }
 
-    float exit_dist = found_exit
-        ? probe_dist * (exit_s * rcp(delta_xy_len)) * (exit_z * inv_z1)
+    sss_depth = hit
+        ? min((sss_max_hit_dist + sss_hit_thickness_pad) * 0.5, sss_opaque_depth)
         : 0.0;
-    sss_depth = hit_after_sss ? -1.0 : max0(exit_dist * 0.2);
 
     return hit;
 }
@@ -175,7 +176,9 @@ float get_screen_space_shadows_dithered(
     float depth_lod,
 #endif
     float skylight,
+    float NoL_flat,
     bool has_sss,
+    bool is_thin_plant,
     float dither,
     vec2 hash,
     inout float sss_depth
@@ -202,6 +205,7 @@ float get_screen_space_shadows_dithered(
             position_view,
             ray_dir,
             has_sss,
+            is_thin_plant,
             dither,
             sss_depth
         );
@@ -218,6 +222,7 @@ float get_screen_space_shadows_dithered(
             ),
             ray_dir,
             has_sss,
+            is_thin_plant,
             dither,
             sss_depth
         );
@@ -231,10 +236,26 @@ float get_screen_space_shadows_dithered(
         position_view,
         ray_dir,
         has_sss,
+        is_thin_plant,
         dither,
         sss_depth
     );
 #endif
+
+    if (has_sss) {
+        // Solid 1-block SSS foliage (leaves, ice, mushrooms) must transmit
+        // through at least its own block on back faces, whereas paper-thin
+        // cross-quad grass/flowers have ~0 self-thickness in open sunlight.
+        float back_floor = 0.0;
+        if (!is_thin_plant) {
+            float back_weight = smoothstep(0.15, -0.15, NoL_flat);
+            float back_self_depth = (0.50 + 0.35 * clamp01(-NoL_flat))
+                + max0(14.5 / 15.0 - skylight) * 3.0;
+            back_floor = back_weight * back_self_depth;
+        }
+        float indoor_floor = max0(10.0 / 15.0 - skylight) * 8.0;
+        sss_depth = max(sss_depth, max(back_floor, indoor_floor));
+    }
 
     return float(!hit) * get_lightmap_light_leak_prevention(skylight);
 }
@@ -248,7 +269,9 @@ float get_screen_space_shadows(
     float depth_lod,
 #endif
     float skylight,
+    float NoL_flat,
     bool has_sss,
+    bool is_thin_plant,
     inout float sss_depth
 ) {
     float dither = texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b;
@@ -262,7 +285,9 @@ float get_screen_space_shadows(
         depth_lod,
 #endif
         skylight,
+        NoL_flat,
         has_sss,
+        is_thin_plant,
         dither,
         hash,
         sss_depth
@@ -279,12 +304,12 @@ float get_contact_shadow_dithered(
     float dither
 ) {
     float z0 = -position_view.z;
-    if (z0 > 24.0 || z0 <= near) {
+    if (z0 > 18.0 || z0 <= near) {
         return 1.0;
     }
 
-    const int step_count = 8;
-    const float max_dist = 0.55;
+    const int step_count = 4;
+    const float max_dist = 0.48;
 
     // Small normal offset prevents self-intersection on flat grazing faces
     // while keeping millimeter-tight contact at 90-degree corners.
@@ -317,7 +342,7 @@ float get_contact_shadow_dithered(
         depth_size
     ) - 1;
 
-    float dist_fade = 1.0 - linear_step(16.0, 24.0, z0);
+    float dist_fade = 1.0 - linear_step(12.0, 18.0, z0);
 
     for (int i = 0; i < step_count; ++i) {
         // Quadratic spacing concentrates taps in the first 0..10 cm from corners.

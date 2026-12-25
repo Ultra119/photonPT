@@ -80,4 +80,44 @@ float bilambertian_plate_phase(float nu, float k_d) {
     return phase * rcp(3.0 * pi * pi);
 }
 
+// Jendersie & d'Eon (NVIDIA, SIGGRAPH 2023): analytical HG + Draine fit to
+// Lorenz-Mie water droplet scattering (eq. 4-7, valid for d in [5, 50] um).
+// Returns vec4(g_hg, g_draine, alpha, w_draine).
+vec4 mie_hg_draine_params(float droplet_diameter_um) {
+    float d = clamp(droplet_diameter_um, 5.0, 50.0);
+    float g_hg = exp(-0.0990567 / (d - 1.67154));
+    float g_d = exp(-2.20679 / (d + 3.91029)) - 0.428934;
+    float alpha = exp(3.62489 - 8.29288 / (d + 5.52825));
+    float w_d = exp(-0.599085 / (d - 0.641583)) - 0.665888;
+    return vec4(g_hg, g_d, alpha, w_d);
+}
+
+// Cancellation-free (1 + g^2 - 2*g*u)^1.5 = ((1 - g)^2 + 2*g*(1 - u))^1.5.
+float phase_denom_1d5(float g, float one_minus_u) {
+    float om = 1.0 - g;
+    float q = max(om * om + 2.0 * g * one_minus_u, 1e-8);
+    return q * sqrt(q);
+}
+
+float henyey_greenstein_phase_safe(float nu, float g) {
+    float omu = max0(1.0 - nu);
+    return (isotropic_phase * (1.0 - g * g)) / phase_denom_1d5(g, omu);
+}
+
+float draine_phase_safe(float nu, float g, float alpha) {
+    float gg = g * g;
+    float omu = max0(1.0 - nu);
+    float norm = 1.0 + alpha * (1.0 + 2.0 * gg) * rcp(3.0);
+    return isotropic_phase * (1.0 - gg) * (1.0 + alpha * nu * nu)
+        / (norm * phase_denom_1d5(g, omu));
+}
+
+// Normalized HG + Draine blend (sr^-1). Peak clamp emulates solar-disc angular
+// convolution and prevents sub-pixel temporal aliasing / FP16 overflow.
+float mie_hg_draine_phase(float nu, vec4 params, float peak_clamp) {
+    float p_hg = henyey_greenstein_phase_safe(nu, params.x);
+    float p_d = draine_phase_safe(nu, params.y, params.z);
+    return min(mix(p_hg, p_d, params.w), peak_clamp);
+}
+
 #endif // INCLUDE_UTILITY_PHASE_FUNCTIONS

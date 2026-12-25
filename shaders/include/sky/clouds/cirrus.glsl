@@ -18,32 +18,39 @@ float clouds_cirrus_density(vec2 coord, float altitude_fraction) {
 
     float height_shaping = 1.0 - abs(1.0 - 2.0 * altitude_fraction);
 
-    // Cirrus
+    // Cirrus & Cirrus uncinus (hooked wind-shear mares'-tails filaments)
+    vec2 ice_flags = clouds_unpack_org_ice(clouds_params).zw;
+    float uncinus = ice_flags.x;
+    float veil_amt = ice_flags.y * CLOUDS_CIRRUS_COVERAGE;
 
     float density_cirrus = 0.0;
-    if (clouds_params.high_and_rays.x > eps) {
+    if (clouds_params.high_and_rays.x > eps || veil_amt > eps) {
+        const vec2 ci_along = vec2(cos(wind_angle), sin(wind_angle));
+        vec2 streak_coord = coord - (0.48 * uncinus) * ci_along * dot(coord, ci_along);
+        float curl_mul = CLOUDS_CIRRUS_CURL_STRENGTH * (1.0 + 0.65 * uncinus);
+
         density_cirrus = 0.7
                 * texture(
                       noisetex,
-                      (0.000001 / CLOUDS_CIRRUS_SIZE) * coord
-                          + (0.004 * CLOUDS_CIRRUS_CURL_STRENGTH) * curl
+                      (0.000001 / CLOUDS_CIRRUS_SIZE) * streak_coord
+                          + (0.004 * curl_mul) * curl
                 )
                       .x
             + 0.3
                 * texture(
                       noisetex,
-                      (0.000008 / CLOUDS_CIRRUS_SIZE) * coord
-                          + (0.008 * CLOUDS_CIRRUS_CURL_STRENGTH) * curl
+                      (0.000008 / CLOUDS_CIRRUS_SIZE) * streak_coord
+                          + (0.008 * curl_mul) * curl
                 )
                       .x;
         density_cirrus
-            = linear_step(0.7 - clouds_params.high_and_rays.x, 1.0, density_cirrus);
+            = linear_step(0.68 - clouds_params.high_and_rays.x, 1.0, density_cirrus);
 
-        vec2 detail_coord = coord;
+        vec2 detail_coord = streak_coord;
 
         float detail_amplitude = 0.2;
         float detail_frequency = 0.00002;
-        float curl_strength = 0.1 * CLOUDS_CIRRUS_CURL_STRENGTH;
+        float curl_strength = 0.1 * curl_mul;
 
         for (int i = 0; i < 4; ++i) {
             float detail
@@ -62,9 +69,23 @@ float clouds_cirrus_density(vec2 coord, float altitude_fraction) {
             detail_coord += 0.3 * wind_velocity * world_age;
         }
 
-        density_cirrus = mix(1.0, 0.75, day_factor) * cube(max0(density_cirrus))
+        density_cirrus = mix(1.0, 0.78, day_factor) * cube(max0(density_cirrus))
             * sqr(height_shaping) * smoothstep(0.0, 0.08, clouds_params.high_and_rays.x)
             * CLOUDS_CIRRUS_DENSITY;
+
+        // High silky cirrostratus veil (Nubis Evolved p.65): calibrated to
+        // cirrus density units (~0.005-0.015 -> translucent tau ~ 0.15-0.45).
+        if (veil_amt > eps) {
+            float v_macro = textureLod(
+                noisetex, (0.0000008 / CLOUDS_CIRRUS_SIZE) * coord + 0.31, 0.0
+            ).y;
+            float v_fibre = textureLod(
+                noisetex, (0.000007 / CLOUDS_CIRRUS_SIZE) * streak_coord + 0.006 * curl, 0.0
+            ).x;
+            float veil = veil_amt * 0.0085 * smoothstep(0.28, 0.80, v_macro)
+                * (0.70 + 0.60 * v_fibre) * height_shaping * CLOUDS_CIRRUS_DENSITY;
+            density_cirrus += veil;
+        }
     }
 
     // Cirrocumulus. Stretch ice patches along the wind, then use each
@@ -154,45 +175,27 @@ vec2 clouds_cirrus_scattering(
     float density,
     float view_transmittance,
     float light_optical_depth,
-    float cos_theta
+    float cos_theta,
+    float halo_strength
 ) {
-    vec2 scattering = vec2(0.0);
+    float extinct_scale = 1.0
+        + 0.45
+            * max0(
+                smoothstep(0.0, 0.15, abs(sun_dir.y))
+                - smoothstep(0.5, 0.7, clouds_params.high_and_rays.x)
+            );
+    float light_tau = clouds_cirrus_extinction_coeff * extinct_scale * light_optical_depth;
+    vec4 phase_octaves = clouds_phase_ice_octaves(cos_theta, halo_strength);
 
-    float phase = clouds_phase_single(cos_theta);
-    vec3 phase_g = vec3(0.6, 0.9, 0.3);
+    // Physical Wrenninge 4-octave ice scattering (replaces ad-hoc powder=8x)
+    float powder = mix(1.0 - 0.30 * exp(-2.5 * max(light_tau, 0.04)), 1.0, smoothstep(-0.10, 0.50, cos_theta));
+    vec2 dir_sc = clouds_scattering_direct(light_tau, phase_octaves, 1.0, powder);
 
-    float powder_effect = 8.0 * (1.0 - exp(-40.0 * density));
-    powder_effect = mix(powder_effect, 1.0, pow1d5(cos_theta * 0.5 + 0.5));
+    float sky_tau = 0.33 * CLOUDS_CIRRUS_THICKNESS * clouds_cirrus_extinction_coeff * density;
+    float sky_sc = clouds_ambient_transfer(sky_tau, 1.0) * 2.0;
 
-    float scatter_amount = clouds_cirrus_scattering_coeff;
-    float extinct_amount = clouds_cirrus_extinction_coeff
-        * (1.0
-           + 0.5
-               * max0(
-                   smoothstep(0.0, 0.15, abs(sun_dir.y))
-                   - smoothstep(0.5, 0.7, clouds_params.high_and_rays.x)
-               ));
-
-    for (uint i = 0u; i < 4u; ++i) {
-        scattering.x += scatter_amount
-            * exp(-extinct_amount * light_optical_depth) * phase
-            * powder_effect; // direct light
-        scattering.y += scatter_amount
-            * exp(-0.33 * CLOUDS_CIRRUS_THICKNESS * extinct_amount * density)
-            * isotropic_phase; // sky light
-
-        scatter_amount *= 0.5;
-        extinct_amount *= 0.25;
-        phase_g *= 0.5;
-
-        powder_effect = mix(powder_effect, sqrt(powder_effect), 0.5);
-
-        phase = clouds_phase_multi(cos_theta, phase_g);
-    }
-
-    float scattering_integral
-        = (1.0 - view_transmittance) / clouds_cirrus_extinction_coeff;
-    return scattering * scattering_integral;
+    float scattering_integral = 1.0 - view_transmittance;
+    return vec2(dir_sc.x + dir_sc.y, sky_sc) * scattering_integral;
 }
 
 CloudsResult draw_cirrus_clouds(
@@ -202,9 +205,11 @@ CloudsResult draw_cirrus_clouds(
     float distance_to_terrain,
     float dither
 ) {
+    float veil_amt = clouds_unpack_org_ice(clouds_params).w * CLOUDS_CIRRUS_COVERAGE;
     // Early exit if coverage is 0
     if (clouds_params.high_and_rays.x < eps
-        && clouds_params.high_and_rays.y < eps) {
+        && clouds_params.high_and_rays.y < eps
+        && veil_amt < eps) {
         return clouds_not_hit;
     }
 
@@ -252,29 +257,25 @@ CloudsResult draw_cirrus_clouds(
 
     float light_optical_depth
         = clouds_cirrus_optical_depth(sphere_pos, light_dir, dither);
+    float slant = min(rcp(abs(ray_dir.y) + 0.06), 12.0);
     float view_optical_depth = 0.5 * density * clouds_cirrus_extinction_coeff
-        * CLOUDS_CIRRUS_THICKNESS * rcp(abs(ray_dir.y) + eps);
+        * CLOUDS_CIRRUS_THICKNESS * slant;
     float view_transmittance = exp(-view_optical_depth);
 
     vec2 scattering = clouds_cirrus_scattering(
         density,
         view_transmittance,
         light_optical_depth,
-        cos_theta
+        cos_theta,
+        veil_amt
     );
-
-    // Get main light color for this layer
-    float r_sq = dot(sphere_pos, sphere_pos);
-    float rcp_r = inversesqrt(r_sq);
-    float mu = dot(sphere_pos, light_dir) * rcp_r;
 
     vec3 light_color
         = sunlight_color * atmosphere_transmittance(sphere_pos, light_dir)
         * (moonlit ? moon_color : sun_color);
 
-    // Remap the transmittance so that min_transmittance is 0
     vec3 clouds_scattering
-        = scattering.x * light_color + scattering.y * sky_color * 1.41;
+        = scattering.x * light_color + scattering.y * sky_color;
     clouds_scattering = clouds_aerial_perspective(
         clouds_scattering,
         view_transmittance,

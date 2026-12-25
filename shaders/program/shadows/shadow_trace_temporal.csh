@@ -74,6 +74,12 @@ uniform vec3 view_light_dir;
 
 shared vec4 tile_raw[8][8];
 
+bool shadow_material_is_thin_plant(uint material_mask) {
+    return material_mask == 2u || material_mask == 3u || material_mask == 4u
+        || material_mask == 14u || material_mask == 15u
+        || material_mask == 37u || material_mask == 59u;
+}
+
 bool shadow_material_has_sss(uint material_mask, vec4 gbuffer_data_1, bool is_lod) {
     bool has_sss = false;
 #ifdef HARDCODED_SSS
@@ -260,7 +266,7 @@ void main() {
             const float cloud_shadows = 1.0;
 #endif
 
-            bool lit_candidate = cloud_shadows > 1e-4 && (NoL_flat > -0.25 || has_sss);
+            bool lit_candidate = cloud_shadows > 1e-4 && (NoL_flat > 1e-3 || has_sss);
             if (!lit_candidate) {
                 raw_shadow = vec3(0.0);
             } else {
@@ -304,6 +310,7 @@ void main() {
 #ifdef LOD_MOD_ACTIVE
                     float depth_lod = rtgi_lod_depth(texel);
 #endif
+                    bool is_thin_plant = shadow_material_is_thin_plant(material_mask);
                     shadow_distant = get_screen_space_shadows_dithered(
                         uv_screen,
                         position_view,
@@ -312,7 +319,9 @@ void main() {
                         depth_lod,
 #endif
                         light_levels.y,
+                        NoL_flat,
                         has_sss,
+                        is_thin_plant,
                         stbn.b,
                         stbn.rg,
                         sss_depth_distant

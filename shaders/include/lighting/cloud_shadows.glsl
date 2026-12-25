@@ -60,7 +60,7 @@ float get_cloud_shadows_fast(sampler2D cloud_shadow_map, vec3 scene_pos) {
 
 #if defined PROGRAM_PREPARE1 && defined CLOUD_SHADOWS
 #include "/include/sky/clouds/cirrus.glsl"
-#include "/include/sky/clouds/troposphere.glsl"
+#include "/include/sky/clouds/density.glsl"
 
 // Integrate extinction towards the light. Each new segment lies sunward
 // of the last one and attenuates its contribution to the height moment.
@@ -82,33 +82,23 @@ vec2 render_cloud_shadow_map(vec2 uv) {
     origin.y += planet_radius;
 
 #ifdef CLOUDS_VOLUMETRIC
-    if (clouds_params.low_shape.y > eps) {
+    {
         float bottom = troposphere_bottom();
         float depth = troposphere_max_depth();
+        float extinction = troposphere_extinction();
         float first = intersect_sphere(origin, light_dir, bottom).y;
         float last = intersect_sphere(origin, light_dir, bottom + depth).y;
-        float bend = clouds_params.geometry.z / max(depth, 1.0);
         float oblique = clamp(0.32 / max(light_dir.y, 0.05), 1.0, 2.8);
-        int steps = int(round((14.0 + 18.0 * bend) * oblique));
+        int steps = int(round(16.0 * oblique));
         vec3 local_origin = origin - vec3(0.0, bottom, 0.0);
-        float start = first;
+        float ds = (last - first) / float(steps);
         for (int i = 0; i < steps && shadow.x > 0.005; ++i) {
-            float u = float(i + 1) / float(steps);
-            float end = mix(first, last, u * (1.0 + bend * (u - 1.0)));
-            vec3 local_pos = local_origin + light_dir * (0.5 * (start + end));
-            float height = troposphere_height(local_pos);
-            vec2 shear, col;
-            if (!troposphere_is_empty(local_pos, height, shear, col)) {
-                // The empty-space test already sampled this exact column.
-                float density = clouds_troposphere_density_fast(
-                    local_pos, height, shear, col, troposphere_base_sample(local_pos.xz)
-                );
-                if (density > eps) {
-                    float tau_step = density * clouds_params.optics.x * (end - start);
-                    cloud_shadow_step(shadow, tau_step, (bottom - planet_radius) + height);
-                }
+            vec3 local_pos = local_origin + light_dir * (first + ds * (float(i) + 0.5));
+            float density = sample_cloud_density(local_pos, 0.0);
+            if (density > eps) {
+                float height = troposphere_height(local_pos);
+                cloud_shadow_step(shadow, density * extinction * ds, (bottom - planet_radius) + height);
             }
-            start = end;
         }
     }
 #endif

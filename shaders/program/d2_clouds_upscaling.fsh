@@ -196,6 +196,7 @@ void sample_cloud_neighborhood(
     ivec2 center,
     ivec2 max_texel,
     vec4 ref_sample,
+    float grazing,
     out vec4 box_min,
     out vec4 box_max,
     out vec4 spatial_smooth
@@ -207,6 +208,10 @@ void sample_cloud_neighborhood(
     vec4 blur_sum = vec4(0.0);
     float blur_wsum = 0.0;
     float count = 0.0;
+    float ref_luma = dot(ref_sample.rgb, vec3(0.2627, 0.6780, 0.0593));
+    // Low-sun jitter creates sparse bright samples even at constant opacity.
+    // A symmetric relative difference keeps bright and dark taps reciprocal.
+    float luma_scale = mix(7.5, 1.5, grazing);
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             ivec2 tap = clamp(center + ivec2(x, y), ivec2(0), max_texel);
@@ -222,9 +227,12 @@ void sample_cloud_neighborhood(
 
             float w_s = (x == 0 && y == 0)
                 ? 1.0
-                : ((x == 0 || y == 0) ? 0.80 : 0.55);
+                : ((x == 0 || y == 0) ? 0.65 : 0.35);
             float da = v.a - ref_sample.a;
-            float w = w_s * exp(-da * da * 10.0);
+            float tap_luma = dot(v.rgb, vec3(0.2627, 0.6780, 0.0593));
+            float dl = (tap_luma - ref_luma) / (0.12 + 0.5 * (tap_luma + ref_luma));
+            float range_w = exp(-dl * dl * luma_scale);
+            float w = w_s * exp(-da * da * 14.0) * mix(range_w, 1.0, 0.32 * grazing);
             blur_sum += v * w;
             blur_wsum += w;
         }
@@ -395,12 +403,13 @@ void main() {
     // Replace history on disocclusion using transmittance-aware 3x3 smoothing
     // so fast camera turns and newly revealed sky edges never flash 1-spp grain.
     vec4 box_min, box_max, spatial_smooth;
-    bool need_neighborhood = disocclusion || !still
+    float grazing = 1.0 - smoothstep(0.10, 0.25, abs(light_dir.y));
+    bool need_neighborhood = disocclusion || !still || (fresh && grazing > 0.0)
         || (fresh && max0(history_data.y) < float(checkerboard_area * 3));
     vec4 raw_fresh = fresh ? max0(texelFetch(colortex9, src_texel, 0)) : current;
     if (need_neighborhood) {
         sample_cloud_neighborhood(
-            src_texel, src_max_texel, current, box_min, box_max, spatial_smooth
+            src_texel, src_max_texel, current, grazing, box_min, box_max, spatial_smooth
         );
     } else {
         spatial_smooth = raw_fresh;
@@ -446,15 +455,18 @@ void main() {
         history_weight = 1.0 - rcp(base_samples + samples + 1.0);
     }
 
-    // Anti-smear temporal reconstruction with temporary edge-aware prefilter
-    // on disocclusion, fast turns, and early refill (0% blur once settled).
+    // Gentle edge-preserving prefilter only on disocclusion or initial refill
+    // (removed permanent low-sun 3x3 blur now that 1-spp noise is suppressed).
     float early_blur = disocclusion
-        ? 1.0
-        : (0.90 * (1.0 - smoothstep(
-               float(checkerboard_area),
-               float(checkerboard_area * 3),
+        ? 0.45
+        : (0.25 * (1.0 - smoothstep(
+               0.0,
+               float(checkerboard_area * 2),
                moving_age
            )));
+    if (fresh && grazing > 0.0) {
+        raw_fresh.rgb = mix(raw_fresh.rgb, clamp(raw_fresh.rgb, box_min.rgb, box_max.rgb), 0.5 * grazing);
+    }
     vec4 fresh_sample = mix(raw_fresh, spatial_smooth, early_blur);
     if (!disocclusion && !still) {
         vec2 motion = (previous_uv - uv) * view_res * taau_render_scale;
@@ -463,7 +475,7 @@ void main() {
         vec4 clamped_history = clamp(history, box_min, box_max);
         history = mix(history, clamped_history, clamp_strength);
 
-        float turn_blur = 0.72 * smoothstep(0.75, 8.0, pixel_shift);
+        float turn_blur = 0.15 * smoothstep(2.0, 12.0, pixel_shift);
         fresh_sample = mix(raw_fresh, spatial_smooth, max(early_blur, turn_blur));
 
         if (fresh) {

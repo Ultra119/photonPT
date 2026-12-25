@@ -1,6 +1,7 @@
 #if !defined INCLUDE_SKY_CLOUDS
 #define INCLUDE_SKY_CLOUDS
 
+#include "clouds/altocumulus.glsl"
 #include "clouds/cirrus.glsl"
 #include "clouds/noctilucent.glsl"
 #include "clouds/troposphere.glsl"
@@ -27,12 +28,26 @@ CloudsResult draw_clouds(
     );
     if (result.transmittance < 1e-3 && r < troposphere_bottom()
         && length(air_viewer_pos + ray_dir * result.apparent_distance)
-            < clouds_cirrus_radius) {
+            < clouds_altocumulus_radius) {
         return result;
     }
 #endif
 
 #ifdef CLOUDS_CIRRUS
+    CloudsResult result_ac = draw_altocumulus_clouds(
+        air_viewer_pos,
+        ray_dir,
+        clear_sky,
+        distance_to_terrain,
+        dither
+    );
+    result = blend_layers(result, result_ac);
+    if (result.transmittance < 1e-3 && r < clouds_cirrus_radius
+        && length(air_viewer_pos + ray_dir * result.apparent_distance)
+            < clouds_cirrus_radius) {
+        return result;
+    }
+
     CloudsResult result_ci = draw_cirrus_clouds(
         air_viewer_pos,
         ray_dir,
