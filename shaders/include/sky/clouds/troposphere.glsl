@@ -68,15 +68,25 @@ void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux) {
 #endif
 }
 
-// Smooth physical fallback beyond the 28 km coarse clipmap or on billow protrusions.
-// Uses active scatter_depth_m and Van de Hulst similarity attenuation for natural distant clouds.
-vec2 cloud_horizon_incident_fallback(float h, float scatter_depth_m, vec3 light, float sun_tau) {
-    float hf = clamp(h / max(scatter_depth_m, 1.0), 0.0, 1.0);
-    float sky_fb = mix(0.30, 0.92, pow(hf, 0.65));
+// Smooth physical two-stream fallback beyond the 48 km coarse clipmap or on billow protrusions.
+// Uses actual local cloud-column height fraction `local_h` (so shallow clouds at 25+ km are never
+// treated as bases of a 3.5 km tower) plus a conservative top-down vertical diffusion floor so
+// shadowed distant clouds (large grazing sun_tau) never collapse into black shadows.
+vec2 cloud_horizon_incident_fallback(float local_h, float h_m, float scatter_depth_m, vec3 light, float sun_tau) {
+    float lh = clamp01(local_h);
+    float hf = clamp(h_m / max(scatter_depth_m, 1.0), 0.0, 1.0);
+    // Blend actual local column height with global height for smooth vertical stratification
+    float h_eff = mix(lh, max(lh, hf), 0.25);
+    float sky_fb = mix(0.38, 0.92, pow(h_eff, 0.62));
+
     float tau_sim = sun_tau * 0.1567;
-    float ms_atten = 0.60 * exp(-tau_sim) + 0.40 * exp(-0.24 * tau_sim);
-    float sun_elev = mix(0.42, 1.12, max0(light.y));
-    float multi_fb = mix(0.34, 0.86, hf) * ms_atten * sun_elev;
+    float ms_direct = 0.52 * exp(-tau_sim) + 0.48 * exp(-0.18 * tau_sim);
+    // Conservative top-down vertical diffusion (albedo = 0.9999): sunlight entering the cloud top
+    // illuminates shadowed flanks and bases even when the grazing direct sun ray hits upwind clouds.
+    float vert_diff = mix(0.42, 0.88, pow(h_eff, 0.70));
+    float ms_eff = mix(0.54 * vert_diff, 1.0, ms_direct);
+    float sun_elev = mix(0.48, 0.84, pow(max0(light.y), 0.68));
+    float multi_fb = mix(0.42, 0.84, h_eff) * ms_eff * sun_elev;
     return vec2(multi_fb, sky_fb);
 }
 
@@ -160,6 +170,7 @@ vec3 cloud_source_weights(
     vec3 dir,
     float jitter,
     float cam_dist,
+    float local_h,
     vec2 fine_origin,
     vec2 coarse_origin,
     float scatter_depth_m,
@@ -167,7 +178,7 @@ vec3 cloud_source_weights(
 ) {
     float sun_tau = cloud_sun_depth(pos, light, jitter, cam_dist);
     float h = troposphere_height(pos);
-    vec2 inc_fb = cloud_horizon_incident_fallback(h, scatter_depth_m, light, sun_tau);
+    vec2 inc_fb = cloud_horizon_incident_fallback(local_h, h, scatter_depth_m, light, sun_tau);
 
     vec2 incident = inc_fb;
 #ifdef CLOUD_HAS_LIGHT_VOLUME
@@ -303,7 +314,8 @@ CloudsResult draw_troposphere_clouds(
         float ds = min(min(coarse, skin + 0.006 * cam_dist), span - t);
         float sample_t = t + dither * ds;
         vec3 pos = origin + dir * sample_t;
-        float density = cloud_view_density(pos, sample_t, interval.x + sample_t);
+        float local_h;
+        float density = cloud_view_density_h(pos, sample_t, interval.x + sample_t, local_h);
         t += ds;
         if (density <= 0.0) {
             if (++empty >= 2) fine = false;
@@ -312,7 +324,7 @@ CloudsResult draw_troposphere_clouds(
         empty = 0;
         float jitter = fract(light_dither.x + float(i) * 0.75487766);
         vec3 weights = cloud_source_weights(
-            pos, light, phase, dir, jitter, interval.x + sample_t,
+            pos, light, phase, dir, jitter, interval.x + sample_t, local_h,
             fine_origin, coarse_origin, scatter_depth_m, z_pow
         );
         integrate_cloud_step(integral, density, extinction, sample_t, ds, weights);

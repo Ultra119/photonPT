@@ -79,11 +79,15 @@ float troposphere_scatter_depth() {
     float layer_span = troposphere_layer_span();
     vec4 hzd_ndf = clouds_unpack_hzd_ndf(clouds_params);
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
-    float max_h_bound = clamp(hzd_shape.x + 0.75 * hzd_shape.y, 0.15, 1.0);
-    float max_top_type = clamp(1.0 + hzd_ndf.z, 0.0, 1.0);
+    float spatial_mix = clamp01(clouds_params.convection.z);
+    float eff_max_h = mix(hzd_shape.x, max(hzd_shape.x, 1.0), spatial_mix);
+    float eff_table_cu = mix(hzd_shape.w, max(hzd_shape.w, 0.72), spatial_mix);
+    float eff_type_bias = mix(hzd_ndf.z, max(hzd_ndf.z, 0.25), spatial_mix);
+    float max_h_bound = clamp(eff_max_h + 0.75 * hzd_shape.y, 0.15, 1.0);
+    float max_top_type = clamp(1.0 + eff_type_bias, 0.0, 1.0);
     float u_top_max = max_top_type < 0.5
         ? mix(0.14, 0.27, max_top_type * 2.0)
-        : mix(0.27, hzd_shape.w, max_top_type * 2.0 - 1.0);
+        : mix(0.27, eff_table_cu, max_top_type * 2.0 - 1.0);
     float lut_top = clamp(0.18 + 0.85 * u_top_max, 0.28, 1.0);
     return clamp(max_h_bound * lut_top * layer_span * 1.18, 550.0, max_depth);
 #endif
@@ -135,17 +139,24 @@ struct CloudNdf {
     float bottom_type;
     float min_h;
     float max_h;
+    float h_from_cov;
+    float table_cu;
 };
 
 CloudNdf sample_cloud_ndf(vec2 world_xz, vec4 hzd_shape) {
     vec2 w = sample_cloud_weather_world(world_xz);
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
-    vec2 adv = (world_xz - 0.5 * clouds_wind * world_age) / (5333.0 * size);
+    vec2 adv_m = world_xz - 0.5 * clouds_wind * world_age;
+    vec2 adv = adv_m / (5333.0 * size);
     float n_bot = cf_pfbm(adv + vec2(3.7, 11.3), 2, 911u);
     float n_min = cf_pfbm(adv + vec2(17.1, 5.9), 2, 947u);
     float n_max = cf_pfbm(adv + vec2(29.3, 13.7), 2, 991u);
 
-    float preset_max_h = hzd_shape.x;
+    // Mesoscale ~24 km spatial vertical shape matches the 2D zone in coverage_map.glsl
+    vec3 zone_hft = sample_cloud_spatial_shape(
+        adv_m, size, vec3(hzd_shape.x, hzd_shape.z, hzd_shape.w), clamp01(clouds_params.convection.z)
+    );
+    float preset_max_h = zone_hft.x;
     float h_var = hzd_shape.y;
 
     CloudNdf n;
@@ -157,6 +168,8 @@ CloudNdf sample_cloud_ndf(vec2 world_xz, vec4 hzd_shape) {
     // HZD NDF heights: minHeight=0 + h_var*fBm, maxHeight=preset_max_h + h_var*fBm
     n.min_h = clamp(h_var * n_min, 0.0, 0.25);
     n.max_h = max(clamp(preset_max_h + h_var * n_max, 0.0, 1.0), min(n.min_h + 0.05, 1.0));
+    n.h_from_cov = zone_hft.y;
+    n.table_cu = zone_hft.z;
     return n;
 }
 
@@ -349,11 +362,11 @@ float hzd_coarse_eval(
 vec2 hzd_belly_probe(vec2 world_xz, float layer_span, vec4 hzd_shape, float size) {
     CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
     float bottom_m = n.min_h * layer_span;
-    float top_m = hzd_column_top(bottom_m, n.max_h * layer_span, n.coverage, hzd_shape.z);
+    float top_m = hzd_column_top(bottom_m, n.max_h * layer_span, n.coverage, n.h_from_cov);
     const float hb = 0.09;
     float alt_b = bottom_m + hb * max(top_m - bottom_m, 1.0);
     if (n.coverage <= 0.02) return vec2(0.0, alt_b);
-    float g = hzd_height_gradient(n.top_type, n.bottom_type, hzd_shape.w, hb, hb, 0.0);
+    float g = hzd_height_gradient(n.top_type, n.bottom_type, n.table_cu, hb, hb, 0.0);
     if (g <= 0.01) return vec2(0.0, alt_b);
     vec2 drift = clouds_wind * world_age;
     vec2 q_xz = world_xz - clouds_wind_dir * (hb * 450.0) - drift;
@@ -410,7 +423,9 @@ float hzd_fractus_density(vec2 world_xz, float h_m, float ray_dist, float layer_
 // Main tropospheric density: Guerrilla HZD/NDF 3D base + preserved b22b8fe Nubis^3/LES surface.
 //   with_detail = false -> HZD trilinear base + matched mean N3 (cloud_scatter.csh & deep sun taps)
 //   with_detail = true  -> HZD tricubic base + full Nubis^3 + P2.5d Edge Character + F1 Fractus
-float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detail) {
+//   out_local_h         -> actual local cloud-column height fraction [0..1] (zero extra cost!)
+float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_detail, out float out_local_h) {
+    out_local_h = 0.0;
     float max_depth = troposphere_max_depth();
     if (h_m <= 0.0 || h_m >= max_depth) return 0.0;
 
@@ -419,28 +434,10 @@ float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detai
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
     CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
 
-    // H5 Horizon Ring (HZD s45, 18..48 km): respects preset coverageBias & typeBias
-    // Applied only on distant view rays (never affects cloud_scatter.csh or Suite.verify).
-#if !defined PROGRAM_PREPARE1 && !defined PROGRAM_DEFERRED0 && !defined CLOUD_PASS
-    if (ray_dist > 18000.0) {
-        float base_alt = max(troposphere_bottom() - cloud_planet_radius, 500.0);
-        float eye_alt = max((eyeAltitude - SEA_LEVEL) * CLOUDS_SCALE, 0.0);
-        float ring_on = 1.0 - clamp((eye_alt - 0.5 * base_alt) / max(0.5 * base_alt, 1.0), 0.0, 1.0);
-        if (ring_on > 0.0) {
-            vec4 hzd_ndf = clouds_unpack_hzd_ndf(clouds_params);
-            float rw = clamp((ray_dist - 18000.0) / 30000.0, 0.0, 1.0) * ring_on;
-            float ring_cov = clamp(0.30 + hzd_ndf.y, 0.02, 0.95);
-            float ring_type = clamp(0.85 + hzd_ndf.z, 0.0, 1.0);
-            n.coverage = mix(n.coverage, ring_cov, rw * 0.65);
-            n.top_type = mix(n.top_type, ring_type, rw * 0.55);
-        }
-    }
-#endif
-
     float bottom_m = n.min_h * layer_span;
     float base_top_m = n.max_h * layer_span;
     float cov_eff = n.coverage;
-    float top_m = hzd_column_top(bottom_m, base_top_m, cov_eff, hzd_shape.z);
+    float top_m = hzd_column_top(bottom_m, base_top_m, cov_eff, n.h_from_cov);
 
     // STORM_PRESET: storm columns rise to max_depth with cheap 4-tap downwind anvil plate
     // while surrounding non-storm clouds keep their normal base_top_m heights.
@@ -470,7 +467,7 @@ float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detai
     float P = 0.0;
     float h = 0.0;
     vec4 A = vec4(0.5);
-    float table_cu = hzd_shape.w;
+    float table_cu = n.table_cu;
 
     if (cov_eff > 0.008 && h_m < top_m) {
         bool use_cubic = with_detail && ray_dist > 0.0 && ray_dist < 24000.0;
@@ -479,10 +476,12 @@ float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detai
 
     if (P <= 0.004) {
         if (with_detail) {
+            out_local_h = 0.08;
             return hzd_fractus_density(world_xz, h_m, ray_dist, layer_span, hzd_shape, size);
         }
         return 0.0;
     }
+    out_local_h = clamp(h, 0.0, 1.0);
 
     // =========================================================================
     // Preserved b22b8fe Nubis^3 surface, edges & UCLA-LES adiabatic LWC curve
@@ -569,6 +568,11 @@ float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detai
     return lwc;
 }
 
+float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detail) {
+    float dummy_h;
+    return n3_density_world_h(world_xz, h_m, ray_dist, with_detail, dummy_h);
+}
+
 // Fast conservative 1-fetch 3D empty check (tests footprint + conservative upper ceiling)
 bool cloud_column_is_empty(vec3 pos) {
     float h = troposphere_height(pos);
@@ -576,12 +580,14 @@ bool cloud_column_is_empty(vec3 pos) {
     if (h <= 0.0 || h >= max_depth) return true;
     // Storm downwind anvil plates can overhang clear lower columns; stay conservative in storms
     if (clouds_params.convection.y > 0.02) return false;
-    // H5 Horizon Ring may raise coverage beyond 18 km, so stay conservative past 17.5 km
-    if (dot(pos.xz, pos.xz) >= 17500.0 * 17500.0) return false;
+    float spatial_mix = clamp01(clouds_params.convection.z);
+    // Completely clear / upper-layers-only days have strictly 0 lower volumetric clouds
+    if (clouds_params.low_shape.y <= 0.001 && spatial_mix <= 0.001) return true;
 
     float layer_span = troposphere_layer_span();
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
-    float max_h_bound = clamp(hzd_shape.x + 0.80 * hzd_shape.y, 0.05, 1.0);
+    float eff_max_h = mix(hzd_shape.x, max(hzd_shape.x, 1.0), spatial_mix);
+    float max_h_bound = clamp(eff_max_h + 0.80 * hzd_shape.y, 0.05, 1.0);
     if (h >= max_h_bound * layer_span + 40.0) return true;
 
     vec2 world_xz = troposphere_world_xz(pos);
@@ -594,10 +600,11 @@ bool cloud_column_is_empty(vec3 pos) {
     }
     vec2 w = sample_cloud_weather_world(world_xz);
     if (w.x <= 0.008) return true;
-    // Strictly conservative upper bound matching hzd_column_top(bottom, top, cov, hfc)
-    // (bottom = max possible min_h so thin-edge columns are never prematurely skipped).
+    // Strictly conservative upper bound matching hzd_column_top(bottom, top, cov, hfc):
+    // smaller h_from_cov gives a higher top_bound, so take min over active spatial zones.
+    float min_hfc = mix(hzd_shape.z, min(hzd_shape.z, 0.40), spatial_mix);
     float max_min_h = min(0.80 * hzd_shape.y, 0.25);
-    float top_bound = hzd_column_top(max_min_h * layer_span, max_h_bound * layer_span, w.x, hzd_shape.z);
+    float top_bound = hzd_column_top(max_min_h * layer_span, max_h_bound * layer_span, w.x, min_hfc);
     return h >= top_bound + 60.0;
 }
 #endif
@@ -634,11 +641,33 @@ float sample_cloud_density(vec3 pos, float ray_dist) {
 #endif
 }
 
-float cloud_view_density(vec3 pos, float t, float cam_dist) {
+float cloud_view_density_h(vec3 pos, float t, float cam_dist, out float local_h) {
+    local_h = 0.5;
     const float limit = CLOUDS_VOLUMETRIC_DISTANCE;
     float fade = 1.0 - smoothstep(0.58 * limit, limit, t);
     if (fade <= 0.0) return 0.0;
-    return sample_cloud_density(pos, cam_dist) * fade;
+    float depth = troposphere_max_depth();
+    float h = troposphere_height(pos);
+    if (h <= 0.0 || h >= depth) return 0.0;
+#ifdef CLOUDS_PHASE1_LES
+    local_h = clamp(h / max(depth, 1.0), 0.0, 1.0);
+    return textureLod(les_water_tex, troposphere_water_coord(pos, h), 0.0).r * fade;
+#else
+    vec2 world_xz = troposphere_world_xz(pos);
+#if defined PROGRAM_DEFERRED0
+    return n3_density_world_h(world_xz, h, 4000.0, false, local_h) * fade;
+#elif defined PROGRAM_PREPARE1
+    return n3_density_world_h(world_xz, h, 3000.0, false, local_h) * fade;
+#else
+    bool detail = cam_dist > 0.0 && cam_dist < 28000.0;
+    return n3_density_world_h(world_xz, h, detail ? cam_dist : 2000.0, detail, local_h) * fade;
+#endif
+#endif
+}
+
+float cloud_view_density(vec3 pos, float t, float cam_dist) {
+    float dummy_h;
+    return cloud_view_density_h(pos, t, cam_dist, dummy_h);
 }
 
 vec2 troposphere_view_interval(vec3 eye, vec3 dir) {

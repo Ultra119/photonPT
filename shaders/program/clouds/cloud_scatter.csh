@@ -233,7 +233,10 @@ void main() {
             }
         }
     }
-    store_voxel(id, vec4(b, 0.0, 0.5, 1.0) * water, vec4(0.0));
+    // Conservative cold-start seed near two-stream equilibrium (speeds up deep storm convergence)
+    float init_ms = mix(0.28, 0.72, uv.z) * mix(0.45, 1.0, max0(light.y));
+    float init_sky = mix(0.32, 0.88, uv.z);
+    store_voxel(id, vec4(b, init_ms, init_sky, 1.0) * water, vec4(0.0));
 
 #elif CLOUD_PASS == 9
     // Fine 128x128x28 init: compute fine beam and world-aligned trilinear seed from coarse in A
@@ -253,7 +256,10 @@ void main() {
         float inv_a = water / cf.a;
         store_voxel(id, vec4(b * water, cf.y * inv_a, cf.z * inv_a, water), cm * inv_a);
     } else {
-        store_voxel(id, vec4(b, 0.0, 0.5, 1.0) * water, vec4(0.0));
+        // Conservative cold-start seed near two-stream equilibrium (speeds up deep storm convergence)
+    float init_ms = mix(0.28, 0.72, uv.z) * mix(0.45, 1.0, max0(light.y));
+    float init_sky = mix(0.32, 0.88, uv.z);
+    store_voxel(id, vec4(b, init_ms, init_sky, 1.0) * water, vec4(0.0));
     }
 
 #else
@@ -313,25 +319,39 @@ void main() {
         float ds = base_step;
         float tr = 1.0;
         vec2 sum = vec2(0.0);
+        int exit_type = 0; // 0: steps exhausted inside cloud, 1: top sky, -1: bottom ground, 2: horiz edge
         for (int k = 0; k < MARCH_STEPS && tr > 0.015; ++k) {
             float dist = t + 0.5 * ds;
             float qh = h + dir.z * dist;
-            if (qh <= 0.0 || qh >= depth_m) break;
+            if (qh >= depth_m) {
+                exit_type = 1;
+                break;
+            }
+            if (qh <= 0.0) {
+                exit_type = -1;
+                break;
+            }
             vec2 qxz = world_xz + dir.xy * dist;
             float quz = cloud_height_to_u(qh, depth_m, z_pow);
             vec4 src, m;
 #if CLOUD_PASS <= 8
             vec2 cuv = (qxz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5;
-            if (any(lessThan(cuv, vec2(0.0))) || any(greaterThan(cuv, vec2(1.0)))) break;
+            if (any(lessThan(cuv, vec2(0.0))) || any(greaterThan(cuv, vec2(1.0)))) {
+                exit_type = 2;
+                break;
+            }
             sample_coarse_clamped(SRC_SAMPLER, vec3(cuv, quz), src, m);
 #else
             vec2 fuv = (qxz - fine_origin) / CLOUD_FINE_EXTENT + 0.5;
             if (all(greaterThanEqual(fuv, vec2(0.0))) && all(lessThanEqual(fuv, vec2(1.0)))) {
                 sample_fine_clamped(SRC_SAMPLER, vec3(fuv, quz), src, m);
             } else {
-                // Seamless outer scattering: fine boundary rays continue into the 28 km coarse SSBO.
+                // Seamless outer scattering: fine boundary rays continue into the 48 km coarse SSBO.
                 vec2 cuv = (qxz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5;
-                if (any(lessThan(cuv, vec2(0.0))) || any(greaterThan(cuv, vec2(1.0)))) break;
+                if (any(lessThan(cuv, vec2(0.0))) || any(greaterThan(cuv, vec2(1.0)))) {
+                    exit_type = 2;
+                    break;
+                }
                 sample_coarse_ssbo_nearest(vec3(cuv, quz), src, m);
             }
 #endif
@@ -345,9 +365,22 @@ void main() {
             t += ds;
             ds *= STEP_GROWTH;
         }
-        // Smooth spherical-horizon sky wrap instead of a hard step at z = 0:
-        // prevents abrupt, overly harsh dark base bands where grazing rays escape to bright horizon sky.
-        sum.y += tr * smoothstep(-0.12, 0.12, z);
+        if (tr > 1e-4) {
+            if (exit_type == 1) {
+                // Ray escaped cleanly through the top of the cloud shell into upper sky
+                sum.y += tr;
+            } else if (exit_type == -1) {
+                // Ray escaped cleanly through the cloud base toward ground / bright horizon sky
+                sum.y += tr * smoothstep(-0.12, 0.12, z);
+            } else {
+                // Energy-conserving diffusion closure when a ray terminates inside a thick deck
+                // or at the horizontal clipmap boundary (prevents dark energy leak in storms/bases).
+                float sky_wrap = smoothstep(-0.12, 0.12, z);
+                vec2 self_src = vec2(self.x * phase + self.y, self.z) / max(water, 1e-6);
+                float closure_w = (exit_type == 0) ? 0.84 : 0.66;
+                sum += tr * mix(vec2(0.0, sky_wrap), self_src, closure_w);
+            }
+        }
         total += sum;
         flux += vec4(dir * sum.x, z * sum.y);
     }

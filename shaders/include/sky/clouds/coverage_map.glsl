@@ -83,8 +83,201 @@ float clouds_storm_mask(vec2 world_xz) {
     return smoothstep(0.58, 0.86, cb_n);
 }
 
+// Mesoscale ~24 km spatial weather cell grid (rotated 33 deg + organic C2 Perlin warp).
+// Shared identically between coverage_map.glsl (2D weather field) and density.glsl (3D heights).
+vec4 cloud_zone_cell_weights(vec2 adv, float size, out ivec2 c00) {
+    const mat2 zone_rot = mat2(0.84, -0.54, 0.54, 0.84);
+    vec2 zp = (zone_rot * adv) / (24000.0 * size);
+    vec2 zw = vec2(
+        cf_perlin2(zp * 0.85 + vec2(4.1, 13.7), 1511u),
+        cf_perlin2(zp * 0.85 + vec2(19.3, 2.9), 1523u)
+    );
+    vec2 zc = zp + 0.34 * zw;
+    c00 = ivec2(floor(zc));
+    vec2 f = fract(zc);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return vec4(
+        (1.0 - u.x) * (1.0 - u.y),
+        u.x * (1.0 - u.y),
+        (1.0 - u.x) * u.y,
+        u.x * u.y
+    );
+}
+
+// Corner archetype selector for mesoscale ~24 km spatial weather cells:
+//   0 = clear-sky window, 1 = day's dominant regime, 2 = gathered cumulus banks,
+//   3 = towering massifs, 4 = A3 cloud streets, 5 = B2/B3 stratocumulus undulatus,
+//   6 = scattered cellular cumulus.
+int cloud_zone_corner_id(ivec2 cell) {
+    float r = float(cf_hash_u(cell, 1543u)) * (1.0 / 4294967295.0);
+    if (r < 0.22) return 0;
+    if (r < 0.50) return 1;
+    if (r < 0.60) return 2;
+    if (r < 0.70) return 3;
+    if (r < 0.80) return 4;
+    if (r < 0.90) return 5;
+    return 6;
+}
+
+// Corner vertical-shape tuple (max_h, h_from_cov, table_cu) for a mesoscale cell corner.
+vec3 cloud_zone_corner_shape(ivec2 cell, vec3 base_hft) {
+    int id = cloud_zone_corner_id(cell);
+    if (id <= 1) return base_hft;
+    if (id == 2) return vec3(0.88, 0.42, 0.50); // gathered cumulus banks
+    if (id == 3) return vec3(1.00, 0.45, 0.72); // towering convection
+    if (id == 4) return vec3(0.62, 0.45, 0.50); // A3 cloud streets
+    if (id == 5) return vec3(0.46, 0.40, 0.40); // B2/B3 stratocumulus undulatus
+    return vec3(0.68, 0.80, 0.52);              // scattered cellular cumulus
+}
+
+// Lightweight 4-corner mesoscale vertical shape lookup for density.glsl (0 texture fetches).
+vec3 sample_cloud_spatial_shape(vec2 adv, float size, vec3 base_hft, float spatial_mix) {
+    if (spatial_mix <= 0.005) return base_hft;
+    ivec2 c00;
+    vec4 w = cloud_zone_cell_weights(adv, size, c00);
+    vec3 s = w.x * cloud_zone_corner_shape(c00, base_hft)
+           + w.y * cloud_zone_corner_shape(c00 + ivec2(1, 0), base_hft)
+           + w.z * cloud_zone_corner_shape(c00 + ivec2(0, 1), base_hft)
+           + w.w * cloud_zone_corner_shape(c00 + ivec2(1, 1), base_hft);
+    return mix(base_hft, s, spatial_mix);
+}
+
+// Strictly constant-scale Guerrilla N17 evaluator:
+// stretch_c and bank_scale_c MUST be spatially constant (uniform or compile-time constants)
+// so dividing world coordinates never induces phase shearing at large world_xz / world_age.
+vec2 clouds_eval_n17_const(
+    vec2 adv,
+    vec2 drift,
+    vec2 wd,
+    vec2 side,
+    float size,
+    float cell_n,
+    float stretch_c,
+    float bank_scale_c,
+    float footprint,
+    float cov_bias,
+    float type_bias,
+    float scattered
+) {
+    vec2 adv_bank = wd * (dot(adv, wd) / stretch_c) + side * dot(adv, side);
+    float macro_scale = size * bank_scale_c;
+
+    float foot_lo = mix(-0.40, -0.30, scattered);
+    float foot_hi = mix( 0.60,  0.70, scattered);
+    float island_gain = mix(1.00, 1.60, scattered);
+
+    float fp = cf_pfbm(adv_bank / (1778.0 * macro_scale), 4, 17u);
+    float cov = clamp01((fp - foot_lo) / (foot_hi - foot_lo));
+
+    if (footprint > 0.01) {
+        vec2 p_w = adv_bank / (2667.0 * macro_scale);
+        float f1 = cf_worley2(p_w, 101u);
+        float f2 = cf_worley2(p_w * 2.0 + vec2(5.3, 11.7), 211u);
+        float w_isl = clamp01(1.0 - (0.70 * f1 + 0.30 * f2));
+        float pw = clamp01(cov + island_gain * (w_isl - 0.5));
+        cov = mix(cov, pw, footprint);
+    }
+
+    float gathered = smoothstep(1.15, 1.75, bank_scale_c) * (1.0 - scattered);
+    float gate_lo = mix(mix(-0.20, -0.15, scattered), -0.16, gathered);
+    float gate_hi = mix(0.05, 0.09, gathered);
+    vec2 adv_gate = adv_bank + 0.15 * (wd * (dot(drift, wd) / stretch_c) + side * dot(drift, side));
+    float gate_n = cf_pfbm(adv_gate / (5333.0 * macro_scale), 4, 307u);
+    float gate = smoothstep(gate_lo, gate_hi, gate_n);
+    cov = clamp01(cov * gate + cov_bias);
+
+    float type_min = mix(0.40, 0.75, scattered);
+    float top_raw = mix(type_min, 1.0, clamp01(0.5 + 3.2 * cell_n));
+    return vec2(cov, clamp01(top_raw + type_bias));
+}
+
+// A3 Cloud Streets (zero periodic cos/sin rails):
+// Wind-aligned convective updraft lanes built from strongly anisotropic Perlin fBm (3.5:1 along wind)
+// filled with nearly isotropic cumulus puffs so streets naturally meander, branch, and terminate.
+vec2 clouds_a3_streets_eval(
+    vec2 adv,
+    vec2 wd,
+    vec2 side,
+    float size,
+    float cell_n,
+    float cov_slider_bias
+) {
+    float u_along = dot(adv, wd);
+    float u_across = dot(adv, side);
+    float meander = 950.0 * size * cf_pfbm(
+        vec2(u_along / (13000.0 * size), u_across / (9000.0 * size)), 2, 1301u
+    );
+    float s_across = u_across + meander;
+
+    // Organic wind-aligned street corridors (non-periodic anisotropic 2-oct Perlin fBm)
+    vec2 lane_p = vec2(u_along / (9200.0 * size), s_across / (2400.0 * size));
+    float lane_n = cf_pfbm(lane_p, 2, 1307u);
+    float lane = smoothstep(-0.10, 0.18, lane_n);
+
+    // Individual cumulus puffs lining up along each street (near-isotropic 1.35:1)
+    vec2 puff_p = vec2(u_along / (2500.0 * size), s_across / (1850.0 * size));
+    float puff_fp = clamp01((cf_pfbm(puff_p, 4, 1319u) + 0.36) / 0.78);
+    float w1 = cf_worley2(puff_p * 0.85, 1361u);
+    float puff_isl = clamp01(1.0 - w1);
+    float puffs = clamp01(mix(puff_fp, puff_fp + 0.75 * (puff_isl - 0.44), 0.38));
+
+    // Macro patch envelope so street fields naturally start and fade
+    float env = smoothstep(-0.28, 0.16, cf_pfbm(
+        vec2(u_along / (15000.0 * size), u_across / (9000.0 * size)), 2, 1327u
+    ));
+    float cov = lane * mix(0.45, 1.0, puffs) * (0.62 + 0.38 * env);
+    cov = clamp01(cov + cov_slider_bias * smoothstep(0.08, 0.45, lane));
+
+    float top_raw = mix(0.45, 1.0, clamp01(0.5 + 3.2 * cell_n));
+    float top_type = clamp01(top_raw + 0.05 + mix(-0.10, 0.12, lane));
+    return vec2(cov, top_type);
+}
+
+// B2/B3 Stratocumulus undulatus (zero periodic cos/sin rails):
+// Oblique transverse billow rolls built from anisotropic Perlin fBm (2.8:1 along crests)
+// with organic bifurcations, undulating breaks, and sunlit gaps between rolls.
+vec2 clouds_b2_undulatus_eval(
+    vec2 adv,
+    vec2 wd,
+    vec2 side,
+    float size,
+    float cell_n,
+    float cov_slider_bias
+) {
+    vec2 u_dir = normalize(wd * 0.92 + side * 0.39);
+    vec2 u_perp = vec2(u_dir.y, -u_dir.x);
+    float w_along = dot(adv, u_dir);
+    float w_crest = dot(adv, u_perp);
+
+    // Gentle organic warp bends the rolls smoothly without creating straight bars
+    float warp = 950.0 * size * cf_pfbm(
+        vec2(w_along / (9000.0 * size), w_crest / (12000.0 * size)), 2, 1409u
+    );
+    vec2 billow_p = vec2((w_along + warp) / (2100.0 * size), w_crest / (5800.0 * size));
+    float billow_n = cf_pfbm(billow_p, 3, 1423u);
+    float rolls = smoothstep(-0.18, 0.16, billow_n);
+
+    // Secondary medium breakup along crests + broad stratocumulus sheet envelope
+    float breakup = clamp01(0.72 + 0.85 * cf_pfbm(
+        vec2(w_along / (3600.0 * size), w_crest / (4400.0 * size)), 3, 1433u
+    ));
+    float sheet_env = smoothstep(-0.38, 0.10, cf_pfbm(adv / (10500.0 * size), 2, 1447u));
+    float cov = clamp01((0.18 + 0.72 * rolls) * breakup * (0.42 + 0.58 * sheet_env) + 0.12 * sheet_env + cov_slider_bias);
+
+    float top_raw = mix(0.40, 1.0, clamp01(0.5 + 3.2 * cell_n));
+    float top_type = clamp01(top_raw - 0.42 + mix(-0.14, 0.14, rolls));
+    return vec2(cov, top_type);
+}
+
 // World-space Guerrilla N17 NDF weather & type field (pos in atmospheric metres).
 vec2 clouds_world_weather_field(vec2 pos) {
+    float low_active = smoothstep(0.0, 0.04, clouds_params.low_shape.y);
+    float spatial_mix = clamp01(clouds_params.convection.z);
+    float anvil = clouds_params.convection.y;
+    if ((low_active <= 1e-4 && spatial_mix <= 1e-4 && anvil <= 0.02) || CLOUDS_VOLUMETRIC_COVERAGE <= 0.01) {
+        return vec2(0.0, 0.0);
+    }
+
     // HZD ndfDrift = 0.5: weather map drifts at half the 3D shape wind speed for organic evolution
     vec2 drift = clouds_wind * world_age;
     vec2 adv = pos - 0.5 * drift;
@@ -92,13 +285,17 @@ vec2 clouds_world_weather_field(vec2 pos) {
 
     vec4 hzd_ndf = clouds_unpack_hzd_ndf(clouds_params);
     vec2 bank_ctrl = clouds_unpack_org_ice(clouds_params).xy;
+    vec2 custom_ctrl = clouds_unpack_mid_wave(clouds_params).zw;
+    float cov_slider_bias = (CLOUDS_VOLUMETRIC_COVERAGE - 1.0) * 0.45;
+
     float footprint = hzd_ndf.x;
     float cov_bias = hzd_ndf.y;
     float type_bias = hzd_ndf.z;
     float scattered = hzd_ndf.w;
-    float bank_elong = bank_ctrl.x;
-    float bank_scale = 1.0 + 1.2 * bank_ctrl.y;
-    float anvil = clouds_params.convection.y;
+    float base_stretch = mix(1.0, 2.35, bank_ctrl.x);
+    float base_scale = 1.0 + 1.2 * bank_ctrl.y;
+    float base_streets = custom_ctrl.x;
+    float base_undul = custom_ctrl.y;
 
 #ifdef BIOME_WEATHER_VARIATION
     vec2 climate = cloud_region(noisetex, pos * rcp(CLOUDS_SCALE));
@@ -117,57 +314,105 @@ vec2 clouds_world_weather_field(vec2 pos) {
     }
 #endif
 
-    // Wind-aligned coalescence ("long banks / tubes"):
-    // Compressing the along-wind coordinate smoothly merges frequent blobs into longer,
-    // gathered organic cloud banks separated by cleaner blue corridors (zero sine-striping).
-    vec2 wd = clouds_wind_dir;
-    vec2 side = vec2(wd.y, -wd.x);
-    float stretch = mix(1.0, 2.35, bank_elong);
-    vec2 adv_bank = wd * (dot(adv, wd) / stretch) + side * dot(adv, side);
-    float macro_scale = size * bank_scale;
+    // Accumulate mesoscale ~24 km spatial archetype weights (blend OUTPUTS, never coordinate scales!)
+    float w_clear = 0.0;
+    float w_base  = 1.0;
+    float w_cu    = 0.0;
+    float w_tow   = 0.0;
+    float w_a3    = 0.0;
+    float w_b2    = 0.0;
+    float w_scat  = 0.0;
 
-    // 1. Guerrilla N17 footprint (scaled by bank_scale for sparser, broader stock banks;
-    //    bank_scale ~ 1.15 preserves the frequent cellular HZD look in profile_scattered):
-    float foot_lo = mix(-0.40, -0.30, scattered);
-    float foot_hi = mix( 0.60,  0.70, scattered);
-    float island_gain = mix(1.00, 1.60, scattered);
+    if (spatial_mix > 0.005) {
+        ivec2 c00;
+        vec4 cw = cloud_zone_cell_weights(adv, size, c00);
+        w_base = 1.0 - spatial_mix;
 
-    float fp = cf_pfbm(adv_bank / (1778.0 * macro_scale), 4, 17u);
-    float coverage = clamp01((fp - foot_lo) / (foot_hi - foot_lo));
+        int id0 = cloud_zone_corner_id(c00);
+        float w0 = cw.x * spatial_mix;
+        if (id0 == 0) w_clear += w0; else if (id0 == 1) w_base += w0;
+        else if (id0 == 2) w_cu += w0; else if (id0 == 3) w_tow += w0;
+        else if (id0 == 4) w_a3 += w0; else if (id0 == 5) w_b2 += w0; else w_scat += w0;
 
-    // Perlin-Worley dilation when footprint > 0 ("isolated islands with connective tissue")
-    if (footprint > 0.01) {
-        vec2 p_w = adv_bank / (2667.0 * macro_scale);
-        float f1 = cf_worley2(p_w, 101u);
-        float f2 = cf_worley2(p_w * 2.0 + vec2(5.3, 11.7), 211u);
-        float w_isl = clamp01(1.0 - (0.70 * f1 + 0.30 * f2));
-        float pw = clamp01(coverage + island_gain * (w_isl - 0.5));
-        coverage = mix(coverage, pw, footprint);
+        int id1 = cloud_zone_corner_id(c00 + ivec2(1, 0));
+        float w1 = cw.y * spatial_mix;
+        if (id1 == 0) w_clear += w1; else if (id1 == 1) w_base += w1;
+        else if (id1 == 2) w_cu += w1; else if (id1 == 3) w_tow += w1;
+        else if (id1 == 4) w_a3 += w1; else if (id1 == 5) w_b2 += w1; else w_scat += w1;
+
+        int id2 = cloud_zone_corner_id(c00 + ivec2(0, 1));
+        float w2 = cw.z * spatial_mix;
+        if (id2 == 0) w_clear += w2; else if (id2 == 1) w_base += w2;
+        else if (id2 == 2) w_cu += w2; else if (id2 == 3) w_tow += w2;
+        else if (id2 == 4) w_a3 += w2; else if (id2 == 5) w_b2 += w2; else w_scat += w2;
+
+        int id3 = cloud_zone_corner_id(c00 + ivec2(1, 1));
+        float w3 = cw.w * spatial_mix;
+        if (id3 == 0) w_clear += w3; else if (id3 == 1) w_base += w3;
+        else if (id3 == 2) w_cu += w3; else if (id3 == 3) w_tow += w3;
+        else if (id3 == 4) w_a3 += w3; else if (id3 == 5) w_b2 += w3; else w_scat += w3;
     }
 
-    // 2. Guerrilla N17 synoptic gate (clean wide clear corridors between gathered banks):
-    float gathered = smoothstep(1.15, 1.75, bank_scale) * (1.0 - scattered);
-    float gate_lo = mix(mix(-0.20, -0.15, scattered), -0.16, gathered);
-    float gate_hi = mix(0.05, 0.09, gathered);
-    vec2 adv_gate = adv_bank + 0.15 * (wd * (dot(drift, wd) / stretch) + side * dot(drift, side));
-    float gate_n = cf_pfbm(adv_gate / (5333.0 * macro_scale), 4, 307u);
-    float gate = smoothstep(gate_lo, gate_hi, gate_n);
-    coverage *= gate;
+    // Early-out inside pure clear-sky mesoscale windows
+    float clear_cut = 1.0 - smoothstep(0.28, 0.68, w_clear);
+    if (clear_cut <= 1e-4 && anvil <= 0.02) {
+        return vec2(0.0, 0.0);
+    }
 
-    // 3. W2 post-gate coverageBias (ndf.wgsl.ts HZD_NDF_COMPOSE_WGSL):
-    //    Applied AFTER the gate so overcast (+0.45) naturally closes into a continuous stratus lid
-    //    without any separate cov_st hack, while clear (-0.22) keeps clear lanes 100% open.
-    coverage = clamp01(coverage + cov_bias);
-
-    // 4. Guerrilla N17 topType field (typeCells=4 / 32 km -> 8000 m, typeContrast=2.0):
-    //    Dominant day preset sets typeBias; gentle spatial cells vary around it within [typeMin..1.0].
-    //    Standard N17: typeMin=0.40; P2.3a scattered: typeMin=0.75 (cumulus types only).
-    float type_min = mix(0.40, 0.75, scattered);
+    vec2 wd = clouds_wind_dir;
+    vec2 side = vec2(wd.y, -wd.x);
     float cell_n = cf_pfbm(adv / (8000.0 * size) + vec2(19.3, 7.1), 2, 607u);
-    float top_raw = mix(type_min, 1.0, clamp01(0.5 + 3.2 * cell_n));
-    float top_type = clamp01(top_raw + type_bias);
 
-    // 5. Convective storm cores in storm weather (surrounding sky keeps its normal regime)
+    // Split day's base weight across its uniform N17 / A3 / B2 components
+    float w_base_n17 = w_base * max0(1.0 - clamp01(base_streets + base_undul));
+    w_a3 += w_base * base_streets;
+    w_b2 += w_base * base_undul;
+
+    vec2 acc = vec2(0.0);
+    float active_w = 0.0;
+
+    if (w_base_n17 > 0.005) {
+        acc += w_base_n17 * clouds_eval_n17_const(
+            adv, drift, wd, side, size, cell_n,
+            base_stretch, base_scale, footprint, cov_bias, type_bias, scattered
+        );
+        active_w += w_base_n17;
+    }
+    if (w_cu > 0.005) {
+        acc += w_cu * clouds_eval_n17_const(
+            adv, drift, wd, side, size, cell_n,
+            mix(1.0, 2.35, 0.60), 1.65, 0.0, clamp(0.03 + cov_slider_bias, -0.60, 0.60), 0.0, 0.0
+        );
+        active_w += w_cu;
+    }
+    if (w_tow > 0.005) {
+        acc += w_tow * clouds_eval_n17_const(
+            adv, drift, wd, side, size, cell_n,
+            mix(1.0, 2.35, 0.48), 1.95, 0.0, clamp(0.03 + cov_slider_bias, -0.60, 0.60), 0.25, 0.0
+        );
+        active_w += w_tow;
+    }
+    if (w_a3 > 0.005) {
+        acc += w_a3 * clouds_a3_streets_eval(adv, wd, side, size, cell_n, cov_slider_bias);
+        active_w += w_a3;
+    }
+    if (w_b2 > 0.005) {
+        acc += w_b2 * clouds_b2_undulatus_eval(adv, wd, side, size, cell_n, cov_slider_bias);
+        active_w += w_b2;
+    }
+    if (w_scat > 0.005) {
+        acc += w_scat * clouds_eval_n17_const(
+            adv, drift, wd, side, size, cell_n,
+            mix(1.0, 2.35, 0.10), 1.15, 1.0, clamp(cov_slider_bias, -0.60, 0.60), 0.0, 1.0
+        );
+        active_w += w_scat;
+    }
+
+    vec2 res = active_w > 1e-4 ? (acc / active_w) : vec2(0.0);
+    float coverage = clamp01(res.x * clear_cut * mix(low_active, 1.0, spatial_mix));
+    float top_type = clamp01(res.y);
+
+    // Convective storm cores in storm weather (surrounding sky keeps its normal regime)
     if (anvil > 0.05) {
         float cb = clouds_storm_mask(pos);
         float se = cb * anvil;
