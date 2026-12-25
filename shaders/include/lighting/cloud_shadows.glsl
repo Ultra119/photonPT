@@ -82,9 +82,11 @@ vec2 render_cloud_shadow_map(vec2 uv) {
     origin.y += planet_radius;
 
 #ifdef CLOUDS_VOLUMETRIC
-    {
+    if (clouds_params.low_shape.y > 0.001
+        || clouds_params.convection.z > 0.001
+        || clouds_params.convection.y > 0.02) {
         float bottom = troposphere_bottom();
-        float depth = troposphere_max_depth();
+        float depth = troposphere_scatter_depth();
         float extinction = troposphere_extinction();
         float first = intersect_sphere(origin, light_dir, bottom).y;
         float last = intersect_sphere(origin, light_dir, bottom + depth).y;

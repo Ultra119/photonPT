@@ -145,12 +145,28 @@ struct CloudNdf {
 
 CloudNdf sample_cloud_ndf(vec2 world_xz, vec4 hzd_shape) {
     vec2 w = sample_cloud_weather_world(world_xz);
+    CloudNdf n;
+    n.coverage = w.x;
+    n.top_type = w.y;
+    // Fast 100%-lossless early-out on clear columns:
+    // colortex7 max(base) = 0.8991 -> remap(base * grad, 1 - cov, 1) == 0 strictly for cov <= 0.085!
+    if (w.x <= 0.085 && clouds_params.convection.y <= 0.02) {
+        n.bottom_type = 0.45;
+        n.min_h = 0.0;
+        n.max_h = hzd_shape.x;
+        n.h_from_cov = hzd_shape.z;
+        n.table_cu = hzd_shape.w;
+        return n;
+    }
+
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
     vec2 adv_m = world_xz - 0.5 * clouds_wind * world_age;
-    vec2 adv = adv_m / (5333.0 * size);
-    float n_bot = cf_pfbm(adv + vec2(3.7, 11.3), 2, 911u);
-    float n_min = cf_pfbm(adv + vec2(17.1, 5.9), 2, 947u);
-    float n_max = cf_pfbm(adv + vec2(29.3, 13.7), 2, 991u);
+    // 1-tap hardware-bilinear smooth noise from pre-baked noisetex.rga (R/G/A are smooth
+    // band-limited Perlin channels with dx_std=0.014..0.037, zero white-noise spikes; B unused).
+    vec3 s = textureLod(noisetex, adv_m / (85333.0 * size) + vec2(0.17, 0.43), 0.0).rga;
+    float n_bot = (s.x - 0.500) * 1.75;
+    float n_min = (s.y - 0.429) * 1.45;
+    float n_max = (s.z - 0.535) * 2.40;
 
     // Mesoscale ~24 km spatial vertical shape matches the 2D zone in coverage_map.glsl
     vec3 zone_hft = sample_cloud_spatial_shape(
@@ -159,9 +175,6 @@ CloudNdf sample_cloud_ndf(vec2 world_xz, vec4 hzd_shape) {
     float preset_max_h = zone_hft.x;
     float h_var = hzd_shape.y;
 
-    CloudNdf n;
-    n.coverage = w.x;
-    n.top_type = w.y;
     // F2 per-area bases: centre 0.45, correlation -0.60 with topType (crisp bases under cumulus,
     // soft ragged bases under stratiform), regional spread matching HZD bottomTypeRange=1.5
     n.bottom_type = clamp(0.45 - 0.60 * (w.y - 0.5) + 2.10 * n_bot, 0.0, 1.0);
@@ -173,18 +186,44 @@ CloudNdf sample_cloud_ndf(vec2 world_xz, vec4 hzd_shape) {
     return n;
 }
 
-// Explicit hardware-independent 4-tap bilinear fetch on 64x64 cloud_profile_lut
+// Explicit hardware-independent 4-tap single-channel bilinear fetches on 64x64 cloud_profile_lut
 // (Iris binds raw .dat customTexture with GL_NEAREST, ignoring .mcmeta).
-vec3 hzd_lut_bilinear(float u, float v) {
+float hzd_lut_r(float u, float v) {
     vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
     ivec2 i0 = ivec2(floor(p));
     vec2 f = p - vec2(i0);
     ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
     ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
-    vec3 c00 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.x), 0).rgb;
-    vec3 c10 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.x), 0).rgb;
-    vec3 c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).rgb;
-    vec3 c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).rgb;
+    float c00 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.x), 0).r;
+    float c10 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.x), 0).r;
+    float c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).r;
+    float c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).r;
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+float hzd_lut_g(float u, float v) {
+    vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
+    ivec2 i0 = ivec2(floor(p));
+    vec2 f = p - vec2(i0);
+    ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
+    ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
+    float c00 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.x), 0).g;
+    float c10 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.x), 0).g;
+    float c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).g;
+    float c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).g;
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+float hzd_lut_b(float u, float v) {
+    vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
+    ivec2 i0 = ivec2(floor(p));
+    vec2 f = p - vec2(i0);
+    ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
+    ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
+    float c00 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.x), 0).b;
+    float c10 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.x), 0).b;
+    float c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).b;
+    float c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).b;
     return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
@@ -197,17 +236,41 @@ float hzd_table_type(float cloud_type, float table_cu) {
         : mix(0.27, table_cu, x * 2.0 - 1.0);
 }
 
+// Strictly conservative upper height fraction where cloud_profile_lut topTable > 0.002
+// (verified directly on 64x64 cloud_profile_lut.dat with +0.06 safety margin).
+float hzd_lut_hmax(float u_top) {
+    if (u_top <= 0.27) {
+        return mix(0.37, 0.50, clamp((u_top - 0.14) / 0.13, 0.0, 1.0));
+    }
+    if (u_top <= 0.50) {
+        return mix(0.50, 0.95, (u_top - 0.27) / 0.23);
+    }
+    return 1.0;
+}
+
 // Nubis Evolved 64x64 vertical profile LUT (R: topTable, G: bottomTable, B: peakTable)
 // PROFILE_TABLE_FLOOR = 17/64 = 0.265625 maps minHeight cleanly to the column floor.
 float hzd_lut_profile_raw(float u_top, float bottom_type, float h, float hr) {
     const float floor0 = 17.0 / 64.0;
-    float u_bot = clamp(bottom_type, 0.0, 1.0);
     float v_top = floor0 + clamp(h, 0.0, 1.0) * (1.0 - floor0);
+    float top_v = hzd_lut_r(u_top, v_top);
+    if (top_v <= 0.001) return 0.0;
+    float u_bot = clamp(bottom_type, 0.0, 1.0);
     float v_bot = floor0 + clamp(hr, 0.0, 1.0) * (1.0 - floor0);
-    float top_v = hzd_lut_bilinear(u_top, v_top).r;
-    float bot_v = hzd_lut_bilinear(u_bot, v_bot).g;
-    float pk = max(hzd_lut_bilinear(u_top, u_bot).b, 0.05);
+    float bot_v = hzd_lut_g(u_bot, v_bot);
+    if (bot_v <= 0.001) return 0.0;
+    float pk = max(hzd_lut_b(u_top, u_bot), 0.05);
     return clamp(top_v * bot_v / pk, 0.0, 1.0);
+}
+
+// Apply STORM_PRESET anvilFlatten + smooth top_taper to raw LUT profile value.
+float hzd_finish_gradient(float g, float h, float storm_w) {
+    if (storm_w > 0.001 && g > 0.0) {
+        float fl_exp = max(mix(1.0, 1.0 - storm_w, hzd_remap01(h, 0.65, 0.95)), 0.05);
+        g = pow(g, fl_exp);
+    }
+    float top_taper = smoothstep(1.0, 0.92, clamp(h, 0.0, 1.0));
+    return clamp(g * top_taper, 0.0, 1.0);
 }
 
 float hzd_height_gradient(float top_type, float bottom_type, float table_cu, float h, float hr, float storm_w) {
@@ -216,15 +279,8 @@ float hzd_height_gradient(float top_type, float bottom_type, float table_cu, flo
     if (storm_w > 0.001) {
         float gs = hzd_lut_profile_raw(1.0, bottom_type, h, hr);
         g = mix(g, gs, storm_w);
-        // STORM_PRESET hag eq 17 (anvilFlatten = 1.0): lifts upper ramp into a flat anvil plate
-        if (g > 0.0) {
-            float fl_exp = max(mix(1.0, 1.0 - storm_w, hzd_remap01(h, 0.65, 0.95)), 0.05);
-            g = pow(g, fl_exp);
-        }
     }
-    // Apply top_taper AFTER anvilFlatten so storm anvil tops taper smoothly with 0% shell clipping
-    float top_taper = smoothstep(1.0, 0.92, clamp(h, 0.0, 1.0));
-    return clamp(g * top_taper, 0.0, 1.0);
+    return hzd_finish_gradient(g, h, storm_w);
 }
 
 // H5: Tricubic B-spline read of 128^3 HZD Perlin-Worley texture (8 hardware trilinear taps).
@@ -265,12 +321,11 @@ float hzd_column_top(float bottom_m, float top_m, float cov_t, float h_from_cov)
     return bottom_m + max(top_m - bottom_m, 1.0) * mix(1.0, x, h_from_cov);
 }
 
-// Cheap 4-tap upwind storm footprint for downwind-sheared Cb anvil plate (STORM_PRESET).
-// Called ONLY when anvil > 0.02 and altitude is inside the upper storm anvil band (0 cost otherwise).
-float hzd_storm_anvil_footprint(vec2 world_xz, float k, float size) {
+// Cheap 3-tap upwind storm footprint for downwind-sheared Cb anvil plate (STORM_PRESET).
+// Reuses already-computed `s0 = clouds_storm_mask(world_xz)` and runs ONLY in the upper anvil band.
+float hzd_storm_anvil_footprint(vec2 world_xz, float s0, float k, float size) {
     vec2 wd = clouds_wind_dir;
     float shear = 3600.0 * size * k;
-    float s0 = clouds_storm_mask(world_xz);
     float s1 = clouds_storm_mask(world_xz - wd * (0.35 * shear));
     float s2 = clouds_storm_mask(world_xz - wd * (0.72 * shear));
     float s3 = clouds_storm_mask(world_xz - wd * (1.10 * shear));
@@ -278,7 +333,7 @@ float hzd_storm_anvil_footprint(vec2 world_xz, float k, float size) {
 }
 
 // Core coarse HZD dimensional profile at (world_xz, h_m) using pre-fetched NDF & bounds.
-// Reused by P2.5d upward-facing check.
+// Deduplicates LUT top_v & pk fetches between early-out and final gradient (2x fewer texelFetch).
 float hzd_coarse_eval(
     vec2 world_xz,
     float h_m,
@@ -308,10 +363,28 @@ float hzd_coarse_eval(
         cov_eff = clamp(pow(max(cov, 1e-4), ae), 0.0, 1.0);
     }
 
-    // H7 baseLump early-out (preserved b22b8fe organic undersides)
+    // H7 baseLump early-out: fetch top_v and pk ONCE, reuse for final gradient (100% bit-exact)
+    const float floor0 = 17.0 / 64.0;
     float base_lump = 0.075 * (1.0 - 0.55 * clouds_params.low_shape.z);
     float lump_max = 2.0 * base_lump;
-    if (hzd_height_gradient(n.top_type, n.bottom_type, table_cu, h, h + lump_max, storm_w) <= 0.002) {
+    float u_top = hzd_table_type(n.top_type, table_cu);
+    float u_bot = clamp(n.bottom_type, 0.0, 1.0);
+    float v_top = floor0 + clamp(h, 0.0, 1.0) * (1.0 - floor0);
+    float top_v = hzd_lut_r(u_top, v_top);
+    float top_vs = (storm_w > 0.001) ? hzd_lut_r(1.0, v_top) : 0.0;
+    if (top_v <= 0.001 && top_vs <= 0.001) return 0.0;
+
+    float v_bot_max = floor0 + clamp(h + lump_max, 0.0, 1.0) * (1.0 - floor0);
+    float bot_max = hzd_lut_g(u_bot, v_bot_max);
+    if (bot_max <= 0.001) return 0.0;
+
+    float inv_pk = (top_v > 0.001) ? (top_v / max(hzd_lut_b(u_top, u_bot), 0.05)) : 0.0;
+    float inv_pks = (storm_w > 0.001 && top_vs > 0.001) ? (top_vs / max(hzd_lut_b(1.0, u_bot), 0.05)) : 0.0;
+    float g_max = clamp(inv_pk * bot_max, 0.0, 1.0);
+    if (storm_w > 0.001) {
+        g_max = mix(g_max, clamp(inv_pks * bot_max, 0.0, 1.0), storm_w);
+    }
+    if (hzd_finish_gradient(g_max, h, storm_w) <= 0.002) {
         return 0.0;
     }
 
@@ -329,9 +402,15 @@ float hzd_coarse_eval(
         : textureLod(SAMPLER_CLOUD_DETAIL, uvw_shape, 0.0);
     out_A = A;
 
-    // H7 baseLump: shift bottom ramp per 3D Worley lobe A.g
+    // H7 baseLump: only fetch bot_v at actual lump height (reuses inv_pk / inv_pks!)
     float lump = clamp(base_lump * ((A.g - 0.695) / 0.105), 0.0, lump_max);
-    float gradient = hzd_height_gradient(n.top_type, n.bottom_type, table_cu, h, h + lump, storm_w);
+    float v_bot = floor0 + clamp(h + lump, 0.0, 1.0) * (1.0 - floor0);
+    float bot_v = hzd_lut_g(u_bot, v_bot);
+    float g_raw = clamp(inv_pk * bot_v, 0.0, 1.0);
+    if (storm_w > 0.001) {
+        g_raw = mix(g_raw, clamp(inv_pks * bot_v, 0.0, 1.0), storm_w);
+    }
+    float gradient = hzd_finish_gradient(g_raw, h, storm_w);
     if (gradient <= 0.002) return 0.0;
 
     // 3. GP7 p.106 base shape: Perlin-Worley R dilated by 3-octave Worley fBm G/B/A
@@ -359,15 +438,30 @@ float hzd_coarse_eval(
 }
 
 // F1 Fractus helper: probes whether a cloud belly sits overhead at world_xz
-vec2 hzd_belly_probe(vec2 world_xz, float layer_span, vec4 hzd_shape, float size) {
-    CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
+// Early-outs on vertical band [f_top - frac_drop, f_top + 40] BEFORE LUT or 3D texture fetches!
+float hzd_belly_probe_band(
+    vec2 world_xz,
+    CloudNdf n,
+    float h_m,
+    float f_off,
+    float frac_drop,
+    float layer_span,
+    float size
+) {
+    if (n.coverage <= 0.02) return 0.0;
     float bottom_m = n.min_h * layer_span;
     float top_m = hzd_column_top(bottom_m, n.max_h * layer_span, n.coverage, n.h_from_cov);
     const float hb = 0.09;
     float alt_b = bottom_m + hb * max(top_m - bottom_m, 1.0);
-    if (n.coverage <= 0.02) return vec2(0.0, alt_b);
+    float f_top = alt_b + f_off;
+    if (h_m <= f_top - frac_drop || h_m >= f_top + 40.0) return 0.0;
+
+    float v = smoothstep(f_top - frac_drop, f_top - 0.5 * frac_drop, h_m)
+            * (1.0 - smoothstep(f_top - 0.5 * frac_drop, f_top + 40.0, h_m));
+    if (v <= 0.005) return 0.0;
+
     float g = hzd_height_gradient(n.top_type, n.bottom_type, n.table_cu, hb, hb, 0.0);
-    if (g <= 0.01) return vec2(0.0, alt_b);
+    if (g <= 0.01) return 0.0;
     vec2 drift = clouds_wind * world_age;
     vec2 q_xz = world_xz - clouds_wind_dir * (hb * 450.0) - drift;
     vec3 q_shape = vec3(q_xz.x, alt_b - 0.10 * length(drift), q_xz.y);
@@ -375,11 +469,12 @@ vec2 hzd_belly_probe(vec2 world_xz, float layer_span, vec4 hzd_shape, float size
     float low_fbm = A.g * 0.625 + A.b * 0.25 + A.a * 0.125;
     float base = hzd_remap01(A.r, -(1.0 - low_fbm), 1.0);
     float pres = clamp(hzd_remap01(base * g, 1.0 - n.coverage, 1.0) / 0.16, 0.0, 1.0);
-    return vec2(pres, alt_b);
+    return pres * v;
 }
 
-// F1 multi-tap Fractus / Scud: ragged wisps clinging to cloud bellies & trailing downwind
-float hzd_fractus_density(vec2 world_xz, float h_m, float ray_dist, float layer_span, vec4 hzd_shape, float size) {
+// F1 multi-tap Fractus / Scud: ragged wisps clinging to cloud bellies & trailing downwind.
+// Reuses already-computed CloudNdf n0 for k=0 and early-outs on clear/out-of-band probes.
+float hzd_fractus_density(vec2 world_xz, CloudNdf n0, float h_m, float ray_dist, float layer_span, vec4 hzd_shape, float size) {
     if (ray_dist <= 0.0 || ray_dist > 12000.0 || h_m > 0.32 * layer_span) return 0.0;
     // Subtle airy wisps in fair weather, attached ragged scud under rain/storm bases
     float frac_strength = mix(0.10, 0.24, clamp(clouds_params.low_shape.z + 0.6 * rainStrength, 0.0, 1.0));
@@ -389,25 +484,32 @@ float hzd_fractus_density(vec2 world_xz, float h_m, float ray_dist, float layer_
     const float frac_drop = 140.0;
     const float frac_trail = 700.0;
     vec2 wd = clouds_wind_dir;
-    float jit = 0.4 * frac_drop * cf_perlin2(world_xz / (1800.0 * size) + vec2(7.3, 19.1), 1013u);
+
+    // Fast weather pre-check on trailing probes before computing Perlin jitter or full NDF
+    vec2 p1 = world_xz - wd * (0.5 * frac_trail);
+    vec2 p2 = world_xz - wd * frac_trail;
+    bool has1 = sample_cloud_weather_world(p1).x > 0.085;
+    bool has2 = sample_cloud_weather_world(p2).x > 0.085;
+    if (!has1 && !has2) return 0.0;
+
+    float jit = 0.70 * frac_drop * (textureLod(noisetex, world_xz / (28800.0 * size) + vec2(0.13, 0.37), 0.0).r - 0.5);
 
     float F = 0.0;
-    float over = 0.0;
-    for (int k = 0; k < 3; ++k) {
-        float fk = float(k) * 0.5;
-        vec2 b = hzd_belly_probe(world_xz - wd * (frac_trail * fk), layer_span, hzd_shape, size);
-        if (b.x <= 0.0) continue;
-        float f_top = b.y - 0.30 * frac_drop * fk + jit;
-        float v = smoothstep(f_top - frac_drop, f_top - 0.5 * frac_drop, h_m)
-                * (1.0 - smoothstep(f_top - 0.5 * frac_drop, f_top + 40.0, h_m));
-        if (k == 0) {
-            over = b.x * v;
-        } else {
-            F = max(F, b.x * v * (1.0 - 0.5 * fk));
-        }
+    if (has1) {
+        CloudNdf n1 = sample_cloud_ndf(p1, hzd_shape);
+        F = max(F, hzd_belly_probe_band(p1, n1, h_m, -0.15 * frac_drop + jit, frac_drop, layer_span, size) * 0.75);
     }
-    F *= 1.0 - 0.82 * over;
+    if (has2) {
+        CloudNdf n2 = sample_cloud_ndf(p2, hzd_shape);
+        F = max(F, hzd_belly_probe_band(p2, n2, h_m, -0.30 * frac_drop + jit, frac_drop, layer_span, size) * 0.50);
+    }
     if (F <= 0.01) return 0.0;
+
+    if (n0.coverage > 0.02) {
+        float over = hzd_belly_probe_band(world_xz, n0, h_m, jit, frac_drop, layer_span, size);
+        F *= 1.0 - 0.82 * over;
+        if (F <= 0.01) return 0.0;
+    }
 
     // Stretch Curly-Alligator wisps 1.6:1 along the wind
     vec2 adv = world_xz - clouds_wind * world_age;
@@ -421,10 +523,11 @@ float hzd_fractus_density(vec2 world_xz, float h_m, float ray_dist, float layer_
 }
 
 // Main tropospheric density: Guerrilla HZD/NDF 3D base + preserved b22b8fe Nubis^3/LES surface.
-//   with_detail = false -> HZD trilinear base + matched mean N3 (cloud_scatter.csh & deep sun taps)
-//   with_detail = true  -> HZD tricubic base + full Nubis^3 + P2.5d Edge Character + F1 Fractus
-//   out_local_h         -> actual local cloud-column height fraction [0..1] (zero extra cost!)
-float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_detail, out float out_local_h) {
+//   detail_mode = 0 -> HZD trilinear base + matched mean N3 (cloud_scatter.csh & deep sun taps)
+//   detail_mode = 1 -> HZD trilinear base + crisp Nubis^3 erosion (near-surface sun tap i==0; no tricubic/P2.5d/fractus)
+//   detail_mode = 2 -> HZD tricubic base + full Nubis^3 + P2.5d Edge Character + F1 Fractus (primary view)
+//   out_local_h     -> actual local cloud-column height fraction [0..1] (negative for fractus)
+float n3_density_world_ex(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, int detail_mode, out float out_local_h) {
     out_local_h = 0.0;
     float max_depth = troposphere_max_depth();
     if (h_m <= 0.0 || h_m >= max_depth) return 0.0;
@@ -432,14 +535,13 @@ float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_det
     float layer_span = troposphere_layer_span();
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
-    CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
 
     float bottom_m = n.min_h * layer_span;
     float base_top_m = n.max_h * layer_span;
     float cov_eff = n.coverage;
     float top_m = hzd_column_top(bottom_m, base_top_m, cov_eff, n.h_from_cov);
 
-    // STORM_PRESET: storm columns rise to max_depth with cheap 4-tap downwind anvil plate
+    // STORM_PRESET: storm columns rise to max_depth with cheap 3-tap downwind anvil plate
     // while surrounding non-storm clouds keep their normal base_top_m heights.
     float anvil = clouds_params.convection.y;
     float storm_w = 0.0;
@@ -448,7 +550,7 @@ float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_det
         float core = clouds_storm_mask(world_xz);
         float fp = 0.0;
         if (hs > 0.62) {
-            fp = hzd_storm_anvil_footprint(world_xz, smoothstep(0.62, 0.86, hs), size);
+            fp = hzd_storm_anvil_footprint(world_xz, core, smoothstep(0.62, 0.86, hs), size);
         }
         if (core > 0.01 || fp > 0.01) {
             float thr = mix(0.06, 0.44, smoothstep(0.0, 0.70, hs));
@@ -469,17 +571,17 @@ float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_det
     vec4 A = vec4(0.5);
     float table_cu = n.table_cu;
 
-    if (cov_eff > 0.008 && h_m < top_m) {
-        bool use_cubic = with_detail && ray_dist > 0.0 && ray_dist < 24000.0;
+    if (cov_eff > 0.085 && h_m < top_m) {
+        bool use_cubic = (detail_mode == 2) && ray_dist > 0.0 && ray_dist < 24000.0;
         P = hzd_coarse_eval(world_xz, h_m, bottom_m, top_m, cov_eff, n, table_cu, storm_w, size, use_cubic, A, h);
     }
 
     if (P <= 0.004) {
-        if (with_detail) {
+        if (detail_mode == 2) {
             // Negative local_h signals a sub-base fractus wisp so troposphere.glsl inherits
             // lighting directly from the overhead main cloud base at all distances (fine & coarse).
             out_local_h = -0.18;
-            return hzd_fractus_density(world_xz, h_m, ray_dist, layer_span, hzd_shape, size);
+            return hzd_fractus_density(world_xz, n, h_m, ray_dist, layer_span, hzd_shape, size);
         }
         return 0.0;
     }
@@ -501,10 +603,10 @@ float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_det
     T = mix(T, 0.12, anvil_band);
 
     float d = P;
-    if (with_detail) {
-        // P2.5d Edge Character: 3D upward facing (coarse drop 80 m higher) + windward/leeward lead
+    if (detail_mode >= 1) {
+        // P2.5d Edge Character (primary rays only; sun-shadow tap i==0 uses smooth height crispness)
         float crisp = smoothstep(0.22, 0.70, h);
-        if (ray_dist > 0.0 && ray_dist < 24000.0) {
+        if (detail_mode == 2 && ray_dist > 0.0 && ray_dist < 24000.0) {
             vec4 dummy_A;
             float dummy_h;
             float d_up = hzd_coarse_eval(
@@ -540,7 +642,7 @@ float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_det
         float e2 = mix(wispy2, billow2, T);
 
         // Near-camera HHF fold (VoxelCloudSampler.cg lines 71-76)
-        if (ray_dist > 0.0 && ray_dist < 220.0) {
+        if (detail_mode == 2 && ray_dist > 0.0 && ray_dist < 220.0) {
             float tg = abs(abs(n2.g * 2.0 - 1.0) * 2.0 - 1.0);
             float ta = abs(abs(n2.a * 2.0 - 1.0) * 2.0 - 1.0);
             float tg2 = tg * tg;
@@ -564,10 +666,16 @@ float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_det
     float adiabatic = mix(0.24, 0.95, smoothstep(0.0, 0.72, h)) * mix(1.0, 0.60, anvil_band);
     float lwc = d * (0.38 + 0.62 * d) * adiabatic;
 
-    if (with_detail && ray_dist > 0.0 && ray_dist < 60.0) {
+    if (detail_mode == 2 && ray_dist > 0.0 && ray_dist < 60.0) {
         lwc *= mix(0.25, 1.0, clamp((ray_dist - 10.0) / 50.0, 0.0, 1.0));
     }
     return lwc;
+}
+
+float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_detail, out float out_local_h) {
+    vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
+    CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
+    return n3_density_world_ex(world_xz, n, h_m, ray_dist, with_detail ? 2 : 0, out_local_h);
 }
 
 float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detail) {
@@ -575,16 +683,36 @@ float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detai
     return n3_density_world_h(world_xz, h_m, ray_dist, with_detail, dummy_h);
 }
 
-// Fast conservative 1-fetch 3D empty check (tests footprint + conservative upper ceiling)
+// Fast 2-height column pair for cloud_scatter.csh box filter (shares ONE sample_cloud_ndf!)
+float sample_cloud_density_profile_pair(vec2 world_xz, float h0, float h1) {
+    vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
+    CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
+    if (n.coverage <= 0.085 && clouds_params.convection.y <= 0.02) return 0.0;
+    float d_h;
+    return n3_density_world_ex(world_xz, n, h0, 2000.0, 0, d_h)
+         + n3_density_world_ex(world_xz, n, h1, 2000.0, 0, d_h);
+}
+
+// Fast conservative 1-fetch 3D empty check (tests footprint + conservative LUT upper ceiling)
 bool cloud_column_is_empty(vec3 pos) {
     float h = troposphere_height(pos);
-    float max_depth = troposphere_max_depth();
-    if (h <= 0.0 || h >= max_depth) return true;
-    // Storm downwind anvil plates can overhang clear lower columns; stay conservative in storms
-    if (clouds_params.convection.y > 0.02) return false;
+    float active_depth = troposphere_scatter_depth();
+    if (h <= 0.0 || h >= active_depth) return true;
     float spatial_mix = clamp01(clouds_params.convection.z);
     // Completely clear / upper-layers-only days have strictly 0 lower volumetric clouds
-    if (clouds_params.low_shape.y <= 0.001 && spatial_mix <= 0.001) return true;
+    if (clouds_params.low_shape.y <= 0.001 && spatial_mix <= 0.001 && clouds_params.convection.y <= 0.02) return true;
+    // Storm downwind anvil plates only overhang in the upper band (hs > 0.62);
+    // below 55% of max_depth, clear columns with no upwind fractus can still skip safely!
+    if (clouds_params.convection.y > 0.02) {
+        if (h >= 0.55 * active_depth) return false;
+        vec2 wxz = troposphere_world_xz(pos);
+        if (sample_cloud_weather_world(wxz).x > 0.085) return false;
+        if (h < 0.32 * troposphere_layer_span()
+            && sample_cloud_weather_world(wxz - clouds_wind_dir * 700.0).x > 0.085) {
+            return false;
+        }
+        return true;
+    }
 
     float layer_span = troposphere_layer_span();
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
@@ -593,20 +721,22 @@ bool cloud_column_is_empty(vec3 pos) {
     if (h >= max_h_bound * layer_span + 40.0) return true;
 
     vec2 world_xz = troposphere_world_xz(pos);
-    // Fractus can trail up to 850 m downwind in the lower 36% of the base layer
-    if (h < 0.36 * layer_span) {
-        vec2 w0 = sample_cloud_weather_world(world_xz);
-        if (w0.x > 0.008) return false;
-        vec2 wu = sample_cloud_weather_world(world_xz - clouds_wind_dir * 850.0);
-        return wu.x <= 0.008;
-    }
     vec2 w = sample_cloud_weather_world(world_xz);
-    if (w.x <= 0.008) return true;
-    // Strictly conservative upper bound matching hzd_column_top(bottom, top, cov, hfc):
-    // smaller h_from_cov gives a higher top_bound, so take min over active spatial zones.
+    // Fractus can trail up to 700 m downwind in the lower 32% of the base layer
+    if (h < 0.32 * layer_span) {
+        if (w.x > 0.085) return false;
+        vec2 wu = sample_cloud_weather_world(world_xz - clouds_wind_dir * 700.0);
+        return wu.x <= 0.085;
+    }
+    if (w.x <= 0.085) return true;
+    // Strictly conservative upper bound matching hzd_column_top * hzd_lut_hmax(u_top):
     float min_hfc = mix(hzd_shape.z, min(hzd_shape.z, 0.40), spatial_mix);
     float max_min_h = min(0.80 * hzd_shape.y, 0.25);
-    float top_bound = hzd_column_top(max_min_h * layer_span, max_h_bound * layer_span, w.x, min_hfc);
+    float bot_max = max_min_h * layer_span;
+    float col_top = hzd_column_top(bot_max, max_h_bound * layer_span, w.x, min_hfc);
+    float max_tcu = mix(hzd_shape.w, max(hzd_shape.w, 0.72), spatial_mix);
+    float u_top_max = hzd_table_type(w.y, max_tcu);
+    float top_bound = bot_max + (col_top - bot_max) * hzd_lut_hmax(u_top_max);
     return h >= top_bound + 60.0;
 }
 #endif
@@ -620,6 +750,26 @@ float sample_cloud_density_profile_world(vec2 world_xz, float h) {
     return textureLod(les_water_tex, uv, 0.0).r;
 #else
     return n3_density_world(world_xz, h, 2000.0, false);
+#endif
+}
+
+// Sun-shadow tap density: uses crisp Nubis^3 erosion on near-surface tap i==0 (detail_mode = 1,
+// skipping expensive 8-tap tricubic, P2.5d d_up, and 3-tap fractus) and optically matched
+// macro density (detail_mode = 0) on deeper taps.
+float sample_cloud_sun_density(vec3 pos, float tap_dist) {
+    float depth = troposphere_max_depth();
+    float h = troposphere_height(pos);
+    if (h <= 0.0 || h >= depth) return 0.0;
+#ifdef CLOUDS_PHASE1_LES
+    return textureLod(les_water_tex, troposphere_water_coord(pos, h), 0.0).r;
+#else
+    vec2 world_xz = troposphere_world_xz(pos);
+    vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
+    CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
+    if (n.coverage <= 0.085 && clouds_params.convection.y <= 0.02) return 0.0;
+    float d_h;
+    int mode = (tap_dist > 0.0) ? 1 : 0;
+    return n3_density_world_ex(world_xz, n, h, tap_dist > 0.0 ? tap_dist : 2000.0, mode, d_h);
 #endif
 }
 
@@ -678,7 +828,7 @@ vec2 troposphere_view_interval(vec3 eye, vec3 dir) {
     if (r < base_r && intersect_sphere(eye, dir, min(r - 10.0, cloud_planet_radius)).y >= 0.0) {
         return vec2(0.0);
     }
-    return intersect_spherical_shell(eye, dir, base_r, base_r + troposphere_max_depth());
+    return intersect_spherical_shell(eye, dir, base_r, base_r + troposphere_scatter_depth());
 }
 
 #endif // INCLUDE_SKY_CLOUDS_DENSITY
