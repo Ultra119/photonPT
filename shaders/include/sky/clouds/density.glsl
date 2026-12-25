@@ -378,16 +378,16 @@ vec2 hzd_belly_probe(vec2 world_xz, float layer_span, vec4 hzd_shape, float size
     return vec2(pres, alt_b);
 }
 
-// F1 multi-tap Fractus / Scud: ragged wisps hanging below cloud bellies & trailing downwind
+// F1 multi-tap Fractus / Scud: ragged wisps clinging to cloud bellies & trailing downwind
 float hzd_fractus_density(vec2 world_xz, float h_m, float ray_dist, float layer_span, vec4 hzd_shape, float size) {
-    if (ray_dist <= 0.0 || ray_dist > 15000.0 || h_m > 0.36 * layer_span) return 0.0;
-    // Subtle airy wisps in fair weather, stronger ragged scud in humid/rain/storm conditions
-    float frac_strength = mix(0.14, 0.42, clamp(clouds_params.low_shape.z + 0.6 * rainStrength, 0.0, 1.0));
-    float dist_fade = 1.0 - smoothstep(9000.0, 15000.0, ray_dist);
+    if (ray_dist <= 0.0 || ray_dist > 12000.0 || h_m > 0.32 * layer_span) return 0.0;
+    // Subtle airy wisps in fair weather, attached ragged scud under rain/storm bases
+    float frac_strength = mix(0.10, 0.24, clamp(clouds_params.low_shape.z + 0.6 * rainStrength, 0.0, 1.0));
+    float dist_fade = 1.0 - smoothstep(7500.0, 12000.0, ray_dist);
     if (frac_strength * dist_fade <= 0.01) return 0.0;
 
-    const float frac_drop = 220.0;
-    const float frac_trail = 850.0;
+    const float frac_drop = 140.0;
+    const float frac_trail = 700.0;
     vec2 wd = clouds_wind_dir;
     float jit = 0.4 * frac_drop * cf_perlin2(world_xz / (1800.0 * size) + vec2(7.3, 19.1), 1013u);
 
@@ -476,7 +476,9 @@ float n3_density_world_h(vec2 world_xz, float h_m, float ray_dist, bool with_det
 
     if (P <= 0.004) {
         if (with_detail) {
-            out_local_h = 0.08;
+            // Negative local_h signals a sub-base fractus wisp so troposphere.glsl inherits
+            // lighting directly from the overhead main cloud base at all distances (fine & coarse).
+            out_local_h = -0.18;
             return hzd_fractus_density(world_xz, h_m, ray_dist, layer_span, hzd_shape, size);
         }
         return 0.0;
