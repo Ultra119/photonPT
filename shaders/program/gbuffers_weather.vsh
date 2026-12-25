@@ -59,8 +59,7 @@ void main() {
 
 #if defined WORLD_OVERWORLD && defined CLOUDS_VOLUMETRIC
     world_y = world_pos.y;
-    float base = clouds_base_altitude(get_cloud_weather(), rainStrength)
-        + clouds_base_field(noisetex, camera_world_xz() + scene_pos.xz, world_age, rainStrength).x;
+    float base = clouds_base_altitude(get_cloud_weather(), rainStrength);
     cloud_base_y = SEA_LEVEL + base * rcp(CLOUDS_SCALE);
 #endif
 

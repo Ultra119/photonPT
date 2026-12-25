@@ -169,7 +169,6 @@ float clouds_ambient_transfer(float optical_depth, float albedo) {
 }
 
 float clouds_overcast_factor() {
-    // Pure single-layer volumetric overcast (no separate flat mid-layer pancake)
     float l0_cover = 0.0;
 #ifdef CLOUDS_VOLUMETRIC
     l0_cover = clamp01(

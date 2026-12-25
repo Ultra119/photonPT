@@ -77,28 +77,26 @@ python3 -B tools/cloud_eval/les/eval_suite.py --dir tools/cloud_eval/les/scratch
 ## 3. Оставшиеся фазы плана (продолжать отсюда)
 
 ### Фаза 2 — Вложенный двухкаскадный клипмап бесконечного мира + геймплейный стресс-тест
+*(Дебаг-переключатель `#define CLOUDS_PHASE1_LES` сохраняем до полной приёмки Фазы 3, `tmp_les_1440.dat` удаляем в самом конце.)*
 1. Перевести `cloud_scatter.csh` и `troposphere.glsl` с периодического тайла 6.4 км на **камерно-центрированный двухкаскадный клипмап с привязкой к мировой сетке** (`floor(cam_xz / cell) * cell`):
-   - **Широкая грубая сетка (`64×64×16`, 24–32 км × 24–32 км, шаг 375–500 м):** хранится в `bufferObject.5` (уже там, 1.0 МБ!), доступна в `troposphere.glsl` для средних и дальних облаков (`3.5..14 км`) с плавным кроссфейдом — убирает жёсткий обрыв поля на 3.2 км.
-   - **Ближняя детальная сетка (`128×128×28`, 6.4–9.6 км × 6.4–9.6 км, шаг 50–75 м):** хранится в `cloud_light_a_sampler`, сидируется от широкой грубой сетки + ближний `beam()`.
-   - **Дальний горизонт (`>12–16 км`):** плавный физический фолбэк (высота в слое + прямое затухание солнца + воздушная перспектива).
-   - **Корректный сброс/сдвиг warm-start в `bufferObject.5`:** при сдвиге `coarse_origin` — реиндексировать `coarse_saved` по `delta_cells` (а не читать старые координаты!), при телепорте / `/time set` / резкой смене погоды — мгновенный холодный сброс.
-2. **Геймплейный стресс-тест (проблема → замер/решение, не брать «самый дешёвый» вариант вслепую):**
-   - Сравнить **полный пересчёт (8 coarse + 3 fine, ~0.7–1.1 мс)** против **амортизации** на реальных сценариях в `viewfinder`:
-     - ходьба/бег (отсутствие шиммера вокселей — проверка grid-snapping);
-     - полёт на элитрах (скорость, отсутствие швов клипмапа и отставания света);
-     - телепорт на 1000+ блоков и `/time set` (день → закат → ночь);
-     - быстрая смена `clear ↔ rain ↔ thunder`;
-     - взгляд на 360° к горизонту (отсутствие шва между ближним и дальним каскадом).
+   - **Широкая грубая сетка (`64×64×16`, 28×28 км, шаг 437.5 м):** хранится в `bufferObject.5` (`CloudScatterState`, ~1.05 МБ), доступна в `troposphere.glsl` (в `world0/deferred.fsh` и `world0/deferred1.fsh` под `#version 430 compatibility`) для средних и дальних облаков (`~3.4..13.5 км`) с плавным кроссфейдом — убирает жёсткий обрыв поля на 3.2 км.
+   - **Ближняя детальная сетка (`128×128×28`, 8×8 км, шаг 62.5 м):** хранится в `cloud_light_a_sampler`, сидируется трилинейно из широкой грубой сетки в мировых координатах + ближний `beam()`.
+   - **Адаптивная нелинейная Z-сетка:** при процедурной погоде потолок адаптируется под текущую погоду (`~1.8–2.5 км` в ясные кучевые → `~5–6 км` в грозу/Cb), со сгущением слоёв Z внизу у LCL (`z = u^p`, `p ≈ 1.45` в высоком слое, `p = 1.0` на LES/низком слое).
+   - **Дальний горизонт (`>13–14 км`):** плавный физический фолбэк (высота в слое + прямое затухание солнца + воздушная перспектива).
+   - **Корректный сдвиг/сброс warm-start в `bufferObject.5`:** при сдвиге `coarse_origin` — реиндексировать `coarse_saved` по `delta_cells` (в пределах `[0..63]`), при телепорте (`|delta_cells| > 8`) / `/time set` / резкой смене погоды или потолка — мгновенный холодный сброс.
+   - **Пересчёт по умолчанию:** полный пересчёт каждый кадр (8 coarse + 3 fine, ~1.0 мс, 0 лага на элитрах/телепорте); амортизацию включать только если стресс-тест превысит бюджет `4.0 мс`.
+2. **Геймплейный стресс-тест** в `viewfinder`: ходьба/бег (отсутствие шиммера), полёт/элитры (отсутствие швов), телепорт / `/time set` (день → закат → ночь), 360° горизонт, `find_nan_source = 0`, `profile_frames ≤ 4.0 мс`.
 
-### Фаза 3 — Новая чистая процедурная плотность и погода (`density.glsl` + PT-валидация)
-1. **Удалить временный `shaders/image/tmp_les_1440.dat`** и убрать `customTexture.les_water_tex` из `shaders/shaders.properties` и `#define CLOUDS_PHASE1_LES` из `density.glsl`.
-2. Написать в `shaders/include/sky/clouds/density.glsl` с нуля **чистую 3D процедурную плотность (~120–160 строк)** на базе уже загруженных `colortex6` (`cloud_shape.dat`, 128³ Perlin-Worley + 3 Worley) и `colortex7` (`cloud_detail.dat`, 128³ curl + fine Worley) + 2D макро-покрытия/ветра:
-   - единый код для `clouds_pt.comp`, `cloud_scatter.csh`, `cloud_shadows.glsl` и `troposphere.glsl`;
-   - характер формы под LES: плоское основание конденсации (LCL), мягкие объёмные кучевые купола без внутренних комков и «попкорна»;
-   - полная поддержка `CloudsParameters` (ясно / humilis / cumulus / stratocumulus / stratus / дождь / гроза / ночь) и дешёвая консервативная огибающая для пропуска пустоты.
-3. Обновить `tools/offline/clouds.py` и `tools/offline/clouds_pt.comp` под новый `density.glsl` + новый `troposphere.glsl` + `cloud_scatter`.
-4. Прогнать офлайн-сравнение **PT vs Новый RT** на полном наборе погодных сцен (`clear_near`, `clear_mid`, `clear_horizon`, `sunset`, `rain_up`, `rain_horizon`, `night`, `fly_at_base`) — цель: линейная ошибка `Y ≤ 4–5%`, сохранённый контраст `основание / макушка`, отсутствие тайлинга и 1 spp точек.
-5. Собрать PNG-лист сравнения по погодным режимам и показать пользователю через `ask_question`.
+### Фаза 3 — Форма и Up-Rez строго по Nubis, Cubed (Advances 2023) + новая чистая 6-режимная погода
+*(Освещение оставляем наше принятое физическое PT-калиброванное Фазы 1; из `Nubis, Cubed` копируем моделинг, официальный 128³ шум, `ValueErosion`, `GetUprezzedVoxelCloudDensity`, `mProfile`/`mFull`, дистанционный LOD. Второй 3D-шум `cloud_detail.dat`/`colortex7` оставляем на диске нетронутым, но не используем.)*
+1. **Официальный 3D-шум Nubis³ (`shaders/image/cloud_shape.dat`):** сконвертировать 128 официальных слайсов `NubisVoxelCloudNoise.001..128.tga` (локально в `/home/ultra119/photon-cloud-archive.V0zqjxUl/cloud_refs/repos/clouds/assets/nubis-voxel-clouds/Noise/Examples/TGA/`) в `128×128×128 RGBA8` `cloud_shape.dat` (`R/G` = Curly-Alligator low/high, `B/A` = Alligator low/high) с учётом ориентации осей (Z-up → Y-up).
+2. **Новая чистая система погоды с нуля (6 состояний):** `Clear`, `Humilis`, `Cumulus`, `Stratocumulus`, `Overcast / Rain Nimbostratus`, `Thunder / Cumulonimbus + Anvil` + суточная смена по `worldDay` + ванильные `rainStrength`/`wetness`/`thunderStrength` + региональный климат; сохранить тонкий чистый интерфейс для верхних слоёв (`altocumulus.glsl`, `cirrus.glsl`, `noctilucent.glsl`) и `overcast`.
+3. **Чистый `density.glsl` по `VoxelCloudSampler.cg`:**
+   - Процедурное макро-поле `(DimensionalProfile, DetailType, DensityScale)` из новой чистой 2D-карты погоды (кэш в `colortex8.ba`) + высотные профили Nubis³ (плоский LCL, купола, слоистый покров, грозовая наковальня);
+   - Дословный `GetUprezzedVoxelCloudDensity` (`ValueErosion`, `billowy_type_gradient = pow(P, 0.25)`, `HHF` folding вблизи, `pow` sharpening, дистанционное смягчение/эмуляция MIP для Iris `.dat`, ветер + `wind_shear` + лёгкое «кипение» по Y);
+   - Разделение `mProfile = P * S` (дёшево для `cloud_scatter.csh` / `d0_sky_map`) и `mFull` (полный up-rez для `troposphere.glsl` и ближнего `cloud_sun_depth`) как в `VoxelCloudSampler.cg`!
+4. Прогнать офлайн-сравнение **PT vs Новый RT** на погодных сценах + проверить живой Minecraft (скрины отдавать пользователю напрямую без собственного анализа/замеров по скринам).
+5. **Только после приёмки Фазы 3:** удалить `#define CLOUDS_PHASE1_LES`, `customTexture.les_water_tex` и `shaders/image/tmp_les_1440.dat`.
 
 ### Фаза 4 — Чистка меню/профилей, полная валидация пака и финальная приёмка
 1. Синхронно обновить `shaders/settings.glsl` (читать только целевые строки через `grep`!), `shaders/shaders.properties`, `shaders/lang/en_US.lang`:

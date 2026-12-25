@@ -20,49 +20,37 @@ void main() {
         if (i == 0) pixels[0] = vec4(
             SEA_LEVEL + (troposphere_bottom() - planet_radius) / CLOUDS_SCALE,
             SEA_LEVEL + (clouds_params.geometry.x - planet_radius) / CLOUDS_SCALE,
-            CLOUDS_SCALE, clouds_base_relief
+            CLOUDS_SCALE, 0.0
         );
         return;
     }
     if (stage_id == 6) {
         // 3D column geometry probe across a grid_size x grid_size horizontal grid
         // spanning [-grid_extent_m/2, +grid_extent_m/2]^2 in atmospheric metres.
-        // Output per column: (z_base_norm, z_top_norm, max_density, coverage).
+        // Output per column: (z_base_norm, z_top_norm, column_tau, coverage).
         if (i >= grid_size * grid_size) return;
         ivec2 gx = ivec2(i % grid_size, i / grid_size);
         vec2 rel = ((vec2(gx) + 0.5) / float(grid_size) - 0.5) * grid_extent_m;
         float max_depth = troposphere_max_depth();
+        float ext = troposphere_extinction();
         const int NZ = 48;
+        float dz = max_depth / float(NZ);
         float z_base = 2.0;
         float z_top = -1.0;
-        float max_d = 0.0;
-        vec2 col0 = troposphere_column(rel);
+        float tau_col = 0.0;
+        vec2 col0 = sample_clouds_coverage_map(rel);
         for (int k = 0; k < NZ; ++k) {
             float hn = (float(k) + 0.5) / float(NZ);
             float h = hn * max_depth;
             vec3 pos = vec3(rel.x, h, rel.y);
-            vec2 shear, column;
-            if (!troposphere_is_empty(pos, h, shear, column)) {
-                vec4 bf;
-                float hf, ab, af, ct, cr;
-                float d = clouds_troposphere_density(
-                    pos, h, shear, column, 0.0,
-                #ifdef CLOUDS_HF_WEIGHT
-                    0.0,
-                #endif
-                #ifdef CLOUDS_BASE_LIFT
-                    troposphere_base_lift(pos.xz),
-                #endif
-                    hf, ab, af, ct, cr, bf
-                );
-                if (d > 0.01) {
-                    z_base = min(z_base, hn);
-                    z_top = max(z_top, hn);
-                    max_d = max(max_d, d);
-                }
+            float d = sample_cloud_density(pos, 2500.0);
+            if (d > 0.01) {
+                z_base = min(z_base, hn);
+                z_top = max(z_top, hn);
+                tau_col += d * ext * dz;
             }
         }
-        pixels[i] = vec4(z_base > 1.5 ? -1.0 : z_base, z_top, max_d, col0.x);
+        pixels[i] = vec4(z_base > 1.5 ? -1.0 : z_base, z_top, tau_col, col0.x);
         return;
     }
     if (stage_id == 4 || stage_id == 5) {
@@ -72,13 +60,11 @@ void main() {
         ivec2 point = (ivec2(i % 128, i / 128) - 64) * (stage_id == 4 ? 128 : 5);
         vec2 rel = (vec2(point) - reference_camera) * CLOUDS_SCALE;
         if (stage_id == 5) {
-            pixels[i] = vec4(troposphere_column(rel), 0.0, 0.0);
+            pixels[i] = vec4(sample_clouds_coverage_map(rel), 0.0, 0.0);
             return;
         }
         vec2 column = clouds_local_weather_field(rel);
-        vec2 xz = camera_world_xz() + rel / CLOUDS_SCALE;
-        vec4 base = clouds_base_field(noisetex, xz, world_age, rainStrength);
-        pixels[i] = vec4(column, base.x / max(clouds_base_relief, 0.001), base.w);
+        pixels[i] = vec4(column, 0.0, rainStrength);
         return;
     }
     if (stage_id < 3) {
