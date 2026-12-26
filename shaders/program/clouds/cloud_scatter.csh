@@ -58,6 +58,7 @@ CloudsParameters clouds_params = CloudsParameters(
 );
 
 #include "/include/sky/clouds/density.glsl"
+#include "/include/sky/clouds/upper_density.glsl"
 
 #define CLOUD_SCATTER_SSBO_RW
 #include "/include/sky/clouds/scatter_clipmap.glsl"
@@ -115,7 +116,12 @@ float compute_beam_world(vec2 world_xz, float h, float depth_m, vec3 light, floa
     float low_sun = 1.0 - smoothstep(0.05, 0.28, light.y);
     float max_range = mix(16000.0, 24000.0, low_sun);
     float max_dist = min((depth_m - h) / max(light.y, 0.01), max_range);
-    if (max_dist <= 1.0) return 1.0;
+    // Top-down spatial shadow from ~5 km altocumulus/altostratus & ~8.5 km cirrus/cirrostratus
+    // (0.00 ms early-out when upper layers are inactive).
+    float upper_t = upper_cloud_sun_transmittance_world(
+        world_xz, (troposphere_bottom() - planet_radius) + h, light
+    );
+    if (max_dist <= 1.0) return upper_t;
     // Adaptive step count with gr = 1.11 (matches 1.08^40 near-field resolution at N=28,
     // and shrinks cleanly to N=10 near cloud top / high sun)
     int N = clamp(int(ceil(max_dist / 220.0)), 10, 28);
@@ -134,7 +140,7 @@ float compute_beam_world(vec2 world_xz, float h, float depth_m, vec3 light, floa
         t += ds;
         ds *= gr;
     }
-    return exp(-transport * depth);
+    return exp(-transport * depth) * upper_t;
 }
 
 // Clamped 8-tap trilinear sample from the coarse 64x64x16 sub-region in SRC_SAMPLER

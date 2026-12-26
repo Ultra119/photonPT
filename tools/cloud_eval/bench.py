@@ -19,6 +19,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "offline"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("SHADER_ROOT", str(ROOT / "shaders"))
 os.environ.setdefault("NO_INJECT", "shadowtex0")
 
@@ -35,13 +36,15 @@ from clouds import (
 
 SCENES = {
     "Day10_Cumulus":    {"time": 244800, "weather": "clear",   "camera": [0, 96, 0, 115, -14], "fov": 88, "exposure": 0.18},
+    "Day10_SunAw_10d":  {"time": 251600, "weather": "clear",   "camera": [0, 96, 0, -90, -14], "fov": 88, "exposure": 0.28},
+    "Day10_Sun_Face":   {"time": 252250, "weather": "clear",   "camera": [0, 96, 0,  90, -14], "fov": 88, "exposure": 0.28},
     "Day10_Sunset":     {"time": 252250, "weather": "clear",   "camera": [0, 96, 0,  90, -14], "fov": 88, "exposure": 0.28},
     "Day10_Sunset_Hz":  {"time": 252250, "weather": "clear",   "camera": [0, 96, 0,  90,  -6], "fov": 90, "exposure": 0.28},
     "Day10_Sunset_Low": {"time": 252650, "weather": "clear",   "camera": [0, 96, 0,  90,  -8], "fov": 90, "exposure": 0.34},
     "Day10_Sunset_Aw":  {"time": 252250, "weather": "clear",   "camera": [0, 96, 0, -90, -14], "fov": 88, "exposure": 0.28},
     "Day10_Sunset_Sd":  {"time": 252250, "weather": "clear",   "camera": [0, 96, 0,   0, -14], "fov": 88, "exposure": 0.28},
     "Day11_Clear":      {"time": 268800, "weather": "clear",   "camera": [0, 96, 0,  90, -14], "fov": 88, "exposure": 0.18},
-    "Day15_Rain":       {"time": 364800, "weather": "rain",    "camera": [0, 96, 0, 100, -18], "fov": 88, "exposure": 0.22},
+    "Day15_Rain":       {"time": 364800, "weather": "rain",    "camera": [0, 96, 0, 100, -24], "fov": 88, "exposure": 0.22},
     "Day16_Storm":      {"time": 388800, "weather": "thunder", "camera": [0, 96, 0,  90, -14], "fov": 88, "exposure": 0.22},
     "Day16_StormSun":   {"time": 396250, "weather": "thunder", "camera": [0, 96, 0,  90, -10], "fov": 88, "exposure": 0.30},
     "Day20_MultiZ":     {"time": 484800, "weather": "clear",   "camera": [0, 96, 0, 115, -14], "fov": 88, "exposure": 0.18},
@@ -49,7 +52,11 @@ SCENES = {
     "Day20_MultiZ_Hz":  {"time": 492550, "weather": "clear",   "camera": [0, 96, 0,  90,  -6], "fov": 90, "exposure": 0.34},
     "Day24_Night":      {"time": 594000, "weather": "clear",   "camera": [0, 96, 0, 180, -18], "fov": 88, "exposure": 6.00},
     # Expanded meteorological cloud catalog anchors (Day 21..30)
+    "Day6_BrokenOv":       {"time": 148800, "weather": "clear",   "camera": [0, 96, 0,  90, -14], "fov": 88, "exposure": 0.22},
+    "Day6_BrokenOv_Sun":   {"time": 156150, "weather": "clear",   "camera": [0, 96, 0,  90, -12], "fov": 88, "exposure": 0.30},
+    "Twilight_NLC":        {"time": 253550, "weather": "clear",   "camera": [0, 96, 0,  90, -14], "fov": 90, "exposure": 4.20},
     "Day21_Cirrostratus":  {"time": 508800, "weather": "clear",   "camera": [0, 96, 0,  90, -26], "fov": 88, "exposure": 0.18},
+    "Day21_Halo_Sun":      {"time": 516100, "weather": "clear",   "camera": [0, 96, 0,  90, -18], "fov": 92, "exposure": 0.26},
     "Day22_Altocumulus":   {"time": 532800, "weather": "clear",   "camera": [0, 96, 0, 100, -64], "fov": 86, "exposure": 0.18},
     "Day23_Altostratus":   {"time": 556800, "weather": "clear",   "camera": [0, 96, 0,  90, -20], "fov": 88, "exposure": 0.20},
     "Day24_Fractocumulus": {"time": 580800, "weather": "clear",   "camera": [0, 96, 0, 115, -16], "fov": 88, "exposure": 0.18},
@@ -493,14 +500,30 @@ def cmd_render(args):
             ({"time": 724800, "weather": "thunder", "camera": [cx30, 96.0, cz30, yaw_toward(cx30, cz30, cx30 + wdx * 1000, cz30 + wdz * 1000), -26.0], "fov": 96, "exposure": 0.26}, "3. Day30 Directly Under Center (Downwind)"),
             ({"time": 732200, "weather": "thunder", "camera": [cx30s, 96.0, cz30s, yaw_toward(cx30s, cz30s, cx30s + sdx * 1000, cz30s + sdz * 1000), -26.0], "fov": 96, "exposure": 0.36}, "4. Day30 Directly Under Center (Side Sunset)"),
         ]
+    elif args.preset == "upper_showcase":
+        specs = [
+            (SCENES["Day6_BrokenOv_Sun"],  "1. Day6 Broken Overcast + Upper Shadow"),
+            (SCENES["Day21_Halo_Sun"],     "2. Day21 Cirrostratus (22-deg Ice Halo)"),
+            (SCENES["Day22_Altocumulus"],  "3. Day22 Altocumulus (Mid 5km)"),
+            (SCENES["Day23_Altostratus"],  "4. Day23 Altostratus (Milky Corona)"),
+            (SCENES["Day10_Cumulus"],      "5. Day10 Cumulus + Cirrus"),
+            (SCENES["Twilight_NLC"],       "6. Twilight Noctilucent (80km Arc)"),
+        ]
     else:
         raise ValueError(f"Unknown preset: {args.preset}")
 
     tiles = [render_one(sc, lbl) for sc, lbl in specs]
-    grid = np.concatenate([
-        np.concatenate([tiles[0], tiles[1]], axis=1),
-        np.concatenate([tiles[2], tiles[3]], axis=1),
-    ], axis=0)
+    if len(tiles) == 6:
+        grid = np.concatenate([
+            np.concatenate([tiles[0], tiles[1]], axis=1),
+            np.concatenate([tiles[2], tiles[3]], axis=1),
+            np.concatenate([tiles[4], tiles[5]], axis=1),
+        ], axis=0)
+    else:
+        grid = np.concatenate([
+            np.concatenate([tiles[0], tiles[1]], axis=1),
+            np.concatenate([tiles[2], tiles[3]], axis=1),
+        ], axis=0)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     write_png(out, grid)
@@ -615,6 +638,282 @@ def cmd_ab_git(args):
         print(f"Saved A/B sheet (LEFT={args.ref} | RIGHT=NEW): {out} ({sheet.shape[1]}x{sheet.shape[0]})")
 
 
+DEFAULT_PT_SCENES = [
+    "Day10_SunAw_10d", "Day10_Sun_Face", "Day10_Cumulus",
+    "Day15_Rain", "Day16_Storm", "Day10_Sunset_Hz", "Day28_Cumulonimbus",
+]
+
+TERM_SCENES = [
+    ("Term_1.1d_Sun",  {"time": 252650, "weather": "clear", "camera": [0, 96, 0,  90, -8], "fov": 90, "exposure": 0.34}),
+    ("Term_1.1d_Anti", {"time": 252650, "weather": "clear", "camera": [0, 96, 0, -90, -8], "fov": 90, "exposure": 0.34}),
+    ("Term_-0.2d_Sun", {"time": 252850, "weather": "clear", "camera": [0, 96, 0,  90, -8], "fov": 90, "exposure": 0.50}),
+    ("Term_-0.2d_Anti",{"time": 252850, "weather": "clear", "camera": [0, 96, 0, -90, -8], "fov": 90, "exposure": 0.50}),
+]
+
+PT_EVAL_DEFINES = ["!CLOUDS_CIRRUS", "!CLOUDS_NOCTILUCENT"]
+LUMA_2020 = np.array([0.2627, 0.6780, 0.0593], dtype=np.float64)
+
+
+def _luma(rgb):
+    return np.sum(rgb * LUMA_2020, axis=-1)
+
+
+def _hf_noise(img_y, mask):
+    if mask.sum() < 20:
+        return 0.0
+    pad = np.pad(img_y, 1, mode="edge")
+    box = (
+        pad[:-2, :-2] + pad[:-2, 1:-1] + pad[:-2, 2:]
+        + pad[1:-1, :-2] + pad[1:-1, 1:-1] + pad[1:-1, 2:]
+        + pad[2:, :-2] + pad[2:, 1:-1] + pad[2:, 2:]
+    ) / 9.0
+    return float(np.mean(np.abs(img_y[mask] - box[mask])) / max(np.mean(img_y[mask]), 1e-5))
+
+
+def _load_or_bake_pt_scenes(names, size, spp, force=False, defines=None):
+    """Cache clean Stage-3 PT references per scene under tools/cloud_eval/cache_pt/bench_<hash>/."""
+    import hashlib, json, time
+    defs = list(PT_EVAL_DEFINES if defines is None else defines)
+    h = hashlib.sha256()
+    h.update(source(defs, mode="pt-reference").encode())
+    h.update((ROOT / "tools/offline/clouds.py").read_bytes())
+    for tex in ("noise.png", "cloud_shape.dat", "cloud_detail.dat", "atmosphere/scattering.dat"):
+        h.update((SHADERS / "image" / tex).read_bytes())
+    key = h.hexdigest()[:12]
+    cdir = Path(__file__).resolve().parent / "cache_pt" / f"bench_{key}_{size[0]}x{size[1]}_s{spp}"
+    cdir.mkdir(parents=True, exist_ok=True)
+
+    missing = [nm for nm in names if force or not (cdir / f"{nm}.npz").is_file()]
+    if missing:
+        print(f"[PT] Baking {len(missing)}/{len(names)} scenes @ {size[0]}x{size[1]} ({spp} SPP, storm=max(spp,512))...", flush=True)
+        ren = Renderer(source(defs, mode="pt-reference"))
+        try:
+            drv = Suite(ren)
+            for nm in missing:
+                t0 = time.perf_counter()
+                sc_spp = max(spp, 512) if "Storm" in nm else spp
+                sc = dict(SCENES[nm], name=nm, size=list(size), samples=sc_spp)
+                srgb, lin = drv.render(sc, mode="pt-reference", return_linear=True, batch_spp=4)
+                np.savez_compressed(cdir / f"{nm}.npz", srgb=srgb.astype(np.float32), linear=lin.astype(np.float32))
+                print(f"[PT]   {nm:18s} ({sc_spp} SPP) in {time.perf_counter()-t0:.1f}s", flush=True)
+        finally:
+            ren.close()
+    else:
+        print(f"[PT] Using cached PT references ({cdir.name})", flush=True)
+
+    out = {}
+    for nm in names:
+        d = np.load(cdir / f"{nm}.npz")
+        out[nm] = (d["srgb"], d["linear"])
+    return out
+
+
+def _render_rt_scenes(names, size, spp, clouds_patch=None, defines=None):
+    defs = list(PT_EVAL_DEFINES if defines is None else defines)
+    ren = Renderer(source(defs, mode="realtime", clouds_patch=clouds_patch))
+    out = {}
+    try:
+        drv = Suite(ren)
+        for nm in names:
+            sc = dict(SCENES[nm], name=nm, size=list(size), samples=spp)
+            out[nm] = drv.render(sc, mode="realtime", return_linear=True)
+    finally:
+        ren.close()
+    return out
+
+
+def _render_rt_git_ref(ref, names, size, spp, defines=None):
+    import subprocess, tempfile
+    defs = list(PT_EVAL_DEFINES if defines is None else defines)
+    with tempfile.TemporaryDirectory() as td:
+        subprocess.run(["git", "worktree", "add", "--detach", td, ref], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            ref_shaders = Path(td) / "shaders"
+            old_root = check.ROOT
+            check.ROOT = ref_shaders
+            import clouds as clouds_mod
+            import runtime as runtime_mod
+            clouds_mod.SHADERS = ref_shaders
+            runtime_mod.SHADERS = ref_shaders
+            ren = Renderer(clouds_mod.source(defs, mode="realtime"))
+            out = {}
+            try:
+                drv = clouds_mod.Suite(ren)
+                for nm in names:
+                    sc = dict(SCENES[nm], name=nm, size=list(size), samples=spp)
+                    out[nm] = drv.render(sc, mode="realtime", return_linear=True)
+            finally:
+                ren.close()
+                check.ROOT = old_root
+                clouds_mod.SHADERS = old_root
+                runtime_mod.SHADERS = old_root
+            return out
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", td], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def cmd_pt_cmp(args):
+    """Compare working-tree RT against cached Clean PT (RGB, chroma, SH30, FAR>20km) + optional 2/3-col PNG."""
+    W, H = map(int, args.size.split("x"))
+    names = args.scenes.split(",") if args.scenes else list(DEFAULT_PT_SCENES)
+    defs = [] if args.with_upper else list(PT_EVAL_DEFINES)
+    pt_data = _load_or_bake_pt_scenes(names, (W, H), args.pt_spp, force=args.force_pt, defines=defs)
+    rt_data = _render_rt_scenes(names, (W, H), args.rt_spp, defines=defs)
+
+    old_ret = "    return CloudsResult(vec4(radiance, ambient_w), integral.transmission, apparent_distance, true);"
+    dist_data = _render_rt_scenes(
+        names, (W, H), 4,
+        clouds_patch=lambda s: s.replace(old_ret, "    return CloudsResult(vec4(apparent_distance, 0.0, 0.0, 0.0), 0.0, apparent_distance, true);"),
+        defines=defs,
+    )
+    ref_data = _render_rt_git_ref(args.ref, names, (W, H), args.rt_spp, defines=defs) if args.ref else None
+
+    print(f"\n=== RT vs CLEAN PT ({W}x{H}, PT={args.pt_spp} SPP, RT={args.rt_spp} SPP, op>0.70) ===")
+    for nm in names:
+        pt_lin = pt_data[nm][1]
+        rt_lin = rt_data[nm][1]
+        assert np.isfinite(rt_lin).all(), f"NaN/Inf detected in {nm}!"
+        pt_y, rt_y = _luma(pt_lin[..., :3]), _luma(rt_lin[..., :3])
+        m = (pt_lin[..., 3] > 0.70) & (pt_y > 0.02)
+        if m.sum() < 10:
+            print(f"  {nm:18s}: too few opaque pixels")
+            continue
+        r = rt_y[m] / pt_y[m]
+        l1 = float(np.mean(np.abs(rt_y[m] - pt_y[m])) / np.mean(pt_y[m]))
+        pt_br = float(np.median(np.maximum(pt_lin[m, 2], 1e-5) / np.maximum(pt_lin[m, 0], 1e-5)))
+        rt_br = float(np.median(np.maximum(rt_lin[m, 2], 1e-5) / np.maximum(rt_lin[m, 0], 1e-5)))
+        pt_chr = np.maximum(pt_lin[m, :3], 1e-5); pt_chr /= np.sum(pt_chr, axis=-1, keepdims=True)
+        rt_chr = np.maximum(rt_lin[m, :3], 1e-5); rt_chr /= np.sum(rt_chr, axis=-1, keepdims=True)
+        chr_e = float(np.mean(np.linalg.norm(rt_chr - pt_chr, axis=-1)))
+        q30 = np.percentile(pt_y[m], 30)
+        ms = m & (pt_y <= q30)
+        sh_p50 = float(np.median(rt_y[ms] / pt_y[ms]))
+        sh_br = float(np.median(np.maximum(rt_lin[ms, 2], 1e-5) / np.maximum(rt_lin[ms, 0], 1e-5)))
+        sh_pt_br = float(np.median(np.maximum(pt_lin[ms, 2], 1e-5) / np.maximum(pt_lin[ms, 0], 1e-5)))
+
+        dmap = dist_data[nm][1][..., 0]
+        mf = m & (dmap > 20000.0)
+        far_s = ""
+        if mf.sum() > 20:
+            fr = rt_y[mf] / pt_y[mf]
+            f_br = float(np.median(np.maximum(rt_lin[mf, 2], 1e-5) / np.maximum(rt_lin[mf, 0], 1e-5)))
+            f_pt_br = float(np.median(np.maximum(pt_lin[mf, 2], 1e-5) / np.maximum(pt_lin[mf, 0], 1e-5)))
+            far_s = (
+                f" | FAR(>20km): p50={np.median(fr):.2f} phan={np.mean(fr<0.72)*100:4.1f}% "
+                f"B/R={f_br:.2f}({f_pt_br:.2f}) hf={_hf_noise(rt_y, mf)*100:4.1f}%({_hf_noise(pt_y, mf)*100:4.1f}%)"
+            )
+        print(
+            f"  {nm:18s}: l1={l1:.3f} p50={np.median(r):.2f} miss={np.mean(r>1.35)*100:4.1f}% phan={np.mean(r<0.72)*100:4.1f}% "
+            f"B/R={rt_br:.2f}({pt_br:.2f}) chr={chr_e:.3f} | SH30={sh_p50:.2f} B/R={sh_br:.2f}({sh_pt_br:.2f}){far_s}"
+        )
+
+    if args.out:
+        from contact_sheet import draw_text
+        cols = 3 if ref_data is not None else 2
+        pad, header_h, row_label_h = 6, 26, 16
+        total_w = cols * W + (cols + 1) * pad
+        total_h = header_h + len(names) * (H + row_label_h + pad) + pad
+        canvas = np.full((total_h, total_w, 3), 20, dtype=np.uint8)
+        titles = [f"CLEAN PT {args.pt_spp} SPP", f"REF RT {args.ref}", "NEW RT"] if ref_data is not None else [f"CLEAN PT {args.pt_spp} SPP", "REALTIME RT"]
+        for c, t in enumerate(titles):
+            draw_text(canvas, pad + c * (W + pad) + 4, 10, t, color=(215, 230, 255), scale=1)
+        for ri, nm in enumerate(names):
+            yl = header_h + ri * (H + row_label_h + pad)
+            yi = yl + row_label_h
+            draw_text(canvas, pad + 4, yl + 4, f"{ri+1}. {nm}", color=(240, 240, 240), scale=1)
+            imgs = (pt_data[nm][0], ref_data[nm][0], rt_data[nm][0]) if ref_data is not None else (pt_data[nm][0], rt_data[nm][0])
+            for c, arr in enumerate(imgs):
+                u8 = np.rint(np.clip(arr[..., :3], 0.0, 1.0) * 255.0).astype(np.uint8)
+                canvas[yi:yi + H, pad + c * (W + pad):pad + c * (W + pad) + W] = u8
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        write_png(out, canvas)
+        print(f"Saved comparison sheet: {out} ({total_w}x{total_h})")
+
+
+def cmd_diag_zones(args):
+    """Zone (Fine/Coarse/Horiz/Far) & lighting component breakdown (sun/zen/hor/gnd, sky_w, w_zen) vs cached PT."""
+    W, H = map(int, args.size.split("x"))
+    names = args.scenes.split(",") if args.scenes else ["Day10_Cumulus", "Day10_Sun_Face", "Day10_Sunset_Hz", "Day28_Cumulonimbus"]
+    pt_data = _load_or_bake_pt_scenes(names, (W, H), args.pt_spp)
+    rt_data = _render_rt_scenes(names, (W, H), 8)
+
+    old_ret = "    return CloudsResult(vec4(radiance, ambient_w), integral.transmission, apparent_distance, true);"
+    d_probe = _render_rt_scenes(
+        names, (W, H), 4,
+        clouds_patch=lambda s: s.replace(old_ret, "    return CloudsResult(vec4(apparent_distance, sky_total, ground_acc, ambient_w), 0.0, apparent_distance, true);"),
+    )
+    c1_rep = """    vec3 c_sun = integral.weights.x * direct;
+    vec3 c_zen = integral.weights.y * cloud_sky_zenith * curve_sky_scale;
+    vec3 c_hor = (integral.weights.z * cloud_sky_fwd + integral.weights.w * cloud_sky_back) * curve_sky_scale;
+    vec3 L = vec3(0.2627, 0.6780, 0.0593);
+    return CloudsResult(vec4(dot(c_sun, L), dot(c_zen, L), dot(c_hor, L), ambient_w), 0.0, apparent_distance, true);"""
+    c2_rep = """    vec3 c_gnd = ground_acc * ground;
+    vec3 L = vec3(0.2627, 0.6780, 0.0593);
+    return CloudsResult(vec4(dot(c_gnd, L), integral.weights.y / max(sky_total, 1e-5), integral.weights.z / max(sky_total, 1e-5), ambient_w), 0.0, apparent_distance, true);"""
+    c1_probe = _render_rt_scenes(names, (W, H), 4, clouds_patch=lambda s: s.replace(old_ret, c1_rep))
+    c2_probe = _render_rt_scenes(names, (W, H), 4, clouds_patch=lambda s: s.replace(old_ret, c2_rep))
+
+    for nm in names:
+        pt_lin, rt_lin = pt_data[nm][1], rt_data[nm][1]
+        pt_y, rt_y = _luma(pt_lin[..., :3]), _luma(rt_lin[..., :3])
+        dp, c1, c2 = d_probe[nm][1], c1_probe[nm][1], c2_probe[nm][1]
+        dmap, op = dp[..., 0], pt_lin[..., 3]
+        print(f"\n[{nm}]")
+        for zname, lo, hi in [("Fine <5km", 0, 5000), ("Coarse 5-20km", 5000, 20000), ("Horiz 20-45km", 20000, 45000), ("Far >45km", 45000, 200000)]:
+            m = (op > 0.70) & (pt_y > 0.02) & (dmap >= lo) & (dmap < hi)
+            if m.sum() < 20:
+                continue
+            r = rt_y[m] / pt_y[m]
+            pt_br = float(np.median(np.maximum(pt_lin[m, 2], 1e-5) / np.maximum(pt_lin[m, 0], 1e-5)))
+            rt_br = float(np.median(np.maximum(rt_lin[m, 2], 1e-5) / np.maximum(rt_lin[m, 0], 1e-5)))
+            q25 = np.percentile(pt_y[m], 25)
+            ms = m & (pt_y <= q25)
+            sh_p50 = float(np.median(rt_y[ms] / pt_y[ms]))
+            sh_br = float(np.median(np.maximum(rt_lin[ms, 2], 1e-5) / np.maximum(rt_lin[ms, 0], 1e-5)))
+            sh_pt_br = float(np.median(np.maximum(pt_lin[ms, 2], 1e-5) / np.maximum(pt_lin[ms, 0], 1e-5)))
+            print(
+                f"  {zname:14s} (n={m.sum():5d}): ptY={np.median(pt_y[m]):.2f} rtY={np.median(rt_y[m]):.2f} p50={np.median(r):.2f} "
+                f"B/R={rt_br:.2f}({pt_br:.2f}) | SH25: p50={sh_p50:.2f} B/R={sh_br:.2f}({sh_pt_br:.2f})"
+            )
+            print(
+                f"    Y[sun={np.median(c1[m,0]):.2f} zen={np.median(c1[m,1]):.2f} hor={np.median(c1[m,2]):.2f} gnd={np.median(c2[m,0]):.2f}] "
+                f"| w[sky={np.median(dp[m,1]):.2f} gnd={np.median(dp[m,2]):.2f} wzen={np.median(c2[m,1]):.2f} wfwd={np.median(c2[m,2]):.2f}]"
+            )
+
+    if args.terminator:
+        print("\n=== CURVED-EARTH TWILIGHT TERMINATOR ===")
+        ren = Renderer(source(PT_EVAL_DEFINES, mode="realtime"))
+        try:
+            drv = Suite(ren)
+            for tname, tsc in TERM_SCENES:
+                _, lin = drv.render(dict(tsc, name=tname, size=[W, H], samples=8), mode="realtime", return_linear=True)
+                y = _luma(lin[..., :3])
+                m = lin[..., 3] > 0.70
+                if m.sum() > 10:
+                    print(f"  {tname:16s}: RT Y p50/p90 = {np.percentile(y[m], 50):.3f} / {np.percentile(y[m], 90):.3f}")
+        finally:
+            ren.close()
+
+
+def cmd_aco(args):
+    """Print Mesa ACO compute shader register/occupancy stats (VGPR, Max Waves, Scratch, Spills)."""
+    import subprocess
+    env = dict(os.environ, AMD_DEBUG="cs,stats", PHOTON_GPU="1")
+    proc = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "gpu", "--scenes", args.scene],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if "Shader Stats:" in ln]
+    print(f"=== Mesa ACO CS Stats ({args.scene}, {len(lines)} compiled shaders) ===")
+    for idx, ln in enumerate(lines):
+        m = re.search(r"SGPRS:\s*(\d+)\s+VGPRS:\s*(\d+)\s+Code Size:\s*(\d+).*Scratch:\s*(\d+)\s+Max Waves:\s*(\d+)\s+Spilled SGPRs:\s*(\d+)\s+Spilled VGPRs:\s*(\d+).*\(([^)]+)\)", ln)
+        if m:
+            sg, vg, cs, scr, mw, ssp, vsp, mode = m.groups()
+            flag = " [SPILL!]" if (int(scr) > 0 or int(ssp) > 0 or int(vsp) > 0) else ""
+            print(f"  [{idx:02d}] {mode:7s} VGPR={int(vg):3d} SGPR={int(sg):3d} MaxWaves={int(mw):2d} Scratch={int(scr)} Spill={ssp}/{vsp} Code={int(cs):6d}{flag}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Photon cloud GPU benchmark, ablation, audit & render CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -629,8 +928,8 @@ def main():
     p_au = sub.add_parser("audit", help="Run Suite.verify() and 3D column geometry audit")
     p_au.add_argument("--scene", default="Day16_Storm", choices=sorted(SCENES.keys()))
 
-    p_rn = sub.add_parser("render", help="Render 2x2 contact sheet")
-    p_rn.add_argument("preset", choices=["cb_showcase", "sunset_360", "catalog_high", "catalog_dry", "catalog_front", "catalog_storm"])
+    p_rn = sub.add_parser("render", help="Render 2x2 or 3x2 contact sheet")
+    p_rn.add_argument("preset", choices=["cb_showcase", "sunset_360", "catalog_high", "catalog_dry", "catalog_front", "catalog_storm", "upper_showcase"])
     p_rn.add_argument("--out", required=True)
     p_rn.add_argument("--spp", type=int, default=4)
     p_rn.add_argument("--size", default="800x450")
@@ -648,8 +947,37 @@ def main():
     p_df.add_argument("--size", default="800x450")
     p_df.add_argument("--out", default="")
 
+    p_pt = sub.add_parser("pt_cmp", help="Compare RT vs cached Clean PT (RGB, chroma, SH30, FAR>20km) + optional PNG")
+    p_pt.add_argument("--scenes", default="", help="Comma-separated scene names (default: 7-scene PT suite)")
+    p_pt.add_argument("--size", default="320x180")
+    p_pt.add_argument("--pt-spp", type=int, default=384)
+    p_pt.add_argument("--rt-spp", type=int, default=16)
+    p_pt.add_argument("--ref", default="", help="Optional git ref for 3-column CLEAN PT | REF RT | NEW RT sheet")
+    p_pt.add_argument("--out", default="", help="Optional output PNG comparison sheet path")
+    p_pt.add_argument("--force-pt", action="store_true")
+    p_pt.add_argument("--with-upper", action="store_true", help="Enable upper cloud layers (altocumulus/cirrus/noctilucent) in PT & RT")
+
+    p_dz = sub.add_parser("diag_zones", help="Distance-zone (Fine/Coarse/Horiz/Far) & lighting component breakdown vs PT")
+    p_dz.add_argument("--scenes", default="", help="Comma-separated scene names")
+    p_dz.add_argument("--size", default="320x180")
+    p_dz.add_argument("--pt-spp", type=int, default=384)
+    p_dz.add_argument("--terminator", action="store_true", help="Also print curved-Earth twilight terminator stats")
+
+    p_aco = sub.add_parser("aco", help="Print Mesa ACO compute shader VGPR/Max Waves/Spill summary")
+    p_aco.add_argument("--scene", default="Day10_Cumulus", choices=sorted(SCENES.keys()))
+
     args = ap.parse_args()
-    {"gpu": cmd_gpu, "ablate": cmd_ablate, "audit": cmd_audit, "render": cmd_render, "live": cmd_live, "ab_git": cmd_ab_git}[args.cmd](args)
+    {
+        "gpu": cmd_gpu,
+        "ablate": cmd_ablate,
+        "audit": cmd_audit,
+        "render": cmd_render,
+        "live": cmd_live,
+        "ab_git": cmd_ab_git,
+        "pt_cmp": cmd_pt_cmp,
+        "diag_zones": cmd_diag_zones,
+        "aco": cmd_aco,
+    }[args.cmd](args)
 
 
 if __name__ == "__main__":

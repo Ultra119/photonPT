@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-python=${PHOTON_PYTHON:-"$HOME/.cache/photon-offline/bin/python"}
-if [[ -z "${PHOTON_PYTHON:-}" && ! -x "$python" ]]; then
+repo=$(cd "$here/../.." && pwd)
+if [[ -n "${PHOTON_PYTHON:-}" ]]; then
+    python=$PHOTON_PYTHON
+elif [[ -x "$repo/venv/bin/python" ]]; then
+    python="$repo/venv/bin/python"
+elif [[ -x "$HOME/.cache/photon-offline/bin/python" ]]; then
+    python="$HOME/.cache/photon-offline/bin/python"
+else
     python=python3
 fi
 if ! "$python" -c 'import moderngl, numpy, png' 2>/dev/null; then

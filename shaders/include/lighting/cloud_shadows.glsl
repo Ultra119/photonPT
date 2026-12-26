@@ -59,8 +59,8 @@ float get_cloud_shadows_fast(sampler2D cloud_shadow_map, vec3 scene_pos) {
 }
 
 #if defined PROGRAM_PREPARE1 && defined CLOUD_SHADOWS
-#include "/include/sky/clouds/cirrus.glsl"
 #include "/include/sky/clouds/density.glsl"
+#include "/include/sky/clouds/upper_density.glsl"
 
 // Integrate extinction towards the light. Each new segment lies sunward
 // of the last one and attenuates its contribution to the height moment.
@@ -107,19 +107,39 @@ vec2 render_cloud_shadow_map(vec2 uv) {
 #endif
 
 #ifdef CLOUDS_CIRRUS
-    if (clouds_params.high_and_rays.x > eps || clouds_params.high_and_rays.y > eps) {
-        float t = intersect_sphere(origin, light_dir, clouds_cirrus_radius).y;
-        vec3 pos = origin + light_dir * t;
-        float density = clouds_cirrus_density(pos.xz, 0.5);
-        float tau_step = 0.5 * clouds_cirrus_extinction_coeff * CLOUDS_CIRRUS_THICKNESS
-            * density / (light_dir.y + eps);
-        float ci_trans = exp(-tau_step);
-        // Attribute only the remaining unblocked light to cirrus altitude so thin
-        // high ice never pulls a thick low cloud's intercept height up into km-high
-        // false self-shadowing.
-        shadow.y += (CLOUDS_CIRRUS_ALTITUDE / cloud_height_range)
-            * shadow.x * (1.0 - ci_trans);
-        shadow.x *= ci_trans;
+    vec2 cam_xz = camera_world_xz() * CLOUDS_SCALE;
+    vec2 mid_amt = upper_clouds_mid_amounts();
+    if (upper_clouds_mid_active(mid_amt)) {
+        float tm = intersect_sphere(origin, light_dir, clouds_altocumulus_radius).y;
+        if (tm > 0.0) {
+            vec3 pos_m = origin + light_dir * tm;
+            float mu_m = dot(pos_m, light_dir) * inversesqrt(dot(pos_m, pos_m));
+            float slant_m = min(rcp(max(mu_m, 0.0) + 0.11), 6.5);
+            float dummy_as;
+            float tau_m = upper_mid_tau_vert(pos_m.xz + cam_xz, mid_amt, dummy_as) * slant_m;
+            float mid_trans = exp(-tau_m);
+            shadow.y += (clouds_altocumulus_altitude / cloud_height_range)
+                * shadow.x * (1.0 - mid_trans);
+            shadow.x *= mid_trans;
+        }
+    }
+    vec4 high_amt = upper_clouds_high_amounts();
+    if (upper_clouds_high_active(high_amt)) {
+        float th = intersect_sphere(origin, light_dir, clouds_cirrus_radius).y;
+        if (th > 0.0) {
+            vec3 pos_h = origin + light_dir * th;
+            float mu_h = dot(pos_h, light_dir) * inversesqrt(dot(pos_h, pos_h));
+            float slant_h = min(rcp(max(mu_h, 0.0) + 0.09), 7.5);
+            float dummy_v;
+            float tau_h = upper_high_tau_vert(pos_h.xz + cam_xz, high_amt, dummy_v) * slant_h;
+            float ci_trans = exp(-tau_h);
+            // Attribute only the remaining unblocked light to cirrus altitude so thin
+            // high ice never pulls a thick low cloud's intercept height up into km-high
+            // false self-shadowing.
+            shadow.y += (CLOUDS_CIRRUS_ALTITUDE / cloud_height_range)
+                * shadow.x * (1.0 - ci_trans);
+            shadow.x *= ci_trans;
+        }
     }
 #endif
     return shadow;

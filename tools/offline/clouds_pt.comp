@@ -602,6 +602,9 @@ vec4 pt_trace_one_path(
                     );
                 }
                 if (T_sun > 0.0) {
+                    // Top-down shadow from ~5 km altocumulus/altostratus & ~8.5 km cirrus/cirrostratus
+                    // (compiles to 1.0 with zero cost when !CLOUDS_CIRRUS).
+                    T_sun *= upper_cloud_sun_transmittance(cur_world, nee_dir);
                     vec3 L_sun = sunlight_color
                         * atmosphere_transmittance(cur_world, nee_dir)
                         * (moonlit ? moon_color : sun_color);
@@ -693,8 +696,26 @@ void main() {
             uint rng = uint(i) * 1973u + uint(s_idx) * 9277u + 26699u;
             pt_pcg(rng);
             vec4 res = pt_trace_one_path(eye, dir, sky, rng);
-            vec3 total_rad = res.rgb + background * (1.0 - res.a);
-            batch_sum += vec4(total_rad, res.a);
+            vec3 bg_rad = background;
+            float bg_tr = 1.0;
+#if defined CLOUDS_CIRRUS || defined CLOUDS_NOCTILUCENT
+            CloudsResult upper = clouds_not_hit;
+#ifdef CLOUDS_CIRRUS
+            float u_dit = pt_rand(rng);
+            upper = blend_layers(upper, draw_altocumulus_clouds(eye, dir, sky, -1.0, u_dit));
+            upper = blend_layers(upper, draw_cirrus_clouds(eye, dir, sky, -1.0, u_dit));
+#endif
+#ifdef CLOUDS_NOCTILUCENT
+            vec4 nlc = draw_noctilucent_clouds(eye, dir, sky);
+            upper.scattering.rgb += nlc.xyz * upper.transmittance;
+            upper.transmittance *= nlc.w;
+#endif
+            bg_rad = upper.scattering.rgb + background * upper.transmittance;
+            bg_tr = upper.transmittance;
+#endif
+            vec3 total_rad = res.rgb + bg_rad * (1.0 - res.a);
+            float total_op = 1.0 - (1.0 - res.a) * bg_tr;
+            batch_sum += vec4(total_rad, total_op);
         }
         accum[i] += batch_sum;
         return;
