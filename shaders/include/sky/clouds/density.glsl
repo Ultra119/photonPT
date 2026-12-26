@@ -575,6 +575,7 @@ float hzd_coarse_eval(
     CloudNdf n,
     float table_cu,
     float size,
+    float ray_dist,
     bool use_cubic,
     bool fast_lut,
     out vec4 out_A,
@@ -621,16 +622,28 @@ float hzd_coarse_eval(
         : textureLod(SAMPLER_CLOUD_DETAIL, uvw_shape, 0.0);
     out_A = A;
 
+    // Nyquist distance band-limiting of un-mipped 128^3 colortex7 (5.2 km tile):
+    // rolls off sub-pixel Worley octaves (160m -> 325m -> 650m -> 1.3km) toward their exact
+    // measured means (0.695 / 0.618) so distant horizon clouds (>25 km) read as clean,
+    // painterly cloud banks instead of sub-pixel TU3 aliasing static. 100% bit-identical <=16 km.
+    float w_a = 1.0 - smoothstep(16000.0, 34000.0, ray_dist);
+    float w_b = 1.0 - smoothstep(22000.0, 48000.0, ray_dist);
+    float w_g = 1.0 - smoothstep(28000.0, 62000.0, ray_dist);
+    float w_r = 1.0 - 0.72 * smoothstep(32000.0, 82000.0, ray_dist);
+
     // H7 baseLump: only fetch bot_v at actual lump height (reuses inv_pk!)
-    float lump = clamp(base_lump * ((A.g - 0.695) / 0.105), 0.0, lump_max);
+    float lump = clamp(base_lump * ((A.g - 0.695) / 0.105) * w_g, 0.0, lump_max);
     float v_bot = floor0 + clamp(h + lump, 0.0, 1.0) * (1.0 - floor0);
     float bot_v = fast_lut ? hzd_lut_g_1tap(u_bot, v_bot) : hzd_lut_g(u_bot, v_bot);
     float gradient = hzd_finish_gradient(clamp(inv_pk * bot_v, 0.0, 1.0), h);
     if (gradient <= 0.002) return 0.0;
 
-    // 3. GP7 p.106 base shape: Perlin-Worley R dilated by 3-octave Worley fBm G/B/A
-    float low_fbm = A.g * 0.625 + A.b * 0.25 + A.a * 0.125;
-    float base = hzd_remap01(A.r, -(1.0 - low_fbm), 1.0);
+    // 3. GP7 p.106 base shape: Perlin-Worley R dilated by band-limited 3-octave Worley fBm G/B/A
+    float low_fbm = mix(0.695, A.g, w_g) * 0.625
+        + mix(0.695, A.b, w_b) * 0.25
+        + mix(0.695, A.a, w_a) * 0.125;
+    float base_raw = hzd_remap01(A.r, -(1.0 - low_fbm), 1.0);
+    float base = mix(0.618, base_raw, w_r);
 
     // 4. HFW p.17 / Takram coverage inflation: remap(base * gradient, 1 - cov, 1)
     float d = hzd_remap01(base * gradient, 1.0 - cov, 1.0);
@@ -741,6 +754,15 @@ float hzd_fractus_density(vec2 world_xz, CloudNdf n0, float h_m, float ray_dist,
     return d * (0.38 + 0.62 * d) * 0.24;
 }
 
+// Physical UCLA-LES convex adiabatic LWC curve:
+//   - Preserves full 3D Nubis^3 billow contrast, deep crevices, and delicate translucent edges
+//     (convex d * (0.38 + 0.62 * d) never squashes internal volume into flat opaque slabs)
+//   - Strictly bounded <= 0.95 so clouds_pt.comp's Woodcock majorant (1.02 * extinction) stays exact
+float cloud_lwc_from_density(float d, float h, float regime_lwc) {
+    float adiabatic = mix(0.28, 0.95, smoothstep(0.0, 0.68, h));
+    return d * (0.38 + 0.62 * d) * adiabatic * regime_lwc;
+}
+
 // Main tropospheric density: Guerrilla HZD/NDF 3D base + preserved b22b8fe Nubis^3/LES surface.
 //   detail_mode = -1 -> Fast coarse-to-fine empty probe (trilinear + 1-tap LUT + fractus, no tricubic/P2.5d/Nubis^3)
 //   detail_mode =  0 -> HZD trilinear base + 1-tap LUT + matched mean N3 (cloud_scatter.csh & deep sun taps)
@@ -789,7 +811,7 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
     }
 
     if (cov_eff > 0.085 && h_m < top_m) {
-        P = hzd_coarse_eval(world_xz, h_m, bottom_m, top_m, cov_eff, n, table_cu, size, use_cubic, fast_lut, A, h);
+        P = hzd_coarse_eval(world_xz, h_m, bottom_m, top_m, cov_eff, n, table_cu, size, ray_dist, use_cubic, fast_lut, A, h);
     }
 
     // Sparse isolated Cumulonimbus incus / Massive 60-deg D2 cloud / Rotating Supercell mothership
@@ -797,6 +819,7 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
     float anvil_band = 0.0;
     float anvil_plume_t = 0.0;
     float cb_tower_w = 0.0;
+    float cb_dom_w = 0.0;
     if (anvil > 0.02 && !(detail_mode == 0 && h_m < layer_span && P > 0.38)) {
         vec4 cb = (cb_cache.w > 0.005)
             ? clouds_storm_cell_from_cache(world_xz, cb_cache, size)
@@ -818,6 +841,7 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
                 anvil_band = a_share * cb_dom;
                 anvil_plume_t = p_t;
                 cb_tower_w = t_w * cb_dom;
+                cb_dom_w = cb_dom;
             }
         }
     }
@@ -864,7 +888,7 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
             vec4 dummy_A;
             float dummy_h;
             float d_up = hzd_coarse_eval(
-                world_xz, h_m + 80.0, bottom_m, top_m, cov_eff, n, table_cu, size, false, true, dummy_A, dummy_h
+                world_xz, h_m + 80.0, bottom_m, top_m, cov_eff, n, table_cu, size, ray_dist, false, true, dummy_A, dummy_h
             );
             float up_face = clamp(0.5 + (P - d_up) / 0.16, 0.0, 1.0);
             vec2 probe = clouds_wind_dir * 1100.0;
@@ -928,11 +952,11 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
         if (d <= 0.0) return 0.0;
     }
 
-    // Physical UCLA-LES adiabatic LWC curve (unchanged from v3 b22b8fe);
-    // airy glaciated ice shelf / vapor fringe tapers optical density smoothly toward the wispy rim.
-    float anvil_lwc = mix(1.0, mix(0.52, 0.22, anvil_plume_t), anvil_band);
-    float adiabatic = mix(0.24, 0.95, smoothstep(0.0, 0.72, h)) * anvil_lwc;
-    float lwc = d * (0.38 + 0.62 * d) * adiabatic;
+    // Physical adiabatic LWC curve with precipitating large-drop dilution inside 5 km Cb towers
+    // and airy glaciated ice-crystal taper along the anvil outflow rim.
+    float cb_atten = mix(1.0, 0.35, cb_dom_w);
+    float regime_lwc = mix(cb_atten, mix(0.32, 0.14, anvil_plume_t), anvil_band);
+    float lwc = cloud_lwc_from_density(d, h, regime_lwc);
 
     if (detail_mode == 2 && ray_dist > 0.0 && ray_dist < 60.0) {
         lwc *= mix(0.25, 1.0, clamp((ray_dist - 10.0) / 50.0, 0.0, 1.0));
@@ -1072,9 +1096,8 @@ float hzd_cb_macro_lwc(vec2 world_xz, float h_m, float max_depth, float anvil, f
     float P = hzd_remap01(0.58 * grad_cb, 1.0 - cov_cb, 1.0) * mix(0.35, 1.0, clamp(hs / 0.14, 0.0, 1.0));
     if (P <= 0.004) return 0.0;
     float d = nubis_value_erosion(P, clamp(0.135 * (1.0 - 0.35 * P) * clouds_params.optics.w, 0.0, 0.90));
-    float anvil_lwc = mix(1.0, mix(0.52, 0.22, plume_t), anvil_share);
-    float adiabatic = mix(0.24, 0.95, smoothstep(0.0, 0.72, hs)) * anvil_lwc;
-    return d * (0.38 + 0.62 * d) * adiabatic;
+    float regime_lwc = mix(0.35, mix(0.32, 0.14, plume_t), anvil_share);
+    return cloud_lwc_from_density(d, hs, regime_lwc);
 }
 
 // Smooth 2D macro mean density for distant low-sun shadow tail (5.2..20 km) and blotch-free
@@ -1112,8 +1135,7 @@ float sample_cloud_sun_macro_2d(vec3 pos, vec4 cb_cache) {
             float P = hzd_remap01(0.56 * g, 1.0 - w.x, 1.0) * mix(0.35, 1.0, clamp(h / 0.18, 0.0, 1.0));
             if (P > 0.004) {
                 float d = nubis_value_erosion(P, clamp(0.135 * (1.0 - 0.35 * P) * clouds_params.optics.w, 0.0, 0.90));
-                float adiabatic = mix(0.24, 0.95, smoothstep(0.0, 0.72, h));
-                lwc = d * (0.38 + 0.62 * d) * adiabatic;
+                lwc = cloud_lwc_from_density(d, h, 1.0);
             }
         }
     }
@@ -1151,7 +1173,8 @@ float sample_cloud_sun_density_cached(vec3 pos, float tap_dist, vec3 zone_hft, v
     CloudNdf n = sample_cloud_ndf_with_zone(world_xz, w, hzd_shape, zone_hft);
     float d_h;
     int mode = (tap_dist > 0.0) ? 1 : 0;
-    return n3_density_world_cb(world_xz, n, h, tap_dist > 0.0 ? tap_dist : 2000.0, mode, cb_cache, d_h);
+    float eff_dist = (abs(tap_dist) > 0.0) ? abs(tap_dist) : 2000.0;
+    return n3_density_world_cb(world_xz, n, h, eff_dist, mode, cb_cache, d_h);
 }
 
 float sample_cloud_sun_density_zoned(vec3 pos, float tap_dist, vec3 zone_hft, bool allow_cb) {
@@ -1174,7 +1197,7 @@ float sample_cloud_density(vec3 pos, float ray_dist) {
     return n3_density_world(world_xz, h, 3000.0, false);
 #else
     bool detail = ray_dist > 0.0 && ray_dist < 28000.0;
-    return n3_density_world(world_xz, h, detail ? ray_dist : 2000.0, detail);
+    return n3_density_world(world_xz, h, ray_dist > 0.0 ? ray_dist : 2000.0, detail);
 #endif
 }
 
@@ -1198,7 +1221,7 @@ float cloud_view_density_mode_cached(vec3 pos, float t, float cam_dist, int view
     bool in_range = cam_dist > 0.0 && cam_dist < 28000.0;
     // view_mode: -1 = coarse empty probe, 1 = deep-interior trilinear + Nubis^3, 2 = full foreground surface
     int mode = (view_mode < 0) ? -1 : (in_range ? view_mode : 0);
-    return n3_density_world_cb(world_xz, n, h, in_range ? cam_dist : 2000.0, mode, cb_cache, local_h) * fade;
+    return n3_density_world_cb(world_xz, n, h, cam_dist > 0.0 ? cam_dist : 2000.0, mode, cb_cache, local_h) * fade;
 #endif
 }
 

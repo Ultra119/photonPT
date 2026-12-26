@@ -303,10 +303,10 @@ class Suite:
         for stage in range(3):
             self.bake(stage)
         if mode != "pt-reference" and self.use_scatter:
-            # Match steady-state 16-bounce convergence in live MC (8 cold + 4 warm + 4 warm)
+            # Match steady-state diffusion convergence in live MC (8 cold + 6x4 warm = 32 passes)
             self.bake_scatter(scene, extra_uniforms=extra_uniforms, cold=True)
-            self.bake_scatter(scene, extra_uniforms=extra_uniforms, cold=False)
-            self.bake_scatter(scene, extra_uniforms=extra_uniforms, cold=False)
+            for _ in range(6):
+                self.bake_scatter(scene, extra_uniforms=extra_uniforms, cold=False)
         width, height = scene["size"]
         count = width * height
         if mode == "pt-reference":

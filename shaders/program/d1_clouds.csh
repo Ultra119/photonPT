@@ -1,17 +1,3 @@
-/*
---------------------------------------------------------------------------------
-
-  Photon Shader by SixthSurge
-
-  program/d1_clouds.csh:
-  Wave32 compute shader rendering volumetric clouds, upper layers, crepuscular
-  rays, and aurora into colortex9 / colortex10 (colorimg9 / colorimg10).
-  Replaces Wave64 fragment deferred1.fsh on Overworld for ~1.7x occupancy &
-  lower divergence at 100% identical visual output.
-
---------------------------------------------------------------------------------
-*/
-
 #include "/include/global.glsl"
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;

@@ -11,11 +11,11 @@
 const ivec3 CLOUD_FINE_SIZE = ivec3(96, 96, 24);
 const ivec3 CLOUD_COARSE_SIZE = ivec3(64, 64, 16);
 
-const float CLOUD_FINE_EXTENT = 8000.0;
-const float CLOUD_FINE_CELL = CLOUD_FINE_EXTENT / 96.0; // 83.33 m
+const float CLOUD_FINE_EXTENT = 10000.0;
+const float CLOUD_FINE_CELL = CLOUD_FINE_EXTENT / 96.0; // 104.17 m
 
-const float CLOUD_COARSE_EXTENT = 48000.0;
-const float CLOUD_COARSE_CELL = CLOUD_COARSE_EXTENT / 64.0; // 750.0 m
+const float CLOUD_COARSE_EXTENT = 40000.0;
+const float CLOUD_COARSE_CELL = CLOUD_COARSE_EXTENT / 64.0; // 625.0 m
 
 vec2 cloud_fine_origin(vec2 cam_world_xz) {
     return floor(cam_world_xz / CLOUD_FINE_CELL) * CLOUD_FINE_CELL;

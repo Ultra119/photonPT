@@ -1,15 +1,3 @@
-/*
---------------------------------------------------------------------------------
-
-  Photon Shader by SixthSurge
-
-  program/d1_clouds_setup.csh:
-  Single-invocation per-frame lighting & weather parameter setup for Wave32
-  d1_clouds.csh (replaces d1_clouds.vsh flat varyings via bufferObject.5).
-
---------------------------------------------------------------------------------
-*/
-
 #include "/include/global.glsl"
 
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;

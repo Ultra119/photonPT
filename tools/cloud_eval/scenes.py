@@ -84,8 +84,8 @@ EVAL_SCENES = [
         "role": "fly_at_base",
         "time": 244800,
         "weather": "clear",
-        # Default pack, stage 8 in clouds.comp. One block spans 10 atmospheric metres.
-        "camera": [0.0, 231.34944 - 40.0 / 10.0, 0.0, 55.0, 0.0],
+        # Default pack, stage 8 in clouds.comp (CLOUDS_SCALE = 1.0 -> base ~1795.91).
+        "camera": [0.0, 1795.91 - 40.0, 0.0, 55.0, 0.0],
         "fov": 86.0,
         "exposure": 0.18,
     },

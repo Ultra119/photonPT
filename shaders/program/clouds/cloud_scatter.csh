@@ -85,7 +85,7 @@ uniform sampler3D cloud_light_a_sampler;
 #define SRC_SAMPLER cloud_light_a_sampler
 #endif
 
-const float SCATTER_G = 0.30;
+const float SCATTER_G = 0.60;
 
 vec3 active_light_direction() {
     return (sun_dir.y < -0.04) ? moon_dir : sun_dir;
@@ -325,13 +325,13 @@ void main() {
     const int MARCH_STEPS = 9;
     const float STEP_GROWTH = 1.60;
     const int ITER = CLOUD_PASS;
-    float base_step = CLOUD_FINE_CELL;
+    float base_step = max(CLOUD_FINE_CELL, depth_m * 0.045);
 #else
     const int RAYS = 8;
     const int MARCH_STEPS = 9;
     const float STEP_GROWTH = 1.60;
     const int ITER = CLOUD_PASS;
-    float base_step = CLOUD_FINE_CELL;
+    float base_step = max(CLOUD_FINE_CELL, depth_m * 0.045);
 #endif
 
     // Per-voxel low-discrepancy angular phase (eliminates 4x4x4 workgroup brick blotches)
@@ -360,7 +360,8 @@ void main() {
         float ds = base_step;
         float tr = 1.0;
         vec2 sum = vec2(0.0);
-        int exit_type = 0; // 0: steps exhausted inside cloud, 1: top sky, -1: bottom ground, 2: horiz edge
+        int exit_type = 0; // 0: steps exhausted, 1: top sky, -1: bottom ground, 2: horiz edge
+        bool last_in_cloud = false;
         for (int k = 0; k < MARCH_STEPS && tr > 0.015; ++k) {
             float dist = t + 0.5 * ds;
             float qh = h + dir.z * dist;
@@ -403,10 +404,12 @@ void main() {
                 sample_coarse_ssbo_nearest(vec3(cuv, quz), src, m);
             }
 #endif
+            last_in_cloud = (src.a > 1e-4);
             if (src.a > 1e-6) {
                 float stop = exp(-src.a * transport * ds);
                 vec2 source = vec2(src.x * phase + src.y, src.z);
                 source += vec2(dot(dir, m.xyz), dir.z * m.w);
+                source = vec2(max0(source.x), clamp(source.y, 0.0, src.a));
                 sum += (tr * (1.0 - stop)) * (source / src.a);
                 tr *= stop;
             }
@@ -421,12 +424,16 @@ void main() {
                 // Ray escaped cleanly through the cloud base toward ground / bright horizon sky
                 sum.y += tr * smoothstep(-0.12, 0.12, z);
             } else {
-                // Energy-conserving diffusion closure when a ray terminates inside a thick deck
-                // or at the horizontal clipmap boundary (prevents dark energy leak in storms/bases).
-                float sky_wrap = smoothstep(-0.12, 0.12, z);
-                vec2 self_src = vec2(self.x * phase + self.y, self.z) / max(water, 1e-6);
-                float closure_w = (exit_type == 0) ? 0.84 : 0.66;
-                sum += tr * mix(vec2(0.0, sky_wrap), self_src, closure_w);
+                // Only apply diffusion closure when the ray actually terminated inside cloud matter;
+                // rays ending in open clear air between broken cumulus clouds escape cleanly to sky/ground.
+                float sky_wrap = smoothstep(-0.04, 0.04, z);
+                if (!last_in_cloud) {
+                    sum.y += tr * sky_wrap;
+                } else {
+                    vec2 self_src = vec2(self.x * phase + self.y, self.z) / max(water, 1e-6);
+                    float closure_w = (exit_type == 0) ? 0.98 : 0.92;
+                    sum += tr * mix(vec2(0.0, sky_wrap), self_src, closure_w);
+                }
             }
         }
         total += sum;

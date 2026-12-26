@@ -588,7 +588,7 @@ void atmosphere_cloud_sky_lobes(
         vec3 L = atmosphere_scattering(
             d, sun_color, sun_dir, moon_color, moon_dir, false
         );
-        float w = 0.32 + 0.68 * z;
+        float w = 0.55 + 0.45 * z;
         float cos_az = dot(horiz, light_h);
         float bz = z * z;
         float bh = 1.0 - bz;

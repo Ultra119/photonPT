@@ -51,7 +51,7 @@ struct CloudProfile {
 // Connected Perlin footprint elongated along wind into cohesive banks with clean blue sky lanes.
 const CloudProfile profile_cumulus = CloudProfile(
     vec4(0.28, 0.52, 0.00, 0.56),
-    vec4(3500.0, 1.00, 0.82, 0.72),
+    vec4(3500.0, 3.20, 0.82, 0.72),
     vec3(   0.0, 0.00, 0.60),
     vec3(0.40, 0.12, 0.85),
     vec2(0.10, 0.00),
@@ -89,7 +89,7 @@ const CloudProfile profile_clear = CloudProfile(
 // so individual cells form realistic rounded domes instead of narrow 3 km pillars.
 const CloudProfile profile_scattered = CloudProfile(
     vec4(0.24, 0.46, 0.00, 0.52),
-    vec4(3500.0, 1.02, 0.84, 0.72),
+    vec4(3500.0, 2.00, 0.84, 0.72),
     vec3(   0.0, 0.00, 0.10),
     vec3(0.20, 0.10, 0.88),
     vec2(0.06, 0.00),
@@ -108,7 +108,7 @@ const CloudProfile profile_scattered = CloudProfile(
 // Wide 3.5 km footprint scale (bank_scale 1.95) ensures tall 2.5 km towers stay wide & majestic.
 const CloudProfile profile_towering = CloudProfile(
     vec4(0.36, 0.64, 0.00, 0.84),
-    vec4(3500.0, 1.08, 0.88, 0.70),
+    vec4(3500.0, 2.20, 0.88, 0.70),
     vec3(   0.0, 0.00, 0.48),
     vec3(0.30, 0.14, 0.78),
     vec2(0.08, 0.00),
@@ -126,7 +126,7 @@ const CloudProfile profile_towering = CloudProfile(
 // Day 14 anchor: Broken stratocumulus — long wind-aligned undulating rolls with crisp breaks
 const CloudProfile profile_stratocumulus = CloudProfile(
     vec4(0.48, 0.76, 0.48, 0.28),
-    vec4(3500.0, 1.02, 0.62, 0.74),
+    vec4(3500.0, 4.20, 0.62, 0.74),
     vec3(   0.0, 0.00, 0.72),
     vec3(0.25, 0.16, 0.45),
     vec2(0.18, 0.06),
@@ -145,7 +145,7 @@ const CloudProfile profile_stratocumulus = CloudProfile(
 // (preserves the light, airy broken-overcast sky between cumulus and heavy rain overcast).
 const CloudProfile profile_broken_overcast = CloudProfile(
     vec4(0.76, 0.94, 0.82, 0.16),
-    vec4(3500.0, 1.08, 0.42, 0.66),
+    vec4(3500.0, 2.60, 0.42, 0.66),
     vec3(   0.0, 0.00, 0.35),
     vec3(0.55, 0.00, 0.00),
     vec2(0.06, 0.16),
@@ -163,7 +163,7 @@ const CloudProfile profile_broken_overcast = CloudProfile(
 // Day 15 anchor: Solid thick nimbostratus rain / heavy overcast deck (zero blue-sky gaps under rain)
 const CloudProfile profile_overcast = CloudProfile(
     vec4(0.92, 1.00, 0.92, 0.25),
-    vec4(3500.0, 1.15, 0.42, 0.58),
+    vec4(3500.0, 2.80, 0.42, 0.58),
     vec3(   0.0, 0.00, 0.35),
     vec3(0.45, 0.00, 0.00),
     vec2(0.00, 0.22),
@@ -181,7 +181,7 @@ const CloudProfile profile_overcast = CloudProfile(
 // Day 16 anchor: Storm / Cumulonimbus + downwind anvil (preserves UCLA-LES physics)
 const CloudProfile profile_storm = CloudProfile(
     vec4(0.68, 0.98, 0.50, 0.95),
-    vec4(3500.0, 1.18, 0.84, 0.70),
+    vec4(3500.0, 1.35, 0.84, 0.70),
     vec3(2000.0, 1.00, 0.35),
     vec3(0.00, 0.00, 0.00),
     vec2(0.00, 0.00),
@@ -199,7 +199,7 @@ const CloudProfile profile_storm = CloudProfile(
 // Day 17 anchor: A3 Cloud Streets — parallel wind-aligned cumulus rows with clean blue lanes
 const CloudProfile profile_streets = CloudProfile(
     vec4(0.24, 0.46, 0.00, 0.48),
-    vec4(3500.0, 1.02, 0.84, 0.74),
+    vec4(3500.0, 2.20, 0.84, 0.74),
     vec3(   0.0, 0.00, 0.78),
     vec3(0.24, 0.10, 0.88),
     vec2(0.08, 0.00),
@@ -217,7 +217,7 @@ const CloudProfile profile_streets = CloudProfile(
 // Day 18 anchor: B2/B3 Stratocumulus undulatus — transverse gravity-wave rolls with sunlit gaps
 const CloudProfile profile_undulatus = CloudProfile(
     vec4(0.46, 0.74, 0.58, 0.24),
-    vec4(3500.0, 1.04, 0.58, 0.72),
+    vec4(3500.0, 4.00, 0.58, 0.72),
     vec3(   0.0, 0.00, 0.35),
     vec3(0.28, 0.18, 0.50),
     vec2(0.24, 0.08),
@@ -253,7 +253,7 @@ const CloudProfile profile_upper_only = CloudProfile(
 // Day 20 anchor: Multi-zone mesoscale sky showcase (~24 km cells with clear windows & mixed regimes)
 const CloudProfile profile_multizone = CloudProfile(
     vec4(0.28, 0.54, 0.10, 0.58),
-    vec4(3500.0, 1.02, 0.82, 0.72),
+    vec4(3500.0, 3.20, 0.82, 0.72),
     vec3(   0.0, 0.00, 0.55),
     vec3(0.32, 0.16, 0.85),
     vec2(0.18, 0.04),
@@ -333,7 +333,7 @@ const CloudProfile profile_altostratus = CloudProfile(
 // Day 24 anchor: Fractocumulus — thin wind-shredded fair-weather rags & trailing wisps
 const CloudProfile profile_fractocumulus = CloudProfile(
     vec4(0.16, 0.42, 0.00, 0.28),
-    vec4(3500.0, 0.92, 0.16, 0.96),
+    vec4(3500.0, 1.60, 0.16, 0.96),
     vec3(   0.0, 0.00, 0.56),
     vec3(0.20, 0.12, 0.92),
     vec2(0.08, 0.00),
@@ -351,7 +351,7 @@ const CloudProfile profile_fractocumulus = CloudProfile(
 // Day 25 anchor: C3 Stratus — smooth uniform low stratus blanket / sea-of-clouds deck (zero blue holes)
 const CloudProfile profile_stratus = CloudProfile(
     vec4(0.94, 1.00, 0.98, 0.08),
-    vec4(3500.0, 1.24, 0.18, 0.48),
+    vec4(3500.0, 2.90, 0.18, 0.48),
     vec3(   0.0, 0.00, 0.35),
     vec3(0.04, 0.00, 0.10),
     vec2(0.00, 0.18),
@@ -369,7 +369,7 @@ const CloudProfile profile_stratus = CloudProfile(
 // Day 26 anchor: Undulatus asperitas — rolling sunset-lit storm waves across undulating ceiling
 const CloudProfile profile_asperitas = CloudProfile(
     vec4(0.92, 1.00, 0.86, 0.22),
-    vec4(3500.0, 1.24, 0.24, 0.52),
+    vec4(3500.0, 2.80, 0.24, 0.52),
     vec3(   0.0, 0.00, 0.55),
     vec3(0.04, 0.00, 0.10),
     vec2(0.00, 0.16),
@@ -389,7 +389,7 @@ const CloudProfile profile_asperitas = CloudProfile(
 // Day 27 anchor: D1/C4 Isolated Cumulonimbus incus — lone colossal anvil over 52 km cumulus zones
 const CloudProfile profile_isolated_cb = CloudProfile(
     vec4(0.24, 0.48, 0.00, 0.54),
-    vec4(3500.0, 1.10, 0.88, 0.72),
+    vec4(3500.0, 3.10, 0.88, 0.72),
     vec3(2200.0, 0.86, 0.45),
     vec3(0.22, 0.06, 0.75),
     vec2(0.06, 0.00),
@@ -408,7 +408,7 @@ const CloudProfile profile_isolated_cb = CloudProfile(
 // fringes rising over 52 km cumulus zones in dry weather (or dark storm floor during thunder)
 const CloudProfile profile_cumulonimbus = CloudProfile(
     vec4(0.20, 0.44, 0.00, 0.50),
-    vec4(3500.0, 1.14, 0.84, 0.72),
+    vec4(3500.0, 3.20, 0.84, 0.72),
     vec3(2300.0, 0.96, 0.42),
     vec3(0.14, 0.00, 0.60),
     vec2(0.04, 0.00),
@@ -426,7 +426,7 @@ const CloudProfile profile_cumulonimbus = CloudProfile(
 // Day 29 anchor: E4 Convective showers — broken heavy rain clouds with sunlit gaps & rays
 const CloudProfile profile_showers = CloudProfile(
     vec4(0.50, 0.82, 0.34, 0.68),
-    vec4(3500.0, 1.12, 0.78, 0.76),
+    vec4(3500.0, 2.40, 0.78, 0.76),
     vec3(   0.0, 0.00, 0.45),
     vec3(0.10, 0.08, 0.20),
     vec2(0.10, 0.08),
@@ -444,7 +444,7 @@ const CloudProfile profile_showers = CloudProfile(
 // Day 30 anchor: D5 Supercell — giant terraced rotating mothership mesocyclone (<=75% sky from center)
 const CloudProfile profile_supercell = CloudProfile(
     vec4(0.18, 0.44, 0.24, 0.98),
-    vec4(3500.0, 1.24, 0.82, 0.64),
+    vec4(3500.0, 1.80, 0.82, 0.64),
     vec3(2400.0, 1.00, 0.30),
     vec3(0.06, 0.00, 0.00),
     vec2(0.00, 0.14),
@@ -470,7 +470,7 @@ const float region_coverage_limit = 0.14;
 
 const CloudProfile profile_arid = CloudProfile(
     vec4(0.12, 0.30, 0.05, 0.30),
-    vec4(3500.0, 0.94, 0.64, 0.82),
+    vec4(3500.0, 2.20, 0.64, 0.82),
     vec3(   0.0, 0.00, 0.40),
     vec3(0.12, 0.10, 0.40),
     vec2(0.00, 0.00),
@@ -487,7 +487,7 @@ const CloudProfile profile_arid = CloudProfile(
 
 const CloudProfile profile_snow = CloudProfile(
     vec4(0.76, 0.96, 0.88, 0.15),
-    vec4(3500.0, 1.02, 0.38, 0.68),
+    vec4(3500.0, 2.40, 0.38, 0.68),
     vec3(   0.0, 0.00, 0.30),
     vec3(0.30, 0.00, 0.00),
     vec2(0.00, 0.15),
