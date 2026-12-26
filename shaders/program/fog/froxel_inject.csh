@@ -350,7 +350,7 @@ vec2 froxel_overworld_sun_airmass(
     vec2 above = max0(y - fog_params.falloff_start);
     vec2 col = (below + H * exp2(-above * rcp(fog_params.falloff_half_life)))
         * (0.5 * OVERWORLD_FOG_INTENSITY);
-    return col * rcp(max(mu_light, 0.04));
+    return min(col * rcp(max(mu_light, 0.04)), vec2(80.0));
 }
 #endif
 
@@ -699,7 +699,8 @@ void main() {
 
             vec3 sun_term = (rayleigh_s * rayleigh_ms_phase + mie_s * mie_ms_phase)
                 * light_color * shadow * step_cloud_shadow * sun_fog_trans;
-            vec3 sky_term = (rayleigh_s + mie_s) * (2.0 * isotropic_phase)
+            float sky_ms_gain = mix(2.0, 3.4, rainStrength);
+            vec3 sky_term = (rayleigh_s + mie_s) * (sky_ms_gain * isotropic_phase)
                 * air_fog_ambient_color() * sky_vis;
 
             vec3 air_scatter = sun_term + sky_term;

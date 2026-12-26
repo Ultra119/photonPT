@@ -95,15 +95,19 @@ mat2x3 air_fog_analytic(
     float scatter_amount = 1.0;
     float anisotropy = 1.0;
 
-    scattering += 2.0 * (rayleigh_scattering + mie_scattering) * isotropic_phase
+    float sky_ms_gain = mix(2.0, 3.4, rainStrength);
+    scattering += sky_ms_gain * (rayleigh_scattering + mie_scattering) * isotropic_phase
         * air_fog_ambient_color();
 
     vec2 sun_am_H = fog_params.falloff_half_life * rcp(log(2.0));
     float y_mid = 0.5 * (ray_origin_world.y + min(ray_origin_world.y + ray_length * ray_direction_world.y, air_fog_volume_top));
     vec2 sun_am_below = max0(fog_params.falloff_start - y_mid);
     vec2 sun_am_above = max0(y_mid - fog_params.falloff_start);
-    vec2 sun_am = (sun_am_below + sun_am_H * exp2(-sun_am_above * rcp(fog_params.falloff_half_life)))
-        * (0.5 * OVERWORLD_FOG_INTENSITY) * rcp(max(light_dir.y, 0.04));
+    vec2 sun_am = min(
+        (sun_am_below + sun_am_H * exp2(-sun_am_above * rcp(fog_params.falloff_half_life)))
+            * (0.5 * OVERWORLD_FOG_INTENSITY) * rcp(max(light_dir.y, 0.04)),
+        vec2(80.0)
+    );
     vec3 sun_fog_trans = exp(
         -0.75 * (fog_params.rayleigh_scattering_coeff * sun_am.x
                  + fog_params.mie_extinction_coeff * sun_am.y)

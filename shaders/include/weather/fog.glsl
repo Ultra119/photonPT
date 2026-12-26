@@ -37,10 +37,10 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
         + 0.14 * cloud_stratus
         + 0.12 * cloud_veil;
     float rain_profile_raw = mix(1.0, 0.72, cloud_rain_open)
-        * (1.0 + 0.22 * cloud_stratus + 0.35 * cloud_storm + 0.55 * thunder);
+        * (1.0 + 0.15 * cloud_stratus + 0.20 * cloud_storm + 0.35 * thunder);
 
     // Apply user WEATHER_FOG_INTENSITY within verified gameplay visibility bounds
-    // (dry Mie [0.55..2.20], dry Rayleigh [0.75..1.55], rain/storm [0.65..2.10]).
+    // (dry Mie [0.55..2.20], dry Rayleigh [0.75..1.55], rain/storm [0.65..1.65]).
     float dry_mie_profile = clamp(
         mix(1.0, dry_mie_raw, WEATHER_FOG_INTENSITY),
         0.55,
@@ -54,7 +54,7 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
     float rain_profile_mod = clamp(
         mix(1.0, rain_profile_raw, WEATHER_FOG_INTENSITY),
         0.65,
-        2.10
+        1.65
     );
 
     // Use the atmosphere's linear Rayleigh spectrum for background air. The
@@ -99,8 +99,8 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
     const float mie_noon = 0.0001;
     const float mie_evening = 0.0050;
     const float mie_midnight = 0.0050;
-    const float mie_rain = 0.030;
-    const float mie_snow = 0.015;
+    const float mie_rain = 0.018;
+    const float mie_snow = 0.014;
     const float mie_blue_hour = 0.0020;
 
     float mie = mie_morning * time_sunrise
@@ -120,27 +120,28 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
     mie = mix(mie, mie_snow * rain_profile_mod, rainStrength * biome_may_snow);
     mie *= AIR_FOG_MIE_INTENSITY;
 
-    float dry_albedo = mix(0.90, 0.72, clamp01(0.55 * cloud_stratus + 0.75 * cloud_storm));
-    float rain_albedo = mix(0.50, 0.62, cloud_rain_open)
-        * mix(1.0, 0.80, max(cloud_storm, thunder));
+    // Water droplets in rain/storm have high single-scattering albedo (~0.82-0.88),
+    // never dark soot (0.40), so dense storm fog blends into overcast sky instead of black.
+    float dry_albedo = mix(0.90, 0.80, clamp01(0.55 * cloud_stratus + 0.65 * cloud_storm));
+    float rain_albedo = mix(0.86, 0.78, max(0.5 * cloud_storm, thunder));
     float mie_albedo = mix(dry_albedo, rain_albedo, rainStrength * biome_may_rain);
     params.mie_scattering_coeff = vec3(mie_albedo * mie);
     params.mie_extinction_coeff = vec3(mie);
 
-    // Lift Mie vertical ceiling in overcast/rain/thunderstorm so rain mist
-    // envelops mountains instead of stopping 7 blocks above sea level.
+    // Lift Mie vertical ceiling moderately in overcast/rain/thunderstorm so
+    // storm mist wraps mountain peaks without turning zenith sky opaque.
     float weather_lift_scale = clamp(WEATHER_FOG_INTENSITY, 0.0, 1.5);
     float rain_w = rainStrength * max(biome_may_rain, biome_may_snow);
     float dry_overcast_lift = clamp01(0.65 * cloud_stratus + 0.50 * cloud_storm)
         * weather_lift_scale;
     float mie_start_offset = mix(
-        7.0 + 18.0 * dry_overcast_lift,
-        mix(52.0, 96.0, thunder) * mix(0.5, 1.0, clamp01(weather_lift_scale)),
+        7.0 + 14.0 * dry_overcast_lift,
+        mix(26.0, 44.0, thunder) * mix(0.5, 1.0, clamp01(weather_lift_scale)),
         rain_w
     );
     float mie_half_life = mix(
-        7.0 + 16.0 * dry_overcast_lift,
-        mix(60.0, 115.0, thunder) * mix(0.5, 1.0, clamp01(weather_lift_scale)),
+        7.0 + 14.0 * dry_overcast_lift,
+        mix(28.0, 48.0, thunder) * mix(0.5, 1.0, clamp01(weather_lift_scale)),
         rain_w
     );
     params.falloff_start = vec2(air_fog_falloff_start.x, SEA_LEVEL + mie_start_offset);
