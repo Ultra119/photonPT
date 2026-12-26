@@ -547,7 +547,7 @@ vec4 sample_direct_emitter_ex(
     // Include the sampled face in the half-open segment. Require the first
     // entry to match both the selected voxel and its sampled face.
     float end = min(distance_to_light + voxel_endpoint_epsilon, max_distance);
-    VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility);
+    VoxelHit hit = trace_voxel_visibility_compact(grid, origin, direction, end);
     if (hit.status != voxel_hit_surface || hit.cell != selected.cell
         || hit.normal != light_normal || abs(hit.distance - distance_to_light) > voxel_endpoint_epsilon) {
         return rejected;

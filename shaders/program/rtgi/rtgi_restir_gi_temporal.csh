@@ -167,6 +167,7 @@ void main() {
         return;
     }
 
+    uint pixel_key = guide.x;
     vec3 world_normal = rtgi_guide_normal(guide);
     uint material = rtgi_guide_material(guide);
     bool two_sided = rtgi_is_foliage(material);
@@ -186,9 +187,6 @@ void main() {
     }
     prev.count = min(prev.count, restir_gi_temporal_cap);
 
-    RestirGiReservoir initial = restir_gi_unpack(
-        load_gi_reservoir(texel, target_res, restir_gi_temporal_bank)
-    );
     vec3 origin = rtgi_receiver_origin(voxel_sampler, voxel_pos, world_normal, material);
 
     ivec3 grid_shift = camera_grid_shift();
@@ -226,16 +224,23 @@ void main() {
     }
 
     if (emitter_removed) {
-        guide.w |= rtgi_guide_emitter_changed;
+        uvec4 cur_guide = even ? imageLoad(rtgi_guide_even_img, texel)
+                               : imageLoad(rtgi_guide_odd_img, texel);
+        cur_guide.w |= rtgi_guide_emitter_changed;
         if (even) {
-            imageStore(rtgi_guide_even_img, texel, guide);
+            imageStore(rtgi_guide_even_img, texel, cur_guide);
         } else {
-            imageStore(rtgi_guide_odd_img, texel, guide);
+            imageStore(rtgi_guide_odd_img, texel, cur_guide);
         }
         return;
     }
 
-    uint pixel_key = guide.x;
+    // Load initial reservoir AFTER prev visibility DDA so its 19 VGPRs never
+    // overlap with trace_voxel_segment() (pushes MaxWaves 3 -> 4).
+    RestirGiReservoir initial = restir_gi_unpack(
+        load_gi_reservoir(texel, target_res, restir_gi_temporal_bank)
+    );
+
     uint seed = lowbias32(pixel_key) ^ lowbias32(uint(frameCounter) + 0xc2b2ae35u);
     uint gi_seed = lowbias32(seed ^ 0x165667b1u);
 

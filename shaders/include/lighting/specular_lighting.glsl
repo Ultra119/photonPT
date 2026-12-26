@@ -401,7 +401,8 @@ vec3 get_specular_reflections(
 
         vec3 reflection = vec3(0.0);
 
-        for (int i = 0; i < SSR_RAY_COUNT; ++i) {
+        int ssr_rays = SSR_RAY_COUNT + int(frameCounter < -1);
+        for (int i = 0; i < ssr_rays; ++i) {
             vec2 hash;
             hash.x = interleaved_gradient_noise(
                 gl_FragCoord.xy,

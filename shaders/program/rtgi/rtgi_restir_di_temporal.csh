@@ -138,12 +138,12 @@ bool restir_find_previous_tap(
 
 RestirReservoir restir_temporal_reuse(
     bool prev_found, ivec2 best_tap, ivec2 target_res, vec3 best_prev_world_normal, int prev_bank,
-    vec3 origin, vec3 world_normal, RestirReservoir initial, uint seed, bool two_sided,
+    vec3 origin, vec3 world_normal, uvec4 initial_p, uint seed, bool two_sided,
     inout bool emitter_removed, out ivec3 prev_bounce_witness
 ) {
     prev_bounce_witness = ivec3(-1);
     if (!prev_found) {
-        return initial;
+        return restir_unpack(initial_p);
     }
 
     uvec4 packed_prev = load_di_reservoir(best_tap, target_res, prev_bank);
@@ -161,7 +161,7 @@ RestirReservoir restir_temporal_reuse(
     }
     RestirReservoir prev = restir_unpack(packed_prev);
     if (prev.count == 0u) {
-        return initial;
+        return restir_unpack(initial_p);
     }
     prev.count = min(prev.count, restir_temporal_cap);
 
@@ -189,6 +189,9 @@ RestirReservoir restir_temporal_reuse(
         }
     }
 
+    // Unpack initial reservoir AFTER prev visibility DDA so its 12 VGPRs never
+    // overlap with trace_voxel_segment().
+    RestirReservoir initial = restir_unpack(initial_p);
     RestirReservoir combined = restir_empty_reservoir();
     float m0_count = float(initial.count);
     float m1_count = float(prev.count);
@@ -286,12 +289,12 @@ void main() {
         return;
     }
 
+    uint pixel_key = guide.x;
     vec3 world_normal = rtgi_guide_normal(guide);
     uint material = rtgi_guide_material(guide);
     bool two_sided = rtgi_is_foliage(material);
     vec3 origin = rtgi_receiver_origin(voxel_sampler, voxel_pos, world_normal, material);
 
-    uint pixel_key = guide.x;
     uint seed = lowbias32(pixel_key) ^ lowbias32(uint(frameCounter) + 0xc2b2ae35u);
 
     ivec2 prev_tap = ivec2(-1);
@@ -300,40 +303,43 @@ void main() {
         grid, target_res, bank, prev_hdr, prev_state_ok,
         scene_pos, world_normal, material, prev_tap, prev_world_normal
     );
+    // Pack prev_tap and prev_world_normal tightly across restir_sample_initial
+    // so deferred1_c crosses the RDNA2 MaxWaves=3->4 (<=128 VGPR) threshold.
+    uint prev_tap_p = prev_found ? (uint(prev_tap.x) | (uint(prev_tap.y) << 16u)) : 0xFFFFFFFFu;
+    uint prev_norm_p = packUnorm2x16(encode_unit_vector(prev_world_normal));
 
     bool emitter_removed = false;
     ivec3 prev_bounce_witness = ivec3(-1);
     uvec4 packed_reservoir = uvec4(0u);
 
+    uvec4 initial_p = uvec4(0u);
     if (has_emitters) {
-        RestirReservoir initial_res = restir_sample_initial(
+        initial_p = restir_pack(restir_sample_initial(
             voxel_sampler, origin, world_normal, lowbias32(seed ^ 0x85ebca77u),
             two_sided, di_candidates
-        );
-        RestirReservoir temporal_res = prev_any_emitter_seen
-            ? restir_temporal_reuse(
-                prev_found, prev_tap, target_res, prev_world_normal, prev_bank,
-                origin, world_normal, initial_res, lowbias32(seed ^ 0xc2b2ae3du), two_sided,
-                emitter_removed, prev_bounce_witness
-            )
-            : initial_res;
-        packed_reservoir = restir_pack(temporal_res);
-        if ((packed_reservoir.x >> 31u) == 0u) {
-            uvec4 existing = load_di_reservoir(texel, target_res, bank);
-            ivec3 cur_witness;
-            if (restir_unpack_bounce_witness(existing, cur_witness)) {
-                packed_reservoir.x = existing.x;
-            } else if (prev_bounce_witness.x >= 0 && is_inside_voxel_grid(prev_bounce_witness)
-                       && emitter_index_member(texelFetch(voxel_sampler, prev_bounce_witness, 0).r)) {
-                packed_reservoir.x = restir_pack_bounce_witness(prev_bounce_witness);
-            }
-        }
-    } else {
-        restir_temporal_reuse(
-            prev_found, prev_tap, target_res, prev_world_normal, prev_bank,
-            origin, world_normal, restir_empty_reservoir(), lowbias32(seed ^ 0xc2b2ae3du), two_sided,
+        ));
+    }
+    if (prev_any_emitter_seen && prev_tap_p != 0xFFFFFFFFu) {
+        ivec2 pt = ivec2(int(prev_tap_p & 65535u), int(prev_tap_p >> 16u));
+        vec3 pwn = decode_unit_vector(unpackUnorm2x16(prev_norm_p));
+        RestirReservoir temporal_res = restir_temporal_reuse(
+            true, pt, target_res, pwn, prev_bank,
+            origin, world_normal, initial_p, lowbias32(seed ^ 0xc2b2ae3du), two_sided,
             emitter_removed, prev_bounce_witness
         );
+        packed_reservoir = has_emitters ? restir_pack(temporal_res) : uvec4(0u);
+    } else {
+        packed_reservoir = initial_p;
+    }
+    if (has_emitters && (packed_reservoir.x >> 31u) == 0u) {
+        uvec4 existing = load_di_reservoir(texel, target_res, bank);
+        ivec3 cur_witness;
+        if (restir_unpack_bounce_witness(existing, cur_witness)) {
+            packed_reservoir.x = existing.x;
+        } else if (prev_bounce_witness.x >= 0 && is_inside_voxel_grid(prev_bounce_witness)
+                   && emitter_index_member(texelFetch(voxel_sampler, prev_bounce_witness, 0).r)) {
+            packed_reservoir.x = restir_pack_bounce_witness(prev_bounce_witness);
+        }
     }
 
     store_di_reservoir(texel, target_res, bank, packed_reservoir);
@@ -349,11 +355,13 @@ void main() {
                    uvec4(uint(frameCounter), rtgi_frame_tag, 0u, 0u));
     }
     if (emitter_removed) {
-        guide.w |= rtgi_guide_emitter_changed;
+        uvec4 cur_guide = even ? imageLoad(rtgi_guide_even_img, texel)
+                               : imageLoad(rtgi_guide_odd_img, texel);
+        cur_guide.w |= rtgi_guide_emitter_changed;
         if (even) {
-            imageStore(rtgi_guide_even_img, texel, guide);
+            imageStore(rtgi_guide_even_img, texel, cur_guide);
         } else {
-            imageStore(rtgi_guide_odd_img, texel, guide);
+            imageStore(rtgi_guide_odd_img, texel, cur_guide);
         }
     }
 }

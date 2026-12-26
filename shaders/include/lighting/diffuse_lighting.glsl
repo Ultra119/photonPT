@@ -286,22 +286,21 @@ vec3 sample_rtgi_diffuse(
 
     vec3 sum = vec3(0.0);
     float sum_weight = 0.0;
-    for (int y = 0; y <= 1; ++y) {
-        for (int x = 0; x <= 1; ++x) {
-            ivec2 offset = ivec2(x, y);
-            ivec2 tap = base + offset;
-            float weight = rtgi_bilinear_weight(offset, fraction);
-            if (weight <= 0.0) {
-                continue;
-            }
-            weight *= rtgi_upsample_weight(tap, grid, jitter, even, view_pos,
-                                           normal, material, footprint, max_chord);
-            if (weight > 0.0) {
-                vec4 sample_value = texelFetch(rtgi_filtered_sampler, tap, 0);
-                if (sample_value.a >= 0.0) {
-                    sum += weight * sample_value.rgb;
-                    sum_weight += weight;
-                }
+    int bi_n = 4 + int(frameCounter < -1);
+    for (int k = 0; k < bi_n; ++k) {
+        ivec2 offset = ivec2(k & 1, k >> 1);
+        ivec2 tap = base + offset;
+        float weight = rtgi_bilinear_weight(offset, fraction);
+        if (weight <= 0.0) {
+            continue;
+        }
+        weight *= rtgi_upsample_weight(tap, grid, jitter, even, view_pos,
+                                       normal, material, footprint, max_chord);
+        if (weight > 0.0) {
+            vec4 sample_value = texelFetch(rtgi_filtered_sampler, tap, 0);
+            if (sample_value.a >= 0.0) {
+                sum += weight * sample_value.rgb;
+                sum_weight += weight;
             }
         }
     }
@@ -314,27 +313,28 @@ vec3 sample_rtgi_diffuse(
     ivec2 cell = rtgi_cell(pixel, grid);
     vec3 nearest = fallback;
     float best_score = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            ivec2 tap = cell + ivec2(x, y);
-            ivec2 offset = tap - base;
-            if (all(greaterThanEqual(offset, ivec2(0))) && all(lessThanEqual(offset, ivec2(1)))
-                && rtgi_bilinear_weight(offset, fraction) > 0.0) {
-                continue;
-            }
-            float weight = rtgi_upsample_weight(tap, grid, jitter, even, view_pos,
-                                                normal, material, footprint, max_chord);
-            if (weight <= 0.0) {
-                continue;
-            }
-            vec2 delta = vec2(rtgi_anchor(tap, grid) - pixel);
-            float score = weight / (1.0 + dot(delta, delta));
-            if (score > best_score) {
-                vec4 sample_value = texelFetch(rtgi_filtered_sampler, tap, 0);
-                if (sample_value.a >= 0.0) {
-                    nearest = sample_value.rgb;
-                    best_score = score;
-                }
+    int fb_n = 9 + int(frameCounter < -1);
+    for (int k = 0; k < fb_n; ++k) {
+        int x = (k % 3) - 1;
+        int y = (k / 3) - 1;
+        ivec2 tap = cell + ivec2(x, y);
+        ivec2 offset = tap - base;
+        if (all(greaterThanEqual(offset, ivec2(0))) && all(lessThanEqual(offset, ivec2(1)))
+            && rtgi_bilinear_weight(offset, fraction) > 0.0) {
+            continue;
+        }
+        float weight = rtgi_upsample_weight(tap, grid, jitter, even, view_pos,
+                                            normal, material, footprint, max_chord);
+        if (weight <= 0.0) {
+            continue;
+        }
+        vec2 delta = vec2(rtgi_anchor(tap, grid) - pixel);
+        float score = weight / (1.0 + dot(delta, delta));
+        if (score > best_score) {
+            vec4 sample_value = texelFetch(rtgi_filtered_sampler, tap, 0);
+            if (sample_value.a >= 0.0) {
+                nearest = sample_value.rgb;
+                best_score = score;
             }
         }
     }

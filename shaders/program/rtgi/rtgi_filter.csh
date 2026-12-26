@@ -10,7 +10,7 @@ const vec2 workGroupsRender = vec2(1.0, 1.0);
 #else
 const vec2 workGroupsRender = vec2(0.5, 0.5);
 #endif
-layout(local_size_x = 8, local_size_y = 8) in;
+layout(local_size_x = 8, local_size_y = 4) in;
 
 #ifndef RTGI_FILTER_PASS
 #define RTGI_FILTER_PASS 1

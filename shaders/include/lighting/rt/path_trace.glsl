@@ -53,7 +53,7 @@ vec3 voxel_sun_visibility(usampler3D grid, vec3 origin, vec3 direction) {
         reach = 4.5;
     }
 #endif
-    VoxelHit blocker = trace_voxel_segment(grid, origin, direction, reach, voxel_ray_visibility);
+    VoxelHit blocker = trace_voxel_visibility_compact(grid, origin, direction, reach);
     if (blocker.status != voxel_volume_exit && blocker.status != voxel_distance_limit) {
         return vec3(0.0);
     }
@@ -142,6 +142,11 @@ PathTraceSample evaluate_path_trace(
     vec3 throughput = vec3(1.0);
     vec3 origin = receiver_origin;
     vec3 normal = receiver_normal;
+#if defined RTGI_EMITTER_SAMPLING && PT_BOUNCES <= 2
+    bool has_deferred_nee = false;
+    bool deferred_nee_can_witness = false;
+    uvec2 deferred_nee_albedo_p = uvec2(0u);
+#endif
 
     for (int b = 0; b < max_bounces; ++b) {
         vec2 u = b == 0 ? primary_u
@@ -291,6 +296,17 @@ PathTraceSample evaluate_path_trace(
         vec3 bounce_emitter = vec3(0.0);
 #ifdef RTGI_EMITTER_SAMPLING
         if (b < max_bounces - 1 && sample_emitters && max_of(material.albedo) > 0.0) {
+#if PT_BOUNCES <= 2
+            // On 2-bounce gameplay tiers, b == 0 is the only NEE bounce;
+            // running it after the bounce loop avoids overlapping emitter-tree
+            // + visibility DDA VGPRs with the main path loop (100% identical math).
+            has_deferred_nee = true;
+            deferred_nee_can_witness = (result.bounce_emitter_cell.x < 0);
+            deferred_nee_albedo_p = uvec2(
+                packHalf2x16(material.albedo.rg),
+                packHalf2x16(vec2(material.albedo.b, 0.0))
+            );
+#else
             ivec3 b_cell;
             uint nee_seed = lowbias32(seed ^ (0x9e3779b9u + uint(b) * 0x85ebca6bu));
             vec4 b_sample = sample_direct_emitter_ex(
@@ -304,6 +320,7 @@ PathTraceSample evaluate_path_trace(
                     result.bounce_emitter_cell = b_cell;
                 }
             }
+#endif
         }
 #endif
 
@@ -342,6 +359,28 @@ PathTraceSample evaluate_path_trace(
         origin = next_origin;
         normal = hit.normal;
     }
+
+#if defined RTGI_EMITTER_SAMPLING && PT_BOUNCES <= 2
+    if (has_deferred_nee) {
+        ivec3 b_cell;
+        uint nee_seed = lowbias32(seed ^ 0x9e3779b9u);
+        vec3 def_orig = result.first_pos_or_dir + voxel_bounce_bias * result.first_normal;
+        vec4 b_sample = sample_direct_emitter_ex(
+            grid, def_orig, result.first_normal,
+            nee_seed, 1.0, rt_bounce_max_distance, b_cell
+        );
+        if (b_sample.a > 1.5) {
+            vec3 def_albedo = vec3(
+                unpackHalf2x16(deferred_nee_albedo_p.x),
+                unpackHalf2x16(deferred_nee_albedo_p.y).x
+            );
+            result.indirect_radiance += clamp_bounce_radiance(def_albedo * b_sample.rgb, 0);
+            if (deferred_nee_can_witness) {
+                result.bounce_emitter_cell = b_cell;
+            }
+        }
+    }
+#endif
 
     return result;
 }

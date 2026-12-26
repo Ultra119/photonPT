@@ -215,7 +215,12 @@ void main() {
         return;
     }
 
-    uint pixel_key = uint(full_texel.x) | (uint(full_texel.y) << 16u);
+    // Pack guide early so full_texel, view_pos.z, normal_oct, and material do
+    // not stay live across the path-tracing loop.
+    uvec4 base_guide = rtgi_pack_guide(full_texel, -view_pos.z, normal_oct, material,
+                                       rtgi_world, rtgi_guide_covered);
+
+    uint pixel_key = base_guide.x;
     uint seed = lowbias32(pixel_key) ^ lowbias32(uint(frameCounter) + 0xc2b2ae35u);
 
     // Direct sun/moon color encoded in colortex4 column 191
@@ -381,10 +386,10 @@ void main() {
 #endif
         accum_radiance *= scale;
     }
-    uint flags = rtgi_guide_covered
-        | (valid_batch ? rtgi_guide_raw_valid : 0u);
-    uvec4 guide = rtgi_pack_guide(full_texel, -view_pos.z, normal_oct, material,
-                                 rtgi_world, flags);
+    uvec4 guide = base_guide;
+    if (valid_batch) {
+        guide.w |= rtgi_guide_raw_valid;
+    }
     vec4 raw = valid_batch ? vec4(accum_radiance, hit_distance)
                            : vec4(0.0, 0.0, 0.0, -2.0);
     vec4 hits = valid_batch

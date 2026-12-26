@@ -555,6 +555,150 @@ VoxelHit trace_voxel_segment(
     return result;
 }
 
+// Lightweight visibility-only DDA without 4-step speculative prefetch or path/AO
+// branches. Ideal for short shadow-map-assisted sun rays (reach = 4.5 blocks)
+// where prefetching 4 cells ahead wastes 3D fetches and inflates VGPR peaks.
+VoxelHit trace_voxel_visibility_compact(
+    usampler3D voxel_grid, vec3 origin, vec3 direction, float max_distance
+) {
+    VoxelHit result = VoxelHit(voxel_invalid_ray, 0.0, ivec3(0), 0u, vec3(0.0), vec3(1.0), vec3(0.0));
+    if (any(isnan(origin)) || any(isinf(origin)) || any(isnan(direction)) || any(isinf(direction))
+        || !(max_distance > 0.0) || isinf(max_distance) || dot(direction, direction) == 0.0) {
+        return result;
+    }
+
+    bvec3 parallel = equal(direction, vec3(0.0));
+    vec3 inverse = clamp(1.0 / mix(direction, vec3(1.0), parallel), -voxel_infinity, voxel_infinity);
+    VoxelRay ray = VoxelRay(origin, direction, inverse, parallel);
+    vec3 volume_entry;
+    float volume_exit;
+    result.status = voxel_volume_exit;
+    if (!voxel_box_interval(ray, vec3(0.0), rt_voxel_size_f, volume_entry, volume_exit)) {
+        return result;
+    }
+
+    float enter = max_of(volume_entry);
+    float start = max(enter, 0.0);
+    float end = min(volume_exit, max_distance);
+    if (end <= start) {
+        return result;
+    }
+
+    vec3 step_dir = sign(direction);
+    ivec3 istep = ivec3(step_dir);
+    ivec3 neg_step = ivec3(lessThan(direction, vec3(0.0)));
+    vec3 delta_t = mix(abs(ray.inverse), vec3(0.0), parallel);
+    vec3 first = origin + start * direction;
+    vec3 cell_corner = floor(first);
+    ivec3 negative_boundary = neg_step * ivec3(equal(first, cell_corner));
+    ivec3 cell = clamp_to_voxel_grid(ivec3(cell_corner) - negative_boundary);
+    vec3 entry_normal = enter >= 0.0
+        ? voxel_entry_normal(equal(volume_entry, vec3(enter)), step_dir) : vec3(0.0);
+    vec3 boundary = voxel_boundary_times(ray, cell);
+    result.status = volume_exit <= max_distance ? voxel_volume_exit : voxel_distance_limit;
+    result.distance = end;
+
+    int budget = min(voxel_dda_max_steps,
+                     int(ceil((end - start) * dot(abs(direction), vec3(1.0)))) + 4);
+    float t = start;
+    bool leaf_tinted = false;
+    for (int step = 0; step < budget; ++step) {
+        float crossing = min_of(boundary);
+        float cell_end = min(crossing, end);
+        if (cell_end > t) {
+            uint payload = texelFetch(voxel_grid, cell, 0).r;
+            if (payload != 0u) {
+                uint block_id = voxel_block_id(payload);
+                if (!voxel_empty_for_transport(block_id)) {
+                    if (81u <= block_id && block_id <= 96u) {
+                        uint gshape = (payload >> 19u) & 15u;
+                        bool hits_glass = true;
+                        if (gshape == VOXEL_SHAPE_OTHER) {
+                            EmitterBox gbox;
+                            if (voxel_custom_box_at(cell, gbox)) {
+                                float gd;
+                                vec3 gn;
+                                hits_glass = voxel_box_hit(
+                                    ray, vec3(cell) + gbox.lo, vec3(cell) + gbox.hi,
+                                    t, cell_end, gd, gn
+                                );
+                            }
+                        }
+                        if (hits_glass) {
+                            result.transmittance *= max0(voxel_tint_color_table[block_id - 81u] * rec709_to_rec2020);
+                        }
+                    } else if (block_id == 5u && max_of(result.transmittance) > 0.20) {
+                        if (!leaf_tinted) {
+                            vec3 leaf_albedo = unpack_unorm_rgb555(payload & 0x7FFFu);
+                            float leaf_peak = max_of(leaf_albedo);
+                            vec3 leaf_hue = leaf_peak > 0.01
+                                ? mix(vec3(1.0), leaf_albedo / leaf_peak, 0.14)
+                                : vec3(0.92, 1.0, 0.90);
+                            result.transmittance *= max0((0.76 * leaf_hue) * rec709_to_rec2020);
+                            leaf_tinted = true;
+                        } else {
+                            result.transmittance *= 0.76;
+                        }
+                    } else if ((block_id == 31u || block_id == 126u) && max_of(result.transmittance) > 0.15) {
+                        result.transmittance *= (block_id == 31u) ? 0.50 : 0.40;
+                    } else if (!voxel_thin_plant_emitter(block_id)) {
+                        uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
+                        float hit_distance;
+                        vec3 normal;
+                        if (voxel_shape_hit(ray, cell, payload, block_id, shape, t, cell_end, entry_normal,
+                                            hit_distance, normal)) {
+                            bool pass_buried_decal = false;
+                            if (block_id == 34u && normal != vec3(0.0)) {
+                                int h_axis = abs(normal.x) > 0.5 ? 0 : (abs(normal.y) > 0.5 ? 1 : 2);
+                                ivec3 h_nb = cell;
+                                h_nb[h_axis] += normal[h_axis] > 0.0 ? 1 : -1;
+                                pass_buried_decal = voxel_occludes_emitter_face(
+                                    voxel_grid, h_nb, block_id, h_axis, normal[h_axis],
+                                    voxel_emitter_box_from_payload(payload)
+                                );
+                            }
+                            if (!pass_buried_decal) {
+                                if (normal == vec3(0.0) && step == 0) {
+                                    if ((block_id == 39u || block_id == voxel_lava_cauldron_id)
+                                        && ray.direction.y < 0.0 && boundary.y <= crossing && crossing <= end) {
+                                        result.status = voxel_inside_solid;
+                                        result.distance = hit_distance;
+                                        return result;
+                                    }
+                                } else {
+                                    result.status = normal != vec3(0.0) ? voxel_hit_surface : voxel_inside_solid;
+                                    result.distance = hit_distance;
+                                    result.cell = cell;
+                                    result.payload = payload;
+                                    result.normal = normal;
+                                    return result;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (crossing >= end) {
+            return result;
+        }
+        bvec3 axes = equal(boundary, vec3(crossing));
+        cell += ivec3(axes) * istep;
+        if (!is_inside_voxel_grid(cell)) {
+            result.status = voxel_volume_exit;
+            result.distance = max(t, crossing);
+            return result;
+        }
+        entry_normal = voxel_entry_normal(axes, step_dir);
+        boundary += vec3(axes) * delta_t;
+        t = max(t, crossing);
+    }
+
+    result.status = voxel_step_limit;
+    result.distance = t;
+    return result;
+}
+
 bool trace_any_hit(
     usampler3D voxel_grid, vec3 scene_pos, vec3 normal, vec3 direction, float max_distance
 ) {

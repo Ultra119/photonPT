@@ -349,18 +349,18 @@ bool restir_gi_surface_exists(usampler3D grid, RestirGiSample s) {
     return !voxel_empty_for_transport(block_id);
 }
 
-bool restir_gi_trace_visibility(
-    usampler3D grid, vec3 origin, RestirGiSample s, out vec3 transmittance
+bool restir_gi_trace_visibility_geom(
+    usampler3D grid, vec3 origin, vec3 pos_or_dir, uint kind, out vec3 transmittance
 ) {
     transmittance = vec3(1.0);
-    bool is_env = (s.kind == restir_gi_kind_env);
+    bool is_env = (kind == restir_gi_kind_env);
     vec3 dir;
     float seg_end;
     if (is_env) {
-        dir = s.pos_or_dir;
+        dir = pos_or_dir;
         seg_end = rt_primary_max_distance;
-    } else if (s.kind == restir_gi_kind_surface) {
-        vec3 delta = s.pos_or_dir - origin;
+    } else if (kind == restir_gi_kind_surface) {
+        vec3 delta = pos_or_dir - origin;
         float dist_sq = dot(delta, delta);
         if (!(dist_sq > 1e-5) || dist_sq >= sqr(rt_primary_max_distance)) {
             return false;
@@ -382,6 +382,12 @@ bool restir_gi_trace_visibility(
         return true;
     }
     return false;
+}
+
+bool restir_gi_trace_visibility(
+    usampler3D grid, vec3 origin, RestirGiSample s, out vec3 transmittance
+) {
+    return restir_gi_trace_visibility_geom(grid, origin, s.pos_or_dir, s.kind, transmittance);
 }
 
 vec3 restir_gi_shade(
