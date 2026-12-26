@@ -67,7 +67,7 @@ void cloud_unpack_fm(uvec4 p, out vec4 f, out vec4 m) {
 
 #if defined CLOUD_SCATTER_SSBO_RW || defined CLOUD_HAS_LIGHT_VOLUME || defined CLOUD_D1_SETUP_SSBO
 // Persistent two-cascade state + per-frame d1_clouds setup in bufferObject.5
-// (1,048,832 bytes < 1,100,000)
+// (1,048,864 bytes < 1,100,000)
 #ifdef CLOUD_SCATTER_SSBO_RW
 layout(std430, binding = 5) buffer CloudScatterState {
 #else
@@ -79,12 +79,14 @@ layout(std430, binding = 5) readonly buffer CloudScatterState {
     vec4 cloud_state_meta;   // x = warm-start flag, yzw = reserved
     uvec4 coarse_saved[65536]; // xy = packHalf2x16(field), zw = packHalf2x16(moment)
     // Per-frame setup published by deferred2_b.csh and read by deferred2_c.csh
-    vec4 cloud_d1_sun;       // rgb = sun_color, a = aurora_amount
-    vec4 cloud_d1_moon;      // rgb = moon_color
-    vec4 cloud_d1_sky;       // rgb = sky_color
-    vec4 cloud_d1_cloud_sky; // rgb = cloud_sky_radiance
-    vec4 cloud_d1_aurora0;   // rgb = aurora_colors[0]
-    vec4 cloud_d1_aurora1;   // rgb = aurora_colors[1]
+    vec4 cloud_d1_sun;            // rgb = sun_color, a = aurora_amount
+    vec4 cloud_d1_moon;           // rgb = moon_color
+    vec4 cloud_d1_sky;            // rgb = sky_color
+    vec4 cloud_d1_cloud_sky_zen;  // rgb = cloud_sky_zenith
+    vec4 cloud_d1_cloud_sky_fwd;  // rgb = cloud_sky_fwd
+    vec4 cloud_d1_cloud_sky_back; // rgb = cloud_sky_back
+    vec4 cloud_d1_aurora0;        // rgb = aurora_colors[0]
+    vec4 cloud_d1_aurora1;        // rgb = aurora_colors[1]
     vec4 cloud_d1_geom;      // clouds_params.geometry
     vec4 cloud_d1_low;       // clouds_params.low_shape
     vec4 cloud_d1_conv;      // clouds_params.convection

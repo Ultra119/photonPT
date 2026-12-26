@@ -162,7 +162,9 @@ float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float vi
 }
 
 vec3 cloud_ground_radiance(vec2 xz, vec3 light, vec3 irradiance) {
-    float visibility = 0.65;
+    float overcast = clouds_overcast_factor();
+    float base_vis = mix(0.65, 0.18, overcast);
+    float visibility = base_vis;
 #if defined CLOUD_SHADOWS && !defined PROGRAM_PREPARE1
     if (light.y > 0.025) {
         vec3 ground = vec3(xz.x, 0.0, xz.y) / CLOUDS_SCALE;
@@ -182,17 +184,16 @@ vec3 cloud_ground_radiance(vec2 xz, vec3 light, vec3 irradiance) {
                 }
             }
         }
-        float local_vis = wsum > 1e-4 ? (sum / wsum) : 0.65;
-        visibility = mix(0.65, local_vis, clamp01(wsum * 0.25));
+        float local_vis = wsum > 1e-4 ? (sum / wsum) : base_vis;
+        visibility = mix(base_vis, local_vis, clamp01(wsum * 0.25));
     }
 #endif
-    float overcast = clouds_overcast_factor();
     vec3 direct_ground = irradiance * max0(light.y) * visibility;
     vec3 sky_ground = 0.5 * sky_color * mix(1.0, 0.42, overcast);
     return (cloud_ground_albedo / pi) * (sky_ground + direct_ground);
 }
 
-vec3 cloud_source_weights(
+vec4 cloud_source_weights(
     vec3 pos,
     vec3 light,
     float phase,
@@ -206,7 +207,8 @@ vec3 cloud_source_weights(
     vec2 fine_origin,
     vec2 coarse_origin,
     float scatter_depth_m,
-    float z_pow
+    float z_pow,
+    float view_solar_side
 ) {
     bool is_fractus = local_h < 0.0;
     float lh = abs(local_h);
@@ -312,13 +314,28 @@ vec3 cloud_source_weights(
     float direct = phase * exp(-sun_tau);
     float multi = incident.x * isotropic_phase;
     float sky = incident.y;
-    return vec3(direct + multi, sky, 1.0 - sky);
+
+    // Partition upper-sky ambient across (zenith, solar-horizon, anti-solar-horizon)
+    // with exact conservation (w_zen + w_fwd + w_back == 1):
+    //   - Occluded/overcast interiors funnel escaping paths upward to the zenith cap
+    //   - Unoccluded sun-facing flanks receive solar-side horizon glow; shadowed faces
+    //     where the cloud body blocks +light receive cool zenith + anti-solar sky.
+    float light_above = smoothstep(-0.02, 0.08, light.y);
+    float sun_open = mix(1.0, exp(-0.28 * sun_tau), light_above);
+    float confined = max(clouds_overcast_factor(), (1.0 - sun_open) * 0.65);
+    float w_zen = mix(0.42, 0.94, confined);
+    float f_fwd = clamp01(mix(0.5, sun_open, light_above) * mix(0.35, 0.85, view_solar_side));
+    float w_horiz = 1.0 - w_zen;
+    float w_fwd = w_horiz * f_fwd;
+    float w_back = w_horiz - w_fwd;
+
+    return vec4(direct + multi, sky * w_zen, sky * w_fwd, sky * w_back);
 }
 
 struct CloudIntegral {
     float transmission;
     float moment;
-    vec3 weights;
+    vec4 weights; // x = direct+multi, y = sky_zen, z = sky_fwd, w = sky_back
 };
 
 void integrate_cloud_step(
@@ -327,13 +344,12 @@ void integrate_cloud_step(
     float extinction,
     float t,
     float ds,
-    vec3 weights
+    vec4 weights
 ) {
     float sigma_t = extinction * density;
     float step_t = exp(-sigma_t * ds);
-    vec3 source = weights * (cloud_albedo * sigma_t);
-    vec3 scattering = (source - source * step_t) / max(sigma_t, 1e-6);
-    integral.weights += integral.transmission * scattering;
+    float factor = cloud_albedo * (1.0 - step_t);
+    integral.weights += integral.transmission * factor * weights;
     integral.moment += integral.transmission * (1.0 - step_t) * t;
     integral.transmission *= step_t;
 }
@@ -382,7 +398,12 @@ CloudsResult draw_troposphere_clouds(
     vec3 light = moonlit ? moon_dir : sun_dir;
     vec3 active_light_color = moonlit ? moon_color : sun_color;
     float phase = mie_hg_draine_phase(dot(dir, light), mie_hg_draine_params(12.0), 14.0);
-    CloudIntegral integral = CloudIntegral(1.0, 0.0, vec3(0.0));
+    float light_hl = length(light.xz);
+    vec2 light_h = (light_hl > 1e-4) ? (light.xz / light_hl) : vec2(1.0, 0.0);
+    float dir_hl = length(dir.xz);
+    vec2 dir_h = (dir_hl > 1e-4) ? (dir.xz / dir_hl) : light_h;
+    float view_solar_side = 0.5 - 0.5 * dot(dir_h, light_h);
+    CloudIntegral integral = CloudIntegral(1.0, 0.0, vec4(0.0));
 
 #if defined PROGRAM_DEFERRED0
     // 192x108 omnidirectional sky map for reflections & hemisphere SH: fast macro march (-0.7 ms/frame)
@@ -469,9 +490,10 @@ CloudsResult draw_troposphere_clouds(
         }
         empty = 0;
         float jitter = fract(light_dither.x + float(i) * 0.75487766);
-        vec3 weights = cloud_source_weights(
+        vec4 weights = cloud_source_weights(
             pos, light, phase, dir, jitter, interval.x + sample_t, local_h, integral.transmission,
-            zone_hft, cb_cache, fine_origin, coarse_origin, scatter_depth_m, z_pow
+            zone_hft, cb_cache, fine_origin, coarse_origin, scatter_depth_m, z_pow,
+            view_solar_side
         );
         integrate_cloud_step(integral, density, extinction, sample_t, ds, weights);
         // Keep crisp 28 m skin at entry, then smoothly relax step size even on translucent edges
@@ -498,18 +520,23 @@ CloudsResult draw_troposphere_clouds(
     vec3 terrain_irrad = incident * atmosphere_transmittance(vec3(0.0, planet_radius, 0.0), light);
     vec3 ground = cloud_ground_radiance(hit.xz, light, terrain_irrad);
 
+    float sky_total = integral.weights.y + integral.weights.z + integral.weights.w;
+    // Exact telescoping identity: sky_total + ground_acc == cloud_albedo * (1 - transmission)
+    float ground_acc = max0(cloud_albedo * (1.0 - integral.transmission) - sky_total);
 #ifdef CLOUD_HAS_SKY_RADIANCE
-    vec3 sky_rad = cloud_sky_radiance;
+    vec3 sky_sc = integral.weights.y * cloud_sky_zenith
+        + integral.weights.z * cloud_sky_fwd
+        + integral.weights.w * cloud_sky_back;
 #else
-    vec3 sky_rad = sky_color * (1.40 / tau);
+    vec3 sky_sc = sky_total * (sky_color * (1.40 / tau));
 #endif
 
     vec3 scattering = integral.weights.x * direct
-        + integral.weights.y * sky_rad + integral.weights.z * ground;
+        + sky_sc + ground_acc * ground;
     vec3 radiance = clouds_aerial_perspective(
         scattering, integral.transmission, eye, hit, dir, clear_sky
     );
-    float ambient_w = (integral.weights.y + integral.weights.z) * (1.0 - integral.transmission);
+    float ambient_w = (sky_total + ground_acc) * (1.0 - integral.transmission);
     return CloudsResult(vec4(radiance, ambient_w), integral.transmission, apparent_distance, true);
 }
 

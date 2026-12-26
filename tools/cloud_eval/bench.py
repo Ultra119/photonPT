@@ -95,7 +95,7 @@ def _camera_src():
 
 SETUP_SSBO_DECL = """
 layout(std430, binding = 6) {qual} buffer CloudSetupBuf {{
-    vec4 s_sun; vec4 s_moon; vec4 s_sky; vec4 s_cloud_sky;
+    vec4 s_sun; vec4 s_moon; vec4 s_sky; vec4 s_cloud_sky_zen; vec4 s_cloud_sky_fwd; vec4 s_cloud_sky_back;
     vec4 p_geom; vec4 p_low; vec4 p_conv; vec4 p_org; vec4 p_opt; vec4 p_high;
 }};
 """
@@ -127,7 +127,10 @@ def make_setup_src():
         void main() {
             setup_clouds();
             s_sun = vec4(sun_color, 0.0); s_moon = vec4(moon_color, 0.0);
-            s_sky = vec4(sky_color, 0.0); s_cloud_sky = vec4(cloud_sky_radiance, 0.0);
+            s_sky = vec4(sky_color, 0.0);
+            s_cloud_sky_zen = vec4(cloud_sky_zenith, 0.0);
+            s_cloud_sky_fwd = vec4(cloud_sky_fwd, 0.0);
+            s_cloud_sky_back = vec4(cloud_sky_back, 0.0);
             p_geom = clouds_params.geometry; p_low = clouds_params.low_shape;
             p_conv = clouds_params.convection; p_org = clouds_params.organization;
             p_opt = clouds_params.optics; p_high = clouds_params.high_and_rays;
@@ -202,7 +205,10 @@ def make_d1_w32_src(defines=None, patch_fn=None):
             ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
             if (any(greaterThanEqual(xy, resolution))) return;
             sun_color = s_sun.rgb; moon_color = s_moon.rgb;
-            sky_color = s_sky.rgb; cloud_sky_radiance = s_cloud_sky.rgb;
+            sky_color = s_sky.rgb;
+            cloud_sky_zenith = s_cloud_sky_zen.rgb;
+            cloud_sky_fwd = s_cloud_sky_fwd.rgb;
+            cloud_sky_back = s_cloud_sky_back.rgb;
             clouds_params = CloudsParameters(p_geom, p_low, p_conv, p_org, p_opt, p_high);
             vec2 pos = (2.0 * vec2(xy) + 1.0 - vec2(resolution)) * (half_width / float(resolution.x));
             vec3 dir = normalize(forward + pos.x * right - pos.y * up);

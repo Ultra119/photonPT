@@ -22,7 +22,9 @@ in vec2 uv;
 flat in vec3 sun_color;
 flat in vec3 moon_color;
 flat in vec3 sky_color;
-flat in vec3 cloud_sky_radiance;
+flat in vec3 cloud_sky_zenith;
+flat in vec3 cloud_sky_fwd;
+flat in vec3 cloud_sky_back;
 #define CLOUD_HAS_SKY_RADIANCE
 
 flat in float aurora_amount;
