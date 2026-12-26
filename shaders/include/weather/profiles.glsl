@@ -386,38 +386,38 @@ const CloudProfile profile_asperitas = CloudProfile(
 
 // --- Dry convective Cb towers, colossal vapor massif, showers & supercell ---
 
-// Day 27 anchor: D1/C4 Isolated Cumulonimbus incus — lone colossal golden-hour anvil on fair sky
+// Day 27 anchor: D1/C4 Isolated Cumulonimbus incus — lone colossal anvil over 52 km cumulus zones
 const CloudProfile profile_isolated_cb = CloudProfile(
-    vec4(0.14, 0.32, 0.00, 0.52),
+    vec4(0.24, 0.48, 0.00, 0.54),
     vec4(3500.0, 1.10, 0.88, 0.72),
-    vec3(2200.0, 0.86, 0.35),
+    vec3(2200.0, 0.86, 0.45),
     vec3(0.22, 0.06, 0.75),
-    vec2(0.08, 0.00),
-    vec4(0.45, -0.14,  0.15, 0.00),
-    vec4(0.50,  0.10,  0.50, 0.50),
+    vec2(0.06, 0.00),
+    vec4(0.00, -0.02,  0.08, 0.00),
+    vec4(0.62,  0.14,  0.46, 0.52),
     0.00,
-    1.35,
+    1.50,
     vec2(0.00, 0.00),
-    0.00,
+    0.85,
     vec2(0.35, 0.00),
     vec4(0.00, 0.00, 0.00, 0.00),
     0.00
 );
 
-// Day 28 anchor: D2 Massive Cumulonimbus — single colossal ~60-deg whole cloud massif with soft vapor
-// fringes spreading over its top & flanks on a crisp blue sky (photo 17_cb_anvil_2.jpg, no mushroom stem)
+// Day 28 anchor: D2 Massive Cumulonimbus — single widened colossal cloud massif with soft vapor
+// fringes rising over 52 km cumulus zones in dry weather (or dark storm floor during thunder)
 const CloudProfile profile_cumulonimbus = CloudProfile(
-    vec4(0.04, 0.12, 0.00, 0.35),
+    vec4(0.20, 0.44, 0.00, 0.50),
     vec4(3500.0, 1.14, 0.84, 0.72),
-    vec3(2300.0, 0.96, 0.35),
-    vec3(0.12, 0.00, 0.60),
-    vec2(0.00, 0.00),
-    vec4(0.40, -0.42,  0.10, 0.00),
-    vec4(0.38,  0.08,  0.48, 0.46),
+    vec3(2300.0, 0.96, 0.42),
+    vec3(0.14, 0.00, 0.60),
+    vec2(0.04, 0.00),
+    vec4(0.00, -0.06,  0.05, 0.00),
+    vec4(0.54,  0.12,  0.46, 0.50),
     0.00,
-    1.30,
+    1.45,
     vec2(0.00, 0.00),
-    0.00,
+    0.85,
     vec2(0.15, 0.00),
     vec4(0.00, 1.00, 0.00, 0.00),
     0.00

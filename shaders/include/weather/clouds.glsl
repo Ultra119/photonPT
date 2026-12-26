@@ -53,8 +53,10 @@ float clouds_thunder_strength() {
 #endif
 }
 
-float clouds_day_hash(int idx, float salt) {
-    return hash1(fract(float(idx) * golden_ratio + salt));
+// Uniform 24-bit integer day hash via lowbias32 (exact uniform [0, 1) distribution)
+float clouds_day_hash(int idx, uint salt) {
+    uint h = lowbias32(uint(idx) * 747796405u ^ salt);
+    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
 }
 
 // Baseline humidity-driven sky (also used when RANDOM_WEATHER_VARIATION is off)
@@ -115,138 +117,110 @@ float clouds_diurnal_state_legacy(out int day_idx, out int night_idx) {
 }
 #endif
 
-// Phase 1: Morning (~05:30 - 10:00) — stable boundary layer, crisp fair-weather & morning decks
-CloudProfile dry_morning_profile(Weather weather, int morn_idx) {
-    CloudProfile sky = dry_humidity_baseline(weather);
-#ifdef RANDOM_WEATHER_VARIATION
-    float pick = clouds_day_hash(morn_idx, 0.137);
-    if (pick < 0.14) {
-        return profile_clear;
-    } else if (pick < 0.25) {
-        return profile_upper_only;
-    } else if (pick < 0.39) {
-        return profile_altocumulus;
-    } else if (pick < 0.46) {
-        return profile_cirrostratus;
-    } else if (pick < 0.52) {
-        return profile_altostratus;
-    } else if (pick < 0.72) {
-        sky = blend_profiles(sky, profile_cumulus, 0.84);
-    } else if (pick < 0.88) {
-        sky = blend_profiles(sky, profile_stratocumulus, 0.86);
-    } else {
-        sky = blend_profiles(sky, profile_stratus, 0.90);
-    }
-#endif
-    return sky;
-}
-
-// Phase 2: Midday / Afternoon (~10:00 - 16:00) — active thermal convection & full daytime catalog
-CloudProfile dry_afternoon_profile(Weather weather, float wave, int day_idx) {
+// Coherent single-character daily weather profile with smooth within-day evolution:
+//   - ~9% clear / upper-deck days (no lower volumetric clouds)
+//   - ~78% volumetric convective/stratiform days (cumulus, towering, stratocumulus, streets, undulatus...)
+//   - ~13% rare dramatic "wow" days (solo isolated_cb, widened massive cumulonimbus, solid stratus, asperitas)
+// Basic cumulus/stratocumulus retain a gentle 15% humidity baseline blend; all signature profiles stay 100% pure.
+CloudProfile dry_day_profile(Weather weather, float wave, int day_idx, float day_t) {
     float humidity = weather.background_humidity;
     float warmth = smoothstep(0.20, 0.65, weather.temperature);
-    CloudProfile sky = dry_humidity_baseline(weather);
+    CloudProfile baseline = dry_humidity_baseline(weather);
+    CloudProfile sky = baseline;
+    bool evolve_convective = true;
 
 #ifdef RANDOM_WEATHER_VARIATION
-    float pick = clouds_day_hash(day_idx, 0.419);
-    if (pick < 0.07) {
-        return profile_clear;
-    } else if (pick < 0.13) {
-        return profile_upper_only;
-    } else if (pick < 0.19) {
-        return profile_altocumulus;
-    } else if (pick < 0.39) {
-        sky = blend_profiles(sky, profile_cumulus, 0.88);
-    } else if (pick < 0.51) {
-        sky = blend_profiles(sky, profile_scattered, 0.88);
-    } else if (pick < 0.63) {
-        sky = blend_profiles(sky, profile_towering, 0.88);
-    } else if (pick < 0.72) {
-        sky = blend_profiles(sky, profile_streets, 0.88);
-    } else if (pick < 0.80) {
-        sky = blend_profiles(sky, profile_stratocumulus, 0.88);
-    } else if (pick < 0.86) {
-        sky = blend_profiles(sky, profile_fractocumulus, 0.88);
-    } else if (pick < 0.91) {
-        sky = blend_profiles(sky, profile_undulatus, 0.88);
-    } else if (pick < 0.94) {
-        sky = blend_profiles(sky, profile_broken_overcast, 0.88);
-    } else if (pick < 0.962) {
-        return profile_isolated_cb;
-    } else if (pick < 0.980) {
-        return profile_cumulonimbus;
-    } else if (pick < 0.990) {
-        sky = blend_profiles(sky, profile_asperitas, 0.92);
+    float pick = clouds_day_hash(day_idx, 0x2A6D365Bu);
+    if (pick < 0.040) {
+        sky = profile_clear;
+        evolve_convective = false;
+    } else if (pick < 0.060) {
+        sky = profile_cirrostratus;
+        evolve_convective = false;
+    } else if (pick < 0.075) {
+        sky = profile_altostratus;
+        evolve_convective = false;
+    } else if (pick < 0.090) {
+        sky = profile_altocumulus;
+        evolve_convective = false;
+    } else if (pick < 0.310) {
+        sky = blend_profiles(baseline, profile_cumulus, 0.85);
+    } else if (pick < 0.470) {
+        sky = profile_towering;
+    } else if (pick < 0.610) {
+        sky = blend_profiles(baseline, profile_stratocumulus, 0.85);
+    } else if (pick < 0.710) {
+        sky = profile_streets;
+    } else if (pick < 0.800) {
+        sky = profile_undulatus;
+    } else if (pick < 0.840) {
+        sky = profile_broken_overcast;
+    } else if (pick < 0.860) {
+        sky = profile_scattered;
+    } else if (pick < 0.870) {
+        sky = profile_fractocumulus;
+    } else if (pick < 0.905) {
+        sky = profile_isolated_cb;
+        evolve_convective = false;
+    } else if (pick < 0.940) {
+        sky = profile_cumulonimbus;
+        evolve_convective = false;
+    } else if (pick < 0.970) {
+        sky = profile_stratus;
+        evolve_convective = false;
     } else {
-        sky = blend_profiles(sky, profile_stratus, 0.90);
+        sky = profile_asperitas;
+        evolve_convective = false;
     }
 #endif
 
-    // Active synoptic fronts build convective cumulus congestus, and strong warm-humid
-    // fronts spawn rare isolated distant Cb incus cells.
-    float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
-    float front = smoothstep(front_range.x, front_range.y, front_wave)
-        * warmth * smoothstep(0.35, 0.68, humidity)
-        * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
-    sky = blend_profiles(sky, profile_towering, 0.50 * front);
-    float cb_front = smoothstep(0.48, 0.96, front);
-    sky.towers.y = max(sky.towers.y, 0.52 * cb_front);
-    sky.towers.x = max(sky.towers.x, 1800.0 * cb_front);
-    return sky;
-}
+    // Smooth within-day diurnal evolution (06:00 sunrise -> 13:00 peak convection -> 18:00 golden hour)
+    // Morning (/time set *d, t=0) is 100% recognizable as the day's character, just slightly calmer.
+    float noon_bell = sin(clamp01(day_t / 0.58) * pi);
+    float eve_glow = smoothstep(0.36, 0.54, day_t);
 
-// Phase 3: Evening / Golden Hour (~16:00 - 20:00) — glowing high/mid layers, wave rolls & dramatic sunset skies
-CloudProfile dry_evening_profile(Weather weather, int eve_idx) {
-    CloudProfile sky = dry_humidity_baseline(weather);
-#ifdef RANDOM_WEATHER_VARIATION
-    float pick = clouds_day_hash(eve_idx, 0.683);
-    if (pick < 0.11) {
-        return profile_upper_only;
-    } else if (pick < 0.20) {
-        return profile_cirrostratus;
-    } else if (pick < 0.35) {
-        return profile_altocumulus;
-    } else if (pick < 0.42) {
-        return profile_altostratus;
-    } else if (pick < 0.58) {
-        sky = blend_profiles(sky, profile_stratocumulus, 0.88);
-    } else if (pick < 0.72) {
-        sky = blend_profiles(sky, profile_undulatus, 0.88);
-    } else if (pick < 0.85) {
-        sky = blend_profiles(sky, profile_cumulus, 0.86);
-    } else if (pick < 0.90) {
-        sky = blend_profiles(sky, profile_broken_overcast, 0.86);
-    } else if (pick < 0.945) {
-        return profile_isolated_cb;
-    } else if (pick < 0.975) {
-        return profile_cumulonimbus;
-    } else {
-        sky = blend_profiles(sky, profile_asperitas, 0.92);
+    if (evolve_convective) {
+        sky.low.w = clamp01(sky.low.w * mix(0.86, 1.08, noon_bell));
+        sky.hzd_shape.x = clamp(sky.hzd_shape.x * mix(0.91, 1.04, noon_bell), 0.25, 1.0);
+        sky.hzd_ndf.y = clamp(sky.hzd_ndf.y + mix(-0.025, 0.020, noon_bell), -0.60, 0.60);
+        sky.high.x = clamp01(sky.high.x + 0.10 * eve_glow);
+        sky.mid.x = clamp01(sky.mid.x + 0.06 * eve_glow);
+
+        // Active synoptic fronts build convective congestus, and strong warm-humid fronts
+        // can spawn a rare lone distant Cb incus cell on convective days.
+        float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
+        float front = smoothstep(front_range.x, front_range.y, front_wave)
+            * warmth * smoothstep(0.35, 0.68, humidity)
+            * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY)
+            * (0.40 + 0.60 * noon_bell);
+        sky = blend_profiles(sky, profile_towering, 0.42 * front);
+        float cb_front = smoothstep(0.55, 0.96, front);
+        sky.towers.y = max(sky.towers.y, 0.52 * cb_front);
+        sky.towers.x = max(sky.towers.x, 1800.0 * cb_front);
+    } else if (sky.towers.y > 0.2) {
+        // Solo Cb days stay monumental all daylight hours with a subtle midday thermal boost
+        sky.low.w = clamp01(sky.low.w + 0.04 * noon_bell);
     }
-#endif
+
     return sky;
 }
 
-// Phase 4: Night (~20:00 - 05:30) — crisp starry/noctilucent skies & gentle nocturnal decks
+// Night (~20:00 - 05:30) — ~52% crisp starry/aurora skies & gentle nocturnal decks
 CloudProfile dry_night_profile(Weather weather, float wave, int night_idx) {
     float humidity = weather.background_humidity;
 #ifdef RANDOM_WEATHER_VARIATION
-    float pick = clouds_day_hash(night_idx, 0.291);
+    float pick = clouds_day_hash(night_idx, 0x9E3779B9u);
     CloudProfile sky = profile_clear;
-    if (pick < 0.30) {
+    if (pick < 0.36) {
         return profile_clear;
     } else if (pick < 0.52) {
-        return profile_upper_only;
-    } else if (pick < 0.64) {
-        return profile_altocumulus;
-    } else if (pick < 0.76) {
-        sky = blend_profiles(profile_clear, profile_cumulus, 0.45 + 0.35 * humidity);
-    } else if (pick < 0.86) {
+        return profile_cirrostratus;
+    } else if (pick < 0.68) {
+        sky = blend_profiles(profile_clear, profile_cumulus, 0.52 + 0.28 * humidity);
+    } else if (pick < 0.84) {
         sky = blend_profiles(profile_stratocumulus, profile_undulatus, 0.45);
-    } else if (pick < 0.92) {
+    } else if (pick < 0.94) {
         sky = profile_undulatus;
-    } else if (pick < 0.97) {
-        sky = blend_profiles(profile_stratocumulus, profile_stratus, 0.60);
     } else {
         sky = blend_profiles(profile_stratocumulus, profile_broken_overcast, 0.55 * humidity);
     }
@@ -259,59 +233,41 @@ CloudProfile dry_night_profile(Weather weather, float wave, int night_idx) {
     float front = smoothstep(front_range.x, front_range.y, front_wave)
         * smoothstep(0.36, 0.70, humidity)
         * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY);
-    return blend_profiles(sky, profile_broken_overcast, 0.45 * front);
+    return blend_profiles(sky, profile_broken_overcast, 0.40 * front);
 }
 
-// Smooth C1 4-phase diurnal weather cycle (Morning -> Afternoon -> Evening -> Night).
-// Every phase index flips strictly while its weight is 0.0 -> zero pops across worldDay rollover!
+// Smooth C1 day/night cycle with deep-night rollover (t = 0.82):
+//   - t in [0.00..0.58] (06:00..19:55): 100% pure day `worldDay` (zero yesterday bleed on /time set *d!)
+//   - t in [0.58..0.72]: dusk -> night `worldDay`
+//   - t in [0.72..0.86]: 100% night `worldDay` (day_idx silently advances at t = 0.82 while weight == 0)
+//   - t in [0.86..0.98]: pre-dawn -> new day `worldDay + 1`
+//   - t in [0.98..1.00): 100% new day `worldDay + 1` (exact bit-identity across worldDay rollover!)
 CloudProfile get_dry_diurnal_profile(Weather weather, float wave) {
     float t = fract(float(worldTime) * rcp(24000.0));
+    int day_idx = (t >= 0.82) ? (worldDay + 1) : worldDay;
     int night_idx = (t < 0.30) ? (worldDay - 1) : worldDay;
-    int morn_idx = (t >= 0.60) ? (worldDay + 1) : worldDay;
-    int day_idx = worldDay;
+    float day_t = (t >= 0.82) ? 0.0 : t;
 
-    if (t >= 0.90 || t < 0.04) {
-        float a = smoothstep(0.0, 0.14, fract(t - 0.90));
+    if (t < 0.58 || t >= 0.98) {
+        return dry_day_profile(weather, wave, day_idx, day_t);
+    }
+    if (t < 0.72) {
+        float night_w = smoothstep(0.58, 0.72, t);
         return blend_profiles(
+            dry_day_profile(weather, wave, day_idx, day_t),
             dry_night_profile(weather, wave, night_idx),
-            dry_morning_profile(weather, morn_idx),
-            a
+            night_w
         );
     }
-    if (t < 0.14) {
-        return dry_morning_profile(weather, morn_idx);
+    if (t < 0.86) {
+        return dry_night_profile(weather, wave, night_idx);
     }
-    if (t < 0.26) {
-        float a = smoothstep(0.14, 0.26, t);
-        return blend_profiles(
-            dry_morning_profile(weather, morn_idx),
-            dry_afternoon_profile(weather, wave, day_idx),
-            a
-        );
-    }
-    if (t < 0.38) {
-        return dry_afternoon_profile(weather, wave, day_idx);
-    }
-    if (t < 0.50) {
-        float a = smoothstep(0.38, 0.50, t);
-        return blend_profiles(
-            dry_afternoon_profile(weather, wave, day_idx),
-            dry_evening_profile(weather, day_idx),
-            a
-        );
-    }
-    if (t < 0.56) {
-        return dry_evening_profile(weather, day_idx);
-    }
-    if (t < 0.68) {
-        float a = smoothstep(0.56, 0.68, t);
-        return blend_profiles(
-            dry_evening_profile(weather, day_idx),
-            dry_night_profile(weather, wave, night_idx),
-            a
-        );
-    }
-    return dry_night_profile(weather, wave, night_idx);
+    float dawn_w = smoothstep(0.86, 0.98, t);
+    return blend_profiles(
+        dry_night_profile(weather, wave, night_idx),
+        dry_day_profile(weather, wave, day_idx, day_t),
+        dawn_w
+    );
 }
 
 CloudProfile get_cloud_profile(Weather weather) {
@@ -351,19 +307,19 @@ CloudProfile get_cloud_profile(Weather weather) {
     CloudProfile rain_target = profile_overcast;
     CloudProfile storm_target = profile_storm;
 #ifdef RANDOM_WEATHER_VARIATION
-    float rain_pick = clouds_day_hash(worldDay, 0.731);
-    if (rain_pick < 0.58) {
+    float rain_pick = clouds_day_hash(worldDay, 0x7F4A7C15u);
+    if (rain_pick < 0.55) {
         rain_target = profile_overcast;
-    } else if (rain_pick < 0.86) {
+    } else if (rain_pick < 0.85) {
         rain_target = profile_showers;
     } else {
         rain_target = profile_stratus;
     }
 
-    float storm_pick = clouds_day_hash(worldDay, 0.863);
-    if (storm_pick < 0.64) {
+    float storm_pick = clouds_day_hash(worldDay, 0xB5297A4Du);
+    if (storm_pick < 0.65) {
         storm_target = profile_storm;
-    } else if (storm_pick < 0.82) {
+    } else if (storm_pick < 0.85) {
         storm_target = profile_cumulonimbus;
     } else {
         storm_target = profile_supercell;
@@ -418,12 +374,12 @@ CloudsParameters get_clouds_parameters() {
     float fractus_boost = clamp01(profile.fractus_boost);
 
     // Rain and strong thunderstorms form continuous fronts without clear-sky spatial holes
-    // (except broken convective showers which preserve dramatic sunlit breaks).
+    // (except broken convective showers which preserve sunlit breaks); dry solo Cb days
+    // preserve their surrounding 52 km convective cumulus zones via profile.spatial_mix.
     float wet_lock = smoothstep(
-        0.0, 0.35, max(rainStrength * (1.0 - 0.65 * rain_open), clouds_thunder_strength())
+        0.0, 0.35, max(rainStrength * (1.0 - 0.65 * rain_open * (1.0 - supercell)), clouds_thunder_strength())
     );
-    float spatial_mix = clamp01(profile.spatial_mix * CLOUDS_SPATIAL_VARIETY)
-        * (1.0 - wet_lock) * (1.0 - smoothstep(0.42, 0.85, anvil));
+    float spatial_mix = clamp01(profile.spatial_mix * CLOUDS_SPATIAL_VARIETY) * (1.0 - wet_lock);
 
     // Storm ceiling expands smoothly to CLOUDS_ANVIL_HEIGHT while surrounding clouds stay in base_depth
     float storm_extra = max(CLOUDS_ANVIL_HEIGHT - 3500.0, profile.towers.x);

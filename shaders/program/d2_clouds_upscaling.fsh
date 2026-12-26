@@ -197,6 +197,7 @@ void sample_cloud_neighborhood(
     ivec2 max_texel,
     vec4 ref_sample,
     float grazing,
+    float far_cloud,
     out vec4 box_min,
     out vec4 box_max,
     out vec4 spatial_smooth
@@ -211,7 +212,10 @@ void sample_cloud_neighborhood(
     float ref_luma = dot(ref_sample.rgb, vec3(0.2627, 0.6780, 0.0593));
     // Low-sun jitter creates sparse bright samples even at constant opacity.
     // A symmetric relative difference keeps bright and dark taps reciprocal.
-    float luma_scale = mix(7.5, 1.5, grazing);
+    // On distant clouds (>18 km) relax internal luma rejection while keeping crisp
+    // transmittance silhouette edges so macro shading gradients stay silky smooth.
+    float luma_scale = mix(mix(7.5, 1.5, grazing), 1.4, far_cloud);
+    float soft_range = max(0.32 * grazing, 0.45 * far_cloud);
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             ivec2 tap = clamp(center + ivec2(x, y), ivec2(0), max_texel);
@@ -232,7 +236,7 @@ void sample_cloud_neighborhood(
             float tap_luma = dot(v.rgb, vec3(0.2627, 0.6780, 0.0593));
             float dl = (tap_luma - ref_luma) / (0.12 + 0.5 * (tap_luma + ref_luma));
             float range_w = exp(-dl * dl * luma_scale);
-            float w = w_s * exp(-da * da * 14.0) * mix(range_w, 1.0, 0.32 * grazing);
+            float w = w_s * exp(-da * da * 14.0) * mix(range_w, 1.0, soft_range);
             blur_sum += v * w;
             blur_wsum += w;
         }
@@ -402,14 +406,18 @@ void main() {
 
     // Replace history on disocclusion using transmittance-aware 3x3 smoothing
     // so fast camera turns and newly revealed sky edges never flash 1-spp grain.
+    // Distant volumetric clouds (>18 km) also get gentle transmittance-preserving
+    // interior smoothing so macro gradients stay soft without blurring foreground clouds.
     vec4 box_min, box_max, spatial_smooth;
     float grazing = 1.0 - smoothstep(0.10, 0.25, abs(light_dir.y));
-    bool need_neighborhood = disocclusion || !still || (fresh && grazing > 0.0)
+    float far_cloud = smoothstep(18000.0, 38000.0, apparent_distance * CLOUDS_SCALE)
+        * float(apparent_distance < 59000.0) * float(current_data.x < 0.0);
+    bool need_neighborhood = disocclusion || !still || (fresh && (grazing > 0.0 || far_cloud > 0.01))
         || (fresh && max0(history_data.y) < float(checkerboard_area * 3));
     vec4 raw_fresh = fresh ? max0(texelFetch(colortex9, src_texel, 0)) : current;
     if (need_neighborhood) {
         sample_cloud_neighborhood(
-            src_texel, src_max_texel, current, grazing, box_min, box_max, spatial_smooth
+            src_texel, src_max_texel, current, grazing, far_cloud, box_min, box_max, spatial_smooth
         );
     } else {
         spatial_smooth = raw_fresh;
@@ -455,8 +463,7 @@ void main() {
         history_weight = 1.0 - rcp(base_samples + samples + 1.0);
     }
 
-    // Gentle edge-preserving prefilter only on disocclusion or initial refill
-    // (removed permanent low-sun 3x3 blur now that 1-spp noise is suppressed).
+    // Gentle edge-preserving prefilter on disocclusion/refill and distant clouds (>18 km)
     float early_blur = disocclusion
         ? 0.45
         : (0.25 * (1.0 - smoothstep(
@@ -464,10 +471,11 @@ void main() {
                float(checkerboard_area * 2),
                moving_age
            )));
+    float dist_blur = 0.50 * far_cloud;
     if (fresh && grazing > 0.0) {
         raw_fresh.rgb = mix(raw_fresh.rgb, clamp(raw_fresh.rgb, box_min.rgb, box_max.rgb), 0.5 * grazing);
     }
-    vec4 fresh_sample = mix(raw_fresh, spatial_smooth, early_blur);
+    vec4 fresh_sample = mix(raw_fresh, spatial_smooth, max(early_blur, dist_blur));
     if (!disocclusion && !still) {
         vec2 motion = (previous_uv - uv) * view_res * taau_render_scale;
         float pixel_shift = length(motion);
@@ -476,7 +484,7 @@ void main() {
         history = mix(history, clamped_history, clamp_strength);
 
         float turn_blur = 0.15 * smoothstep(2.0, 12.0, pixel_shift);
-        fresh_sample = mix(raw_fresh, spatial_smooth, max(early_blur, turn_blur));
+        fresh_sample = mix(raw_fresh, spatial_smooth, max(max(early_blur, turn_blur), dist_blur));
 
         if (fresh) {
             float move_decay = mix(0.90, 0.72, smoothstep(1.0, 10.0, pixel_shift));

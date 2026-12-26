@@ -78,8 +78,9 @@ void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux) {
 }
 
 // Directional physical multi-order scattering fallback beyond the 48 km coarse clipmap or on billow edges.
-// Includes forward-peaked low-order Mie phase (matches PT both facing-sun and away-from-sun horizons)
-// plus conservative top-down vertical diffusion so distant backlit clouds never collapse to dark blotches.
+// Multiple scattering (bounces 2..160) is spatially diffused across kilometres of cloud volume, so high-order
+// radiance follows smooth macroscopic height & soft similarity depth rather than stamping harsh local
+// micro-bump shadows from 1D sun_tau onto distant clouds.
 vec2 cloud_horizon_incident_fallback(float local_h, float h_m, float scatter_depth_m, vec3 light, vec3 dir, float sun_tau) {
     float lh = clamp01(local_h);
     float hf = clamp(h_m / max(scatter_depth_m, 1.0), 0.0, 1.0);
@@ -90,10 +91,10 @@ vec2 cloud_horizon_incident_fallback(float local_h, float h_m, float scatter_dep
     const float g = 0.34;
     float ms_phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.08), 1.5);
     float tau_sim = sun_tau * 0.1567;
-    float low_ord = exp(-0.65 * tau_sim) * ms_phase;
-    float high_ord = 0.55 * exp(-0.22 * tau_sim) + 0.45 * mix(0.46, 0.90, pow(h_eff, 0.65));
+    float low_ord = exp(-0.28 * tau_sim) * ms_phase;
+    float high_ord = 0.20 * exp(-0.14 * tau_sim) + 0.80 * mix(0.50, 0.93, pow(h_eff, 0.60));
     float sun_elev = mix(0.54, 0.92, pow(max0(light.y), 0.55));
-    float multi_fb = 0.82 * mix(0.50, 0.96, h_eff) * (0.40 * low_ord + 0.60 * high_ord) * sun_elev;
+    float multi_fb = 0.80 * mix(0.55, 0.96, h_eff) * (0.25 * low_ord + 0.75 * high_ord) * sun_elev;
     return vec2(multi_fb, sky_fb);
 }
 
@@ -307,11 +308,39 @@ vec4 cloud_source_weights(
     }
 #endif
 
-    vec2 incident = (lv_w > 0.995)
-        ? lv_inc
-        : mix(cloud_horizon_incident_fallback(lh, h, scatter_depth_m, light, dir, sun_tau), lv_inc, lv_w);
+    float macro_tau = sun_tau;
+    vec2 incident;
+    if (lv_w > 0.995) {
+        incident = lv_inc;
+    } else {
+        // 4 smooth zero-Worley analytic macro taps along +light (0.7, 2.0, 4.4, 8.5 km):
+        // sees exact sunlit vs shadowed faces of 40 km Cb & cloud banks with ZERO Worley blotches
+        // and cleanly brightens/whitens sunlit upper crowns relative to cool shaded undersides.
+        float ext_m = troposphere_extinction();
+        float mt = 0.0;
+        float m_t = 0.0;
+        float m_ds = 900.0;
+        for (int mk = 0; mk < 4; ++mk) {
+            mt += m_ds * sample_cloud_sun_macro_2d(lit_pos + light * (m_t + 0.75 * m_ds), cb_cache);
+            m_t += m_ds;
+            m_ds *= 1.85;
+        }
+        macro_tau = mt * ext_m;
+        vec2 fb = cloud_horizon_incident_fallback(lh, h, scatter_depth_m, light, dir, macro_tau);
+        float wall_lit = exp(-0.65 * macro_tau * 0.1567);
+        float h_top = mix(clamp01(lh), clamp(h / max(scatter_depth_m, 1.0), 0.0, 1.0), 0.30);
+        float crown_lift = 1.0 + 0.16 * wall_lit * smoothstep(0.32, 0.92, h_top);
+        fb.x *= mix(0.82, 1.34, wall_lit) * crown_lift;
+        incident = mix(fb, lv_inc, lv_w);
+    }
 
-    float direct = phase * exp(-sun_tau);
+    float dist_ms = smoothstep(16000.0, 32000.0, cam_dist) * (1.0 - lv_w);
+    float sun_tau_eff = mix(
+        sun_tau,
+        macro_tau,
+        0.55 * dist_ms * (1.0 - smoothstep(0.55, 0.92, dot(dir, light)))
+    );
+    float direct = phase * exp(-sun_tau_eff);
     float multi = incident.x * isotropic_phase;
     float sky = incident.y;
 
@@ -321,7 +350,7 @@ vec4 cloud_source_weights(
     //   - Unoccluded sun-facing flanks receive solar-side horizon glow; shadowed faces
     //     where the cloud body blocks +light receive cool zenith + anti-solar sky.
     float light_above = smoothstep(-0.02, 0.08, light.y);
-    float sun_open = mix(1.0, exp(-0.28 * sun_tau), light_above);
+    float sun_open = mix(1.0, exp(-0.28 * sun_tau_eff), light_above);
     float confined = max(clouds_overcast_factor(), (1.0 - sun_open) * 0.65);
     float w_zen = mix(0.42, 0.94, confined);
     float f_fwd = clamp01(mix(0.5, sun_open, light_above) * mix(0.35, 0.85, view_solar_side));
