@@ -699,8 +699,7 @@ void main() {
 
             vec3 sun_term = (rayleigh_s * rayleigh_ms_phase + mie_s * mie_ms_phase)
                 * light_color * shadow * step_cloud_shadow * sun_fog_trans;
-            float sky_ms_gain = mix(2.0, 3.4, rainStrength);
-            vec3 sky_term = (rayleigh_s + mie_s) * (sky_ms_gain * isotropic_phase)
+            vec3 sky_term = (rayleigh_s + mie_s) * (2.0 * isotropic_phase)
                 * air_fog_ambient_color() * sky_vis;
 
             vec3 air_scatter = sun_term + sky_term;

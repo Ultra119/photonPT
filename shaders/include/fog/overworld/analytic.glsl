@@ -95,8 +95,7 @@ mat2x3 air_fog_analytic(
     float scatter_amount = 1.0;
     float anisotropy = 1.0;
 
-    float sky_ms_gain = mix(2.0, 3.4, rainStrength);
-    scattering += sky_ms_gain * (rayleigh_scattering + mie_scattering) * isotropic_phase
+    scattering += 2.0 * (rayleigh_scattering + mie_scattering) * isotropic_phase
         * air_fog_ambient_color();
 
     vec2 sun_am_H = fog_params.falloff_half_life * rcp(log(2.0));

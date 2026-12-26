@@ -120,10 +120,11 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
     mie = mix(mie, mie_snow * rain_profile_mod, rainStrength * biome_may_snow);
     mie *= AIR_FOG_MIE_INTENSITY;
 
-    // Water droplets in rain/storm have high single-scattering albedo (~0.82-0.88),
-    // never dark soot (0.40), so dense storm fog blends into overcast sky instead of black.
+    // Water droplets in rain/storm have high single-scattering albedo (~0.74-0.84)
+    // and strictly < 1.0 so 2.0*isotropic_phase*(tau*L_sky) = albedo*L_sky stays
+    // energy-conserving (never black soot, never white runaway feedback).
     float dry_albedo = mix(0.90, 0.80, clamp01(0.55 * cloud_stratus + 0.65 * cloud_storm));
-    float rain_albedo = mix(0.86, 0.78, max(0.5 * cloud_storm, thunder));
+    float rain_albedo = mix(0.84, 0.74, max(0.5 * cloud_storm, thunder));
     float mie_albedo = mix(dry_albedo, rain_albedo, rainStrength * biome_may_rain);
     params.mie_scattering_coeff = vec3(mie_albedo * mie);
     params.mie_extinction_coeff = vec3(mie);
