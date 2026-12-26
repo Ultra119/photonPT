@@ -27,15 +27,33 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
         )
     );
 
-    float dry_mie_profile = mix(0.70, 1.05, smoothstep(0.05, 0.55, cloud_cov))
+    float dry_mie_raw = mix(0.70, 1.05, smoothstep(0.05, 0.55, cloud_cov))
         + 0.14 * cloud_tower
         + 0.72 * cloud_stratus
         + 0.55 * cloud_storm;
-    float dry_rayleigh_profile = mix(0.92, 1.18, smoothstep(0.15, 0.90, cloud_cov))
+    float dry_rayleigh_raw = mix(0.92, 1.18, smoothstep(0.15, 0.90, cloud_cov))
         + 0.14 * cloud_stratus
         + 0.12 * cloud_veil;
-    float rain_profile_mod = mix(1.0, 0.72, cloud_rain_open)
+    float rain_profile_raw = mix(1.0, 0.72, cloud_rain_open)
         * (1.0 + 0.18 * cloud_stratus + 0.25 * cloud_storm);
+
+    // Apply user WEATHER_FOG_INTENSITY within verified gameplay visibility bounds
+    // (dry Mie [0.55..2.20], dry Rayleigh [0.75..1.55], rain [0.65..1.45]).
+    float dry_mie_profile = clamp(
+        mix(1.0, dry_mie_raw, WEATHER_FOG_INTENSITY),
+        0.55,
+        2.20
+    );
+    float dry_rayleigh_profile = clamp(
+        mix(1.0, dry_rayleigh_raw, WEATHER_FOG_INTENSITY),
+        0.75,
+        1.55
+    );
+    float rain_profile_mod = clamp(
+        mix(1.0, rain_profile_raw, WEATHER_FOG_INTENSITY),
+        0.65,
+        1.45
+    );
 
     // Use the atmosphere's linear Rayleigh spectrum for background air. The
     // stock sRGB blue swatch suppresses red/green before multiplying an already
@@ -92,8 +110,9 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
     // Weather & cloud-profile influence
     float mie_dry = (mie + 8.0 * mie_noon * sqr(clamp01(weather.humidity * rcp(0.8))))
         * dry_mie_profile;
-    // Keep cloudy/storm noon air crisp (gentle boost, never milky daytime soup)
-    mie_dry += 0.00025 * cloud_stratus + 0.00020 * cloud_storm;
+    // Keep cloudy/storm noon air crisp (gentle boost scaled by WEATHER_FOG_INTENSITY)
+    mie_dry += (0.00025 * cloud_stratus + 0.00020 * cloud_storm)
+        * min(WEATHER_FOG_INTENSITY, 1.5);
 
     mie = mix(mie_dry, mie_rain * rain_profile_mod, rainStrength * biome_may_rain);
     mie = mix(mie, mie_snow * rain_profile_mod, rainStrength * biome_may_snow);
