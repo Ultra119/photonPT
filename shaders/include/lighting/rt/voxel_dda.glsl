@@ -699,12 +699,201 @@ VoxelHit trace_voxel_visibility_compact(
     return result;
 }
 
+// Lightweight box surface-hit test for short contact AO rays (no normal needed:
+// returns true only on a true surface entry with enter >= t, matching
+// voxel_hit_surface != voxel_inside_solid).
+bool voxel_ao_box_hit(
+    vec3 origin, vec3 inv_dir, bvec3 parallel, vec3 lo, vec3 hi,
+    float t, float cell_end, out float hit_dist, out bool inside
+) {
+    vec3 p_orig = mix(lo, origin, parallel);
+    if (any(lessThan(p_orig, lo)) || any(greaterThanEqual(p_orig, hi))) {
+        inside = false;
+        return false;
+    }
+    vec3 a = (lo - origin) * inv_dir;
+    vec3 b = (hi - origin) * inv_dir;
+    float enter = max_of(mix(min(a, b), vec3(-voxel_infinity), parallel));
+    float leave = min_of(mix(max(a, b), vec3(voxel_infinity), parallel));
+    float d = max(enter, t);
+    if (leave <= enter || min(leave, cell_end) <= d) {
+        inside = false;
+        return false;
+    }
+    inside = enter < t;
+    hit_dist = d;
+    return true;
+}
+
+// Compact micro-voxel contact AO DDA: steps only short opaque/shape-only rays
+// (typically 1-4 cells) without prefetch, occupancy marks, transmittance, or
+// emitter/lava/decal shading logic, returning exact hit distance for smooth
+// contact falloff. Accepts a pre-fetched start_cell payload so multi-ray AO
+// loops fetch the starting air cell once and skip step 0 in zero fetches for
+// rays that stay inside the starting cell.
+bool trace_any_hit_cached(
+    usampler3D voxel_grid, vec3 origin, uint start_payload,
+    vec3 direction, float max_distance, out float hit_distance
+) {
+    hit_distance = max_distance;
+    if (!(max_distance > 0.0) || dot(direction, direction) == 0.0) {
+        return false;
+    }
+
+    ivec3 cell = ivec3(floor(origin));
+    bvec3 parallel = equal(direction, vec3(0.0));
+    vec3 inv_dir = clamp(1.0 / mix(direction, vec3(1.0), parallel), -voxel_infinity, voxel_infinity);
+    ivec3 istep = ivec3(sign(direction));
+    vec3 delta_t = mix(abs(inv_dir), vec3(0.0), parallel);
+    vec3 plane = vec3(cell) + vec3(greaterThan(direction, vec3(0.0)));
+    vec3 boundary = mix((plane - origin) * inv_dir, vec3(voxel_infinity), parallel);
+
+    float t = 0.0;
+    int first_step = 0;
+
+    // Fast path when the starting cell is empty air (95%+ of pixels):
+    // advance straight to the first neighbor cell boundary with zero texture fetch.
+    if (start_payload == 0u) {
+        float crossing = min_of(boundary);
+        if (crossing >= max_distance) {
+            return false;
+        }
+        bvec3 axes = equal(boundary, vec3(crossing));
+        cell += ivec3(axes) * istep;
+        if (!is_inside_voxel_grid(cell)) {
+            return false;
+        }
+        boundary += vec3(axes) * delta_t;
+        t = crossing;
+        first_step = 1;
+    }
+
+    int budget = min(16, int(ceil(max_distance * dot(abs(direction), vec3(1.0)))) + 2);
+
+    for (int step = first_step; step < budget; ++step) {
+        float crossing = min_of(boundary);
+        float cell_end = min(crossing, max_distance);
+        uint payload = (step == 0) ? start_payload : texelFetch(voxel_grid, cell, 0).r;
+        if (payload != 0u) {
+            uint block_id = voxel_block_id(payload);
+            bool is_emitter = (payload >> 31u) != 0u;
+            bool opaque_occluder = !voxel_empty_for_transport(block_id)
+                && !(81u <= block_id && block_id <= 96u)
+                && (is_emitter
+                    ? emitter_box_is_full_cube(voxel_emitter_box_from_payload(payload))
+                    : (payload & (1u << 23u)) == 0u);
+            if (opaque_occluder) {
+                uint shape = is_emitter ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
+                if (shape == VOXEL_SHAPE_CUBE) {
+                    if (step > 0) {
+                        hit_distance = t;
+                        return true;
+                    }
+                    return false;
+                }
+                vec3 base = vec3(cell);
+                bool is_stairs = shape == VOXEL_SHAPE_STAIRS_B_N || shape >= VOXEL_SHAPE_STAIRS_B_E;
+                bool top_stair = shape == VOXEL_SHAPE_STAIRS_T_N || shape >= VOXEL_SHAPE_STAIRS_T_E;
+                EmitterBox box = EmitterBox(vec3(0.0), vec3(1.0));
+                if (!is_stairs) {
+                    if (shape == VOXEL_SHAPE_OTHER) {
+                        if (!voxel_custom_box_at(cell, box)) {
+                            if (step > 0) {
+                                hit_distance = t;
+                                return true;
+                            }
+                            return false;
+                        }
+                    } else if (shape == VOXEL_SHAPE_SLAB_BOTTOM) {
+                        box.hi.y = 0.5;
+                    } else if (shape == VOXEL_SHAPE_SLAB_TOP) {
+                        box.lo.y = 0.5;
+                    } else if (shape == VOXEL_SHAPE_PANE_OR_FENCE) {
+                        box = EmitterBox(vec3(0.375, 0.0, 0.375), vec3(0.625, 1.0, 0.625));
+                    } else if (shape == VOXEL_SHAPE_COVER) {
+                        box.hi.y = 0.0625;
+                    }
+                }
+                int n_boxes = (is_stairs ? 2 : 1) + int(max_distance < -1.0);
+                bool any_hit = false;
+                bool best_in = false;
+                float best_d = cell_end;
+                for (int bi = 0; bi < n_boxes; ++bi) {
+                    vec3 b_lo = box.lo;
+                    vec3 b_hi = box.hi;
+                    if (is_stairs) {
+                        if (bi == 0) {
+                            b_lo = vec3(0.0, top_stair ? 0.5 : 0.0, 0.0);
+                            b_hi = vec3(1.0, top_stair ? 1.0 : 0.5, 1.0);
+                        } else {
+                            b_lo = vec3(0.0, top_stair ? 0.0 : 0.5, 0.0);
+                            b_hi = vec3(1.0, top_stair ? 0.5 : 1.0, 1.0);
+                            if (shape == VOXEL_SHAPE_STAIRS_B_N || shape == VOXEL_SHAPE_STAIRS_T_N) {
+                                b_hi.z = 0.5;
+                            } else if (shape == VOXEL_SHAPE_STAIRS_B_E || shape == VOXEL_SHAPE_STAIRS_T_E) {
+                                b_lo.x = 0.5;
+                            } else if (shape == VOXEL_SHAPE_STAIRS_B_S || shape == VOXEL_SHAPE_STAIRS_T_S) {
+                                b_lo.z = 0.5;
+                            } else {
+                                b_hi.x = 0.5;
+                            }
+                        }
+                    }
+                    float bd;
+                    bool bin;
+                    if (voxel_ao_box_hit(origin, inv_dir, parallel, base + b_lo, base + b_hi,
+                                         t, cell_end, bd, bin)) {
+                        if (!any_hit || bd < best_d) {
+                            any_hit = true;
+                            best_d = bd;
+                            best_in = bin;
+                        }
+                    }
+                }
+                if (any_hit) {
+                    if (best_in) {
+                        return false;
+                    }
+                    hit_distance = best_d;
+                    return true;
+                }
+            }
+        }
+        if (crossing >= max_distance) {
+            return false;
+        }
+        bvec3 axes = equal(boundary, vec3(crossing));
+        cell += ivec3(axes) * istep;
+        if (!is_inside_voxel_grid(cell)) {
+            return false;
+        }
+        boundary += vec3(axes) * delta_t;
+        t = max(t, crossing);
+    }
+    return false;
+}
+
+bool trace_any_hit(
+    usampler3D voxel_grid, vec3 origin, vec3 direction, float max_distance,
+    out float hit_distance
+) {
+    ivec3 start_cell = ivec3(floor(origin));
+    if (!is_inside_voxel_grid(start_cell)) {
+        hit_distance = max_distance;
+        return false;
+    }
+    uint start_payload = texelFetch(voxel_grid, start_cell, 0).r;
+    return trace_any_hit_cached(
+        voxel_grid, origin, start_payload, direction, max_distance, hit_distance
+    );
+}
+
 bool trace_any_hit(
     usampler3D voxel_grid, vec3 scene_pos, vec3 normal, vec3 direction, float max_distance
 ) {
     vec3 origin = scene_to_voxel_space(scene_pos) + normal * voxel_receiver_bias;
-    VoxelHit hit = trace_voxel_segment(voxel_grid, origin, direction, max_distance, voxel_ray_ao);
-    return hit.status == voxel_hit_surface;
+    float unused_dist;
+    return trace_any_hit(voxel_grid, origin, direction, max_distance, unused_dist);
 }
 
 bool voxel_is_foliage_id(uint material) {

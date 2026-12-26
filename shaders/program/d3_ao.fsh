@@ -9,7 +9,7 @@ layout(location = 1) out vec2 ambient_history_data; // cloud occluder depth, AO 
 //   Uniforms
 // ------------
 
-uniform sampler2D noisetex;
+uniform sampler3D stbn_tex;
 
 uniform sampler2D colortex1; // gbuffer 0
 uniform sampler2D colortex6; // ambient lighting data
@@ -44,7 +44,7 @@ uniform vec2 taa_offset;
 
 const float ao_max_age = 10.0;
 
-vec2 gather_ao_history(RtgiGrid grid, vec3 scene_pos, vec3 world_normal) {
+vec2 gather_ao_history(RtgiGrid grid, ivec2 texel, vec3 view_pos, vec3 scene_pos, vec3 world_normal) {
     int previous_bank = 1 - (frameCounter & 1);
     uvec4 frame = texelFetch(rtgi_frame_state_sampler, ivec2(0, previous_bank), 0);
     uvec4 full_layout = texelFetch(rtgi_frame_state_sampler, ivec2(1, previous_bank), 0);
@@ -55,46 +55,53 @@ vec2 gather_ao_history(RtgiGrid grid, vec3 scene_pos, vec3 world_normal) {
         return vec2(0.0);
     }
 
-    vec3 previous_view = transform(gbufferPreviousModelView, scene_pos + displacement);
-    vec4 clip = gbufferPreviousProjection * vec4(previous_view, 1.0);
-    if (!rtgi_finite(clip) || clip.w <= 0.0 || abs(clip.z) > clip.w || previous_view.z >= 0.0) {
-        return vec2(0.0);
-    }
     vec2 jitter = uintBitsToFloat(frame.zw);
-    vec2 previous_pixel = rtgi_raster_position(clip.xy / clip.w, grid.full_size, jitter);
-    if (any(lessThan(previous_pixel, vec2(0.0)))
-        || any(greaterThanEqual(previous_pixel, vec2(grid.full_active)))) {
-        return vec2(0.0);
-    }
-
-    ivec2 base;
-    vec2 fraction;
-    rtgi_footprint(previous_pixel, grid, base, fraction);
     mat3 previous_rotation = mat3(gbufferPreviousModelView);
     vec3 normal = previous_rotation * world_normal;
+
+    bool stationary = dot(displacement, displacement) == 0.0
+        && gbufferModelView == gbufferPreviousModelView
+        && gbufferProjection == gbufferPreviousProjection;
+
+    vec3 previous_view = view_pos;
+    ivec2 base = texel;
+    vec2 fraction = vec2(0.0);
+    if (!stationary) {
+        previous_view = transform(gbufferPreviousModelView, scene_pos + displacement);
+        vec4 clip = gbufferPreviousProjection * vec4(previous_view, 1.0);
+        if (!rtgi_finite(clip) || clip.w <= 0.0 || abs(clip.z) > clip.w || previous_view.z >= 0.0) {
+            return vec2(0.0);
+        }
+        vec2 previous_pixel = rtgi_raster_position(clip.xy / clip.w, grid.full_size, jitter);
+        if (any(lessThan(previous_pixel, vec2(0.0)))
+            || any(greaterThanEqual(previous_pixel, vec2(grid.full_active)))) {
+            return vec2(0.0);
+        }
+        rtgi_footprint(previous_pixel, grid, base, fraction);
+    }
+
     float footprint = rtgi_view_footprint(-previous_view.z, grid.gi_active, gbufferPreviousProjection);
     float chord = rt_ao_chord(previous_view, normal, footprint);
     vec2 sum = vec2(0.0);
 
-    for (int y = 0; y <= 1; ++y) {
-        for (int x = 0; x <= 1; ++x) {
-            ivec2 offset = ivec2(x, y);
-            ivec2 tap = base + offset;
-            float weight = rtgi_bilinear_weight(offset, fraction);
-            if (weight <= 0.0 || !rtgi_in_bounds(tap, grid.gi_active)) {
-                continue;
-            }
-            vec4 sample_value = texelFetch(colortex6, tap, 0);
-            vec3 tap_view;
-            if (!rt_ao_view_pos(sample_value, tap, grid, jitter, gbufferPreviousProjection, tap_view)) {
-                continue;
-            }
-            vec3 tap_normal = previous_rotation * decode_unit_vector(unpack_unorm_2x8(sample_value.a));
-            weight *= rtgi_geometry_weight(tap_view - previous_view, normal, tap_normal, footprint, chord);
-            float age = texelFetch(colortex14, tap, 0).y;
-            if (weight > 0.0 && age >= 1.0 && age <= ao_max_age) {
-                sum += weight * age * vec2(sample_value.r, 1.0);
-            }
+    int h_n = (stationary ? 1 : 4) + int(frameCounter < -1);
+    for (int k = 0; k < h_n; ++k) {
+        ivec2 offset = ivec2(k & 1, k >> 1);
+        ivec2 tap = base + offset;
+        float weight = stationary ? 1.0 : rtgi_bilinear_weight(offset, fraction);
+        if (weight <= 0.0 || !rtgi_in_bounds(tap, grid.gi_active)) {
+            continue;
+        }
+        vec4 sample_value = texelFetch(colortex6, tap, 0);
+        vec3 tap_view;
+        if (!rt_ao_view_pos(sample_value, tap, grid, jitter, gbufferPreviousProjection, tap_view)) {
+            continue;
+        }
+        vec3 tap_normal = previous_rotation * decode_unit_vector(unpack_unorm_2x8(sample_value.a));
+        weight *= rtgi_geometry_weight(tap_view - previous_view, normal, tap_normal, footprint, chord);
+        float age = texelFetch(colortex14, tap, 0).y;
+        if (weight > 0.0 && age >= 1.0 && age <= ao_max_age) {
+            sum += weight * age * vec2(sample_value.r, 1.0);
         }
     }
     return sum;
@@ -131,10 +138,11 @@ void main() {
 
     float normal_code = texelFetch(colortex1, pixel, 0).z;
     vec3 world_normal = decode_unit_vector(unpack_unorm_2x8(normal_code));
-    vec2 dither = vec2(texelFetch(noisetex, texel & 511, 0).b,
-                       texelFetch(noisetex, (texel + 249) & 511, 0).b);
-    float ao = compute_rt_ao(scene_pos, world_normal, r2(frameCounter & 4095, dither), voxel_sampler);
-    vec2 history = gather_ao_history(grid, scene_pos, world_normal);
+    // Spatiotemporal 3D blue noise gives negative lag-1 temporal correlation so
+    // the 10-frame AO accumulator converges faster and cleaner than white noise.
+    vec2 dither = texelFetch(stbn_tex, ivec3(texel & 63, frameCounter & 63), 0).rg;
+    float ao = compute_rt_ao(scene_pos, world_normal, dither, voxel_sampler);
+    vec2 history = gather_ao_history(grid, texel, view_pos, scene_pos, world_normal);
     ao = (ao + history.x) / (1.0 + history.y);
     ambient = rt_ao_pack(ao, -view_pos.z, normal_code);
     ambient_history_data.y = min(1.0 + history.y, ao_max_age);

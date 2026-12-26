@@ -183,6 +183,7 @@ const bool colortex11MipmapEnabled = true;
 #include "/include/lighting/cloud_shadows.glsl"
 #endif
 
+#if RTGI_RESOLUTION != 1
 float sample_rt_ao(
     ivec2 pixel, ivec2 full_size, vec2 jitter, vec3 view_pos, vec3 world_normal,
     uint kind
@@ -226,6 +227,7 @@ float sample_rt_ao(
     }
     return weight_sum > 1e-4 ? sum / weight_sum : 1.0;
 }
+#endif
 
 void main() {
     colortex3_clear = vec4(0.0);
@@ -348,7 +350,20 @@ void main() {
         // Run RT AO and RTGI upsample before material decoding, rain puddles,
         // and specular setup so material/normal/gbuffer_data_1/overlays live
         // ranges do not overlap with the AO/RTGI loops.
-        float ao = sample_rt_ao(texel, full_size, jitter, position_view, flat_normal, surface.kind);
+        // Skip full-res AO upsample on open-sky pixels where cave ambient and
+        // night vision are zero (and SHADOW_SSRT sets shadow_distance_fade=0).
+#if defined WORLD_OVERWORLD && defined SHADOW_SSRT
+        bool need_ao = (light_levels.y < 1.0 - eps || nightVision > eps);
+#else
+        const bool need_ao = true;
+#endif
+#if RTGI_RESOLUTION != 1
+        float ao = need_ao
+            ? sample_rt_ao(texel, full_size, jitter, position_view, flat_normal, surface.kind)
+            : 1.0;
+#else
+        float ao = 1.0;
+#endif
 
 #if (defined WORLD_OVERWORLD || defined WORLD_END) && defined SHADOW_PCF
         vec3 shadows = vec3(0.0);
@@ -368,11 +383,15 @@ void main() {
             shadow_distance_fade = 0.0;
 #endif
         }
+        float fused_ao = 1.0;
         vec3 indirect_radiance = sample_rtgi_diffuse(
             texel, full_size, position_view, position_scene, flat_normal,
             material_mask, surface.kind, light_levels, cloud_shadows,
-            max_of(shadows)
+            max_of(shadows), need_ao, fused_ao
         ) * RTGI_INTENSITY;
+#if RTGI_RESOLUTION == 1
+        ao = fused_ao;
+#endif
 #endif
 
         vec4 overlays = texelFetch(colortex3, texel, 0);
@@ -560,11 +579,15 @@ void main() {
         // Diffuse lighting
 
 #if !((defined WORLD_OVERWORLD || defined WORLD_END) && defined SHADOW_PCF)
+        float fused_ao = 1.0;
         vec3 indirect_radiance = sample_rtgi_diffuse(
             texel, full_size, position_view, position_scene, flat_normal,
             material_mask, surface.kind, light_levels, cloud_shadows,
-            max_of(shadows)
+            max_of(shadows), need_ao, fused_ao
         ) * RTGI_INTENSITY;
+#if RTGI_RESOLUTION == 1
+        ao = fused_ao;
+#endif
 #endif
         fragment_color = get_diffuse_lighting(
             material,
