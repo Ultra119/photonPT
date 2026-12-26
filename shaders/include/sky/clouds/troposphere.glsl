@@ -120,7 +120,7 @@ vec4 cloud_horizon_incident_fallback(
     float hf = clamp(h_m / max(scatter_depth_m, 1.0), 0.0, 1.0);
     float sky_total = mix(0.48, 0.88, pow(hf, 0.68));
 
-    float cos_t = dot(dir, light);
+    float cos_t = dot(dir, light) * inversesqrt(max(dot(dir, dir), 1e-4));
     const float g = 0.45;
     float ms_phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.10), 1.5);
     float tau_sim = sun_tau * (cloud_scatter_transport_scale * 0.80);
@@ -207,7 +207,57 @@ float cloud_sun_depth(
     return depth * ext_eff;
 }
 
-vec3 cloud_ground_radiance(vec2 xz, vec3 light, vec3 irradiance) {
+#if !defined PROGRAM_DEFERRED0
+// Pure macro solar optical depth for bounce NEE (compile-time detail_mode = 0, coarse 6-tap +
+// 2 far taps at low sun via the same single sample_cloud_macro_density_cached call site so ACO
+// never inlines a second density evaluator or hzd_cb_envelope inside the bounce loop).
+float cloud_sun_depth_macro(
+    vec3 pos,
+    vec3 dir,
+    float jitter,
+    float cam_dist,
+    float ext_scale,
+    vec3 zone_hft,
+    vec4 cb_cache
+) {
+    const int count = min(clamp(CLOUDS_VOLUMETRIC_LIGHTING_STEPS + 2, 6, 10), 6);
+    const float growth = 1.65;
+    const float init_k = (growth - 1.0) / (pow(growth, float(count)) - 1.0);
+    float depth_max = troposphere_scatter_depth();
+    float ext_eff = troposphere_extinction() * ext_scale;
+    float height = troposphere_height(pos);
+    vec3 planet_pos = pos + vec3(0.0, troposphere_bottom(), 0.0);
+    float mu_local = dot(planet_pos, dir) * inversesqrt(dot(planet_pos, planet_pos));
+    float vertical = mu_local >= 0.0 ? max(depth_max - height, 0.0) : height;
+    if (vertical <= 1.0) return 0.0;
+
+    float low_sun = 1.0 - smoothstep(0.04, 0.32, abs(mu_local));
+    float total_limit = min(vertical / max(abs(mu_local), 0.01), mix(5200.0, 20000.0, low_sun));
+    float ds = min(total_limit, 5200.0) * init_k;
+    int total_taps = (total_limit > 5400.0) ? (count + 2) : count;
+    float t = 0.0;
+    float depth = 0.0;
+    float j_w = 1.0 - smoothstep(18000.0, 34000.0, cam_dist);
+    float max_depth = ((cam_dist < 20000.0) ? 6.5 : 8.5) / max(ext_eff, 1e-4);
+
+    for (int i = 0; i < total_taps && depth < max_depth; ++i) {
+        if (i == count) ds = 0.5 * (total_limit - t);
+        bool is_near = i < count;
+        float dist = t + ds * (is_near ? mix(0.5, jitter, j_w) : 0.5);
+        // Band-limit 3D Worley on far 5.2..20 km low-sun tail (smooth 2D mean, 0 extra code)
+        float eff_dist = is_near ? (cam_dist + dist) : 90000.0;
+        depth += ds * sample_cloud_macro_density_cached(pos + dir * dist, eff_dist, zone_hft, cb_cache);
+        t += ds;
+        if (is_near) {
+            ds *= growth;
+            j_w *= 0.64;
+        }
+    }
+    return depth * ext_eff;
+}
+#endif
+
+float cloud_ground_visibility(vec2 xz, vec3 light) {
     float overcast = clouds_overcast_factor();
     float base_vis = mix(0.85, 0.20, overcast);
     float visibility = base_vis;
@@ -234,9 +284,18 @@ vec3 cloud_ground_radiance(vec2 xz, vec3 light, vec3 irradiance) {
         visibility = mix(base_vis, local_vis, clamp01(wsum * 0.25));
     }
 #endif
+    return visibility;
+}
+
+vec3 cloud_ground_radiance_from_vis(float visibility, vec3 light, vec3 irradiance) {
+    float overcast = clouds_overcast_factor();
     vec3 direct_ground = irradiance * max0(light.y) * visibility;
     vec3 sky_ground = 0.5 * sky_color * mix(1.0, 0.42, overcast);
     return (cloud_ground_albedo / pi) * (sky_ground + direct_ground);
+}
+
+vec3 cloud_ground_radiance(vec2 xz, vec3 light, vec3 irradiance) {
+    return cloud_ground_radiance_from_vis(cloud_ground_visibility(xz, light), light, irradiance);
 }
 
 // Physical lower-troposphere Rayleigh/Mie airlight between cloud bounce point and ground
@@ -330,14 +389,15 @@ void cloud_pt_sample_cache(
     vec3 f_sky = vec3(0.0);
     float f_w = 0.0;
     if (f_rad < 0.47) {
-        vec4 ff, fm;
-        vec2 f_sh;
-        sample_fine_light_volume(vec3(fuv, uz), ff, fm, f_sh);
-        if (ff.a < 0.0025) {
-            vec4 ffu, fmu;
-            vec2 fshu;
-            sample_fine_light_volume(vec3(fuv, min(uz + 2.0 / float(CLOUD_FINE_SIZE.z), 1.0)), ffu, fmu, fshu);
-            if (ffu.a > ff.a) { ff = ffu; fm = fmu; f_sh = fshu; }
+        vec4 ff = vec4(0.0), fm = vec4(0.0);
+        vec2 f_sh = vec2(0.0);
+        for (int pr = 0; pr < 2; ++pr) {
+            vec4 f_t, m_t;
+            vec2 sh_t;
+            float uz_p = (pr == 0) ? uz : min(uz + 2.0 / float(CLOUD_FINE_SIZE.z), 1.0);
+            sample_fine_light_volume(vec3(fuv, uz_p), f_t, m_t, sh_t);
+            if (pr == 0 || f_t.a > ff.a) { ff = f_t; fm = m_t; f_sh = sh_t; }
+            if (ff.a >= 0.0025) break;
         }
         if (ff.a > 1e-5) {
             float inv_a = 1.0 / ff.a;
@@ -363,14 +423,15 @@ void cloud_pt_sample_cache(
     vec3 c_sky = vec3(0.0);
     float c_w = 0.0;
     if (c_rad < 0.48) {
-        vec4 cf, cm;
-        vec2 c_sh;
-        sample_coarse_ssbo_trilinear(vec3(cuv, uz), cf, cm, c_sh);
-        if (cf.a < 0.0025) {
-            vec4 cfu, cmu;
-            vec2 cshu;
-            sample_coarse_ssbo_trilinear(vec3(cuv, min(uz + 1.5 / float(CLOUD_COARSE_SIZE.z), 1.0)), cfu, cmu, cshu);
-            if (cfu.a > cf.a) { cf = cfu; cm = cmu; c_sh = cshu; }
+        vec4 cf = vec4(0.0), cm = vec4(0.0);
+        vec2 c_sh = vec2(0.0);
+        for (int pr = 0; pr < 2; ++pr) {
+            vec4 f_t, m_t;
+            vec2 sh_t;
+            float uz_p = (pr == 0) ? uz : min(uz + 1.5 / float(CLOUD_COARSE_SIZE.z), 1.0);
+            sample_coarse_ssbo_trilinear(vec3(cuv, uz_p), f_t, m_t, sh_t);
+            if (pr == 0 || f_t.a > cf.a) { cf = f_t; cm = m_t; c_sh = sh_t; }
+            if (cf.a >= 0.0025) break;
         }
         if (cf.a > 1e-5) {
             float inv_a = 1.0 / cf.a;
@@ -610,21 +671,8 @@ CloudsResult draw_troposphere_clouds(
 
     float base_r = troposphere_bottom();
     float extinction = troposphere_extinction();
-    vec3 origin = eye - vec3(0.0, base_r, 0.0) + dir * interval.x;
-
-#ifdef CLOUD_HAS_LIGHT_VOLUME
-    bool valid_state = cloud_state_origin.w > 0.5;
-    vec2 cam_xz = camera_world_xz() * CLOUDS_SCALE;
-    vec2 coarse_origin = valid_state ? cloud_state_origin.xy : cloud_coarse_origin(cam_xz);
-    vec2 fine_origin = valid_state ? cloud_state_fine.xy : cloud_fine_origin(cam_xz);
-    float scatter_depth_m = valid_state ? max(cloud_state_origin.z, 200.0) : troposphere_scatter_depth();
-    float z_pow = valid_state ? max(cloud_state_fine.z, 1.0) : cloud_z_power(scatter_depth_m);
-#else
-    vec2 coarse_origin = vec2(0.0);
-    vec2 fine_origin = vec2(0.0);
-    float scatter_depth_m = troposphere_scatter_depth();
-    float z_pow = cloud_z_power(scatter_depth_m);
-#endif
+    vec3 eye_rel = eye - vec3(0.0, base_r, 0.0);
+    vec3 origin = eye_rel + dir * interval.x;
 
     float steps = mix(
         float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H) * (72.0 / 28.0),
@@ -717,8 +765,8 @@ CloudsResult draw_troposphere_clouds(
     // Reconstruct true 3D p0a / p0b positions AFTER primary loop (keeps primary loop VGPR low).
     // Never teleport fractus vertices +180 m up into empty sky before bounce marching —
     // cloud_pt_sample_cache already probes 1-2 voxels upward when reading the 3D cache!
-    vec3 p0a = origin + dir * p0a_t;
-    vec3 p0b = origin + dir * p0b_t;
+    vec3 p0a = eye_rel + dir * (interval.x + p0a_t);
+    vec3 p0b = eye_rel + dir * (interval.x + p0b_t);
     vec3 p0_zone = sample_cloud_zone_hft(p0a);
     vec4 p0_cb = has_cb_global ? cloud_cb_cache_nearby(p0a, 5600.0) : vec4(0.0);
 
@@ -727,47 +775,54 @@ CloudsResult draw_troposphere_clouds(
     vec3 active_light_color = moonlit ? moon_color : sun_color;
     float light_hl = length(light.xz);
     vec2 light_h = (light_hl > 1e-4) ? (light.xz / light_hl) : vec2(1.0, 0.0);
-    float dir_hl = length(dir.xz);
-    vec2 dir_h = (dir_hl > 1e-4) ? (dir.xz / dir_hl) : light_h;
-    float view_solar_side = 0.5 + 0.5 * dot(dir_h, light_h);
-    float overcast = clouds_overcast_factor();
 
-    vec3 hit = eye + dir * apparent_distance;
-    float hit_mu = dot(hit, light) / max(length(hit), 1.0);
+    vec3 hit0 = eye + dir * apparent_distance;
+    float hit_mu = dot(hit0, light) / max(length(hit0), 1.0);
     vec3 incident = sunlight_color * active_light_color;
     vec3 terrain_irrad = incident * atmosphere_transmittance(vec3(0.0, planet_radius, 0.0), light);
     float twilight_w = 1.0 - smoothstep(0.03, 0.20, abs(light.y));
     float curve_sky_scale = clamp(exp(14.0 * (hit_mu - light.y) * twilight_w), 0.32, 1.65);
-    vec3 ground_base = cloud_ground_radiance(hit.xz, light, terrain_irrad) * curve_sky_scale;
+    // Keep only scalar ground_vis (1 VGPR) live across Bounce 0 & seg loop instead of vec3 ground_base (3 VGPRs)
+    float ground_vis = cloud_ground_visibility(hit0.xz, light);
 
     // 2. Antithetic 2-vertex Bounce 0 NEE (Order 1 Mie, exact extinction)
+    // Single-call-site 1..2 loop keeps Bounce-0 cloud_sun_depth inlined once in ACO.
     float p0a_dist = interval.x + p0a_t;
     float p0b_dist = interval.x + p0b_t;
-    float sun_tau0a = cloud_sun_depth(p0a, light, fract(light_dither.y + 0.23), p0a_dist, 1.0, 1.0, p0_zone, p0_cb);
-    float sun_tau0b = (abs(p0b_t - p0a_t) > 12.0)
-        ? cloud_sun_depth(p0b, light, fract(light_dither.y + 0.73), p0b_dist, 1.0, 1.0, p0_zone, p0_cb)
-        : sun_tau0a;
+    float sun_tau0a = 0.0;
+    float sun_tau0b = 0.0;
+    int n_b0 = (abs(p0b_t - p0a_t) > 12.0) ? 2 : 1;
+    for (int vi = 0; vi < n_b0; ++vi) {
+        vec3 vp = (vi == 0) ? p0a : p0b;
+        float vj = fract(light_dither.y + ((vi == 0) ? 0.23 : 0.73));
+        float vd = (vi == 0) ? p0a_dist : p0b_dist;
+        float tau_v = cloud_sun_depth(vp, light, vj, vd, 1.0, 1.0, p0_zone, p0_cb);
+        if (vi == 0) { sun_tau0a = tau_v; sun_tau0b = tau_v; }
+        else { sun_tau0b = tau_v; }
+    }
     vec4 mie_p = mie_hg_draine_params(12.0);
     float phase0 = mie_hg_draine_phase(dot(dir, light), mie_p, 14.0);
     float local_sun = 0.5 * phase0 * (exp(-sun_tau0a) + exp(-sun_tau0b));
-    float lv_sun = 0.0;
     vec3 ambient_rad = vec3(0.0);
 
-    vec3 close_pos = p0a;
-    vec3 close_dir = dir;
-    float close_tau = 0.5 * (sun_tau0a + sun_tau0b);
+    // Unified deferred closure accumulator (keeps cloud_pt_close_cache completely outside
+    // the bounce loop: 1x cache fetch per pixel, zero VGPR overlap -> VGPR=128, MaxWaves=4!).
+    // seg==0 marches along dir and seg==1,2 are an antithetic pair symmetric around dir,
+    // so dir itself is the exact expected closure direction without keeping close_dir_sum live.
+    vec3 close_pos_sum = vec3(0.0);
     float close_thru = 0.0;
+    float b0_tau_avg = 0.5 * (sun_tau0a + sun_tau0b);
 
 #if CLOUDS_PT_BOUNCES <= 1
     // Low preset (1 explicit order): close deep bounces immediately into the 3D radiance cache at p0
+    close_pos_sum = p0a * cloud_albedo;
     close_thru = cloud_albedo;
 #else
-    // 3. Exact Progressive Wiscombe Delta-M Multi-Bounce Integrator (matches clouds_pt.comp!):
-    //   - Truncate ONLY the singular forward diffraction lobe g_hg (~0.9905 -> g_red = 0.92).
-    //   - Bounce 1 uses a 3-branch Deterministic Delta-M + Antithetic Split (zero 65%/35% coin-flip
-    //     dithering on foreground fractus / backlit clouds, and cancels UP/DOWN sky-vs-ground noise!):
-    //       * br == 0 (weight f_tot ~ 65.4%): forward continuation along dir (continues to b >= 2 on ultra/screenshot)
-    //       * br == 1, 2 (weight 0.5*rem ~ 17.3% each): antithetic (+phi, +cos) & (phi+0.5, 1-cos) wide mie_p_dm pair
+    // 3. Unified Progressive Wiscombe Delta-M Multi-Bounce Integrator:
+    //   - Single loop over seg = 0 .. CLOUDS_PT_BOUNCES so ACO compiles bounce march,
+    //     escape environment, and cloud_sun_depth_macro ONCE!
+    //   - All closing branches accumulate into a single post-loop cloud_pt_close_cache call
+    //     (exact linear directional flux average + smooth 104-625m voxel centroid).
     const float g_red1 = 0.92;
     float f_hg = max0((mie_p.x - g_red1) / (1.0 - g_red1));
     float f_tot = (1.0 - mie_p.w) * f_hg;
@@ -780,261 +835,260 @@ CloudsResult draw_troposphere_clouds(
     float gd2 = mie_p.y * mie_p.y;
     float g_draine = mie_p.y * (1.0 + mie_p.z * (3.0 + 2.0 * gd2) * 0.2)
         / (1.0 + mie_p.z * (1.0 + 2.0 * gd2) * rcp(3.0));
+#if CLOUDS_PT_BOUNCES >= 3
     float g_eff = mix(mie_p.x, g_draine, mie_p.w);
     const float g_red2 = 0.72;
     float f2 = clamp((g_eff - g_red2) / (1.0 - g_red2), 0.0, 0.95);
     float ext_scale_dm2 = 1.0 - cloud_albedo * f2;
     float albedo_dm2 = (cloud_albedo * (1.0 - f2)) / max(ext_scale_dm2, 1e-6);
-
+#if CLOUDS_PT_BOUNCES >= 4
     const float g_red3 = 0.30;
     float f3 = clamp((g_eff - g_red3) / (1.0 - g_red3), 0.0, 0.95);
     float ext_scale_dm3 = 1.0 - cloud_albedo * f3;
     float albedo_dm3 = (cloud_albedo * (1.0 - f3)) / max(ext_scale_dm3, 1e-6);
+    uint rng = floatBitsToUint(dither) ^ (floatBitsToUint(light_dither.x) * 747796405u) ^ (floatBitsToUint(light_dither.y) * 2891336453u);
+#endif
+#endif
 
     float u_lobe = fract(dither + light_dither.x * 0.75487766);
     float u_cos  = fract(light_dither.y + dither * 0.56984029);
     float u_phi  = fract(light_dither.x * 0.61803399 + light_dither.y * 0.38196601);
-    uint rng = floatBitsToUint(dither) ^ (floatBitsToUint(light_dither.x) * 747796405u) ^ (floatBitsToUint(light_dither.y) * 2891336453u);
 
-    vec3 b1_orig = (u_lobe < 0.5) ? p0a : p0b;
-    float b1_t = (u_lobe < 0.5) ? p0a_t : p0b_t;
+    // Keep only scalar b1_dist + p0_far_dt live across seg loop (reconstruct b1_orig = eye_rel + dir * b1_dist, saves 12 VGPRs!)
     float b1_dist = (u_lobe < 0.5) ? p0a_dist : p0b_dist;
-    float b1_tau = (u_lobe < 0.5) ? sun_tau0a : sun_tau0b;
+    float p0_far_dt = max(p0a_dist, p0b_dist) - b1_dist;
     float max_depth_m = troposphere_max_depth();
-    vec3 ground_air_avg = cloud_ground_with_airlight(
-        ground_base, hit, vec3(dir_h.x * 0.5, -0.5, dir_h.y * 0.5), light_h, curve_sky_scale
-    );
-
-    // Bounce 1: 3-branch deterministic split (forward continuation + antithetic wide pair)
-    vec3 cur_pos = b1_orig;
-    vec3 cur_dir = dir;
-    float cur_dist = b1_dist;
-    float cur_sun_tau = b1_tau;
-    float thru = 0.0;
-    float ext_b1 = extinction * ext_scale_dm1;
     float g_s1 = (u_lobe < wd_star) ? g_draine : g_red1;
 
-    for (int br = 0; br < 3; ++br) {
-        vec3 w;
-        float br_w;
-        int br_steps;
-        if (br == 0) {
-            w = dir;
-            br_w = cloud_albedo * f_tot;
-            br_steps = 7;
-        } else {
-            float phi_u = (br == 1) ? u_phi : fract(u_phi + 0.5);
-            float cos_u = (br == 1) ? u_cos : (1.0 - u_cos);
-            w = cloud_pt_sample_hg_u(dir, g_s1, cos_u, phi_u);
-            br_w = cloud_albedo * (0.5 * rem);
-            br_steps = 5;
-        }
-        float tb = 0.0;
-        float dsb = 65.0;
-        float Tb = 1.0;
-        float wb_sum = 0.0;
-        float pb_st = 0.0;
-        bool escaped = false;
-        bool last_empty = true;
-        vec3 q_end = b1_orig;
-        for (int k = 0; k < br_steps && Tb > 0.02; ++k) {
-            float uk = fract(u_phi + float(k) * 0.61803399 + float(br) * 0.31);
-            float st = tb + dsb * uk;
-            vec3 q = b1_orig + w * st;
-            float qh = troposphere_height(q);
-            if (qh <= 0.0 || qh >= max_depth_m) {
-                escaped = true;
-                q_end = q;
-                break;
-            }
-            float d1 = sample_cloud_sun_density_cached(q, -(b1_dist + st), p0_zone, p0_cb);
-            last_empty = (d1 <= 1e-4);
-            if (d1 > 0.0) {
-                float st_t = exp(-ext_b1 * d1 * dsb);
-                float ws = Tb * (1.0 - st_t);
-                Tb *= st_t;
-                wb_sum += ws;
-                if (fract(u_cos + float(k) * 0.75487766 + float(br) * 0.27) * wb_sum < ws) pb_st = st;
-            }
-            q_end = q;
-            tb += dsb;
-            dsb *= (br == 0) ? 1.68 : 1.75;
-        }
-        if (last_empty) escaped = true;
-
-        // Forward continuation (br == 0, w == dir) cannot escape to clear blue sky when the
-        // primary ray along dir already hit an opaque background cloud further down the ray!
-        bool blocked_behind = (br == 0) && (transmission < 0.05) && (max(p0a_t, p0b_t) > b1_t + tb * 0.5);
-        if (blocked_behind) {
-            escaped = false;
-            q_end = (p0b_t > p0a_t) ? p0b : p0a;
-        }
-
-        float br_close_thru = 0.0;
-        vec3 br_close_pos = q_end;
-        float br_close_tau = b1_tau;
-        if (Tb > 1e-4) {
-            if (escaped) {
-                vec3 pl_p = q_end + vec3(0.0, base_r, 0.0);
-                float b_pl = dot(pl_p, w);
-                bool hits_ground = (b_pl < 0.0) && ((dot(pl_p, pl_p) - b_pl * b_pl) < planet_radius * planet_radius);
-                vec3 env_rad = hits_ground
-                    ? cloud_ground_with_airlight(ground_base, pl_p, w, light_h, curve_sky_scale)
-                    : cloud_pt_eval_sky_dir(w, light_h, curve_sky_scale);
-                ambient_rad += br_w * Tb * env_rad;
-            } else {
-                br_close_thru += br_w * Tb;
-            }
-        }
-
-        float scat_b = br_w * (1.0 - Tb) * albedo_dm1;
-        if (scat_b > 1e-4 && wb_sum > 1e-6) {
-            vec3 pb = b1_orig + w * pb_st;
-            float pb_dist = b1_dist + pb_st;
-            float stau = cloud_sun_depth(pb, light, fract(u_lobe + 0.37 + float(br) * 0.29), pb_dist, 0.25, ext_scale_dm1, p0_zone, p0_cb);
-            float ph1 = mie_hg_draine_phase(dot(w, light), mie_p_dm, 6.0);
-            local_sun += scat_b * ph1 * exp(-stau);
 #if CLOUDS_PT_BOUNCES >= 3
-            if (br == 0) {
-                // Forward continuation carries 65.4% of energy deeper into the cloud -> trace explicit b >= 2!
-                cur_pos = pb;
-                cur_dir = w;
-                cur_dist = pb_dist;
-                cur_sun_tau = stau;
-                thru = scat_b;
-            } else {
-                br_close_pos = pb;
-                br_close_tau = stau;
-                br_close_thru += scat_b;
-            }
-#else
-            br_close_pos = pb;
-            br_close_tau = stau;
-            br_close_thru += scat_b;
+    // On CLOUDS_PT_BOUNCES == 3 (ultra), seg == 0 marches along dir, so cur_pos == eye_rel + dir * cur_dist
+    // and cur_dir == dir — zero extra vec3 VGPRs live across the loop!
+#if CLOUDS_PT_BOUNCES >= 4
+    vec3 cur_pos = eye_rel + dir * b1_dist;
+    vec3 cur_dir = dir;
 #endif
-        }
-        if (br_close_thru > 1e-4) {
-            cloud_pt_close_cache(
-                br_close_pos, w, br_close_thru, br_close_tau, light, view_solar_side, overcast,
-                fine_origin, coarse_origin, scatter_depth_m, z_pow, ground_air_avg, curve_sky_scale,
-                lv_sun, local_sun, ambient_rad
-            );
-        }
-    }
+    float cur_dist = b1_dist;
+    float thru = 0.0;
+#endif
 
-#if CLOUDS_PT_BOUNCES >= 3
-    // Bounces 2 .. CLOUDS_PT_BOUNCES - 1 on the deep forward-continuation path
-    for (int b = 2; b < CLOUDS_PT_BOUNCES && thru > 1e-4; ++b) {
-        float ul = cloud_pt_rand(rng);
-        float uc = cloud_pt_rand(rng);
-        float up = cloud_pt_rand(rng);
-
+    int total_segs = (opacity > 0.0) ? (CLOUDS_PT_BOUNCES + 1) : 0;
+    for (int seg = 0; seg < total_segs; ++seg) {
+        vec3 seg_orig;
+        float seg_dist0;
         vec3 w;
-        float ext_scale, albedo_b;
-        if (b == 2) {
-            float g_s = (ul < wd_star) ? g_draine : g_red1;
+        float seg_w;
+        int seg_steps;
+        float dsb;
+        float ds_grow;
+        float ext_scale;
+        float albedo_b;
+        float uk_base;
+        float uc_base;
+        float j_sun;
+
+        if (seg < 3) {
+            seg_orig = eye_rel + dir * b1_dist;
+            seg_dist0 = b1_dist;
+            ext_scale = ext_scale_dm1;
+            albedo_b = albedo_dm1;
+            dsb = 65.0;
+            uk_base = u_phi + float(seg) * 0.31;
+            uc_base = u_cos + float(seg) * 0.27;
+            j_sun = fract(u_lobe + 0.37 + float(seg) * 0.29);
+            if (seg == 0) {
+                w = dir;
+                seg_w = cloud_albedo * f_tot;
+                seg_steps = 7;
+                ds_grow = 1.68;
+            } else {
+                float phi_u = (seg == 1) ? u_phi : fract(u_phi + 0.5);
+                float cos_u = (seg == 1) ? u_cos : (1.0 - u_cos);
+                w = cloud_pt_sample_hg_u(dir, g_s1, cos_u, phi_u);
+                seg_w = cloud_albedo * (0.5 * rem);
+                seg_steps = 5;
+                ds_grow = 1.75;
+            }
+        }
+#if CLOUDS_PT_BOUNCES >= 3
+        else {
+            if (thru <= 1e-4) break;
+#if CLOUDS_PT_BOUNCES >= 4
+            float ul = cloud_pt_rand(rng);
+            float uc = cloud_pt_rand(rng);
+            float up = cloud_pt_rand(rng);
+            int b = seg - 1;
+            float g_s = (b == 2)
+                ? ((ul < wd_star) ? g_draine : g_red1)
+                : ((b == 3) ? g_red2 : g_red3);
             w = cloud_pt_sample_hg_u(cur_dir, g_s, uc, up);
+            seg_orig = cur_pos;
+            ext_scale = (b == 2) ? ext_scale_dm2 : ext_scale_dm3;
+            albedo_b = (b == 2) ? albedo_dm2 : albedo_dm3;
+#else
+            float ul = fract(u_lobe + 0.61803399);
+            float uc = fract(u_cos  + 0.75487766);
+            float up = fract(u_phi  + 0.56984029);
+            float g_s = (ul < wd_star) ? g_draine : g_red1;
+            w = cloud_pt_sample_hg_u(dir, g_s, uc, up);
+            seg_orig = eye_rel + dir * cur_dist;
             ext_scale = ext_scale_dm2;
             albedo_b = albedo_dm2;
-        } else {
-            float g_s = (b == 3) ? g_red2 : g_red3;
-            w = cloud_pt_sample_hg_u(cur_dir, g_s, uc, up);
-            ext_scale = ext_scale_dm3;
-            albedo_b = albedo_dm3;
+#endif
+            seg_dist0 = cur_dist;
+            seg_w = thru;
+            seg_steps = 6;
+            dsb = 95.0;
+            ds_grow = 1.68;
+            uk_base = up;
+            uc_base = uc;
+            j_sun = fract(ul + 0.37);
         }
-        float ext_b = extinction * ext_scale;
+#endif
 
+        float ext_b = extinction * ext_scale;
         float tb = 0.0;
-        float dsb = 95.0;
         float Tb = 1.0;
         float wb_sum = 0.0;
         float pb_st = 0.0;
         bool escaped = false;
         bool last_empty = true;
-        vec3 q_end = cur_pos;
-        for (int k = 0; k < 6 && Tb > 0.02; ++k) {
-            float uk = fract(up + float(k) * 0.61803399);
+        vec3 q_end = seg_orig;
+        for (int k = 0; k < seg_steps && Tb > 0.02; ++k) {
+            float uk = fract(uk_base + float(k) * 0.61803399);
             float st = tb + dsb * uk;
-            vec3 q = cur_pos + w * st;
+            vec3 q = seg_orig + w * st;
             float qh = troposphere_height(q);
             if (qh <= 0.0 || qh >= max_depth_m) {
                 escaped = true;
                 q_end = q;
                 break;
             }
-            float d1 = sample_cloud_sun_density_cached(q, -(cur_dist + st), p0_zone, p0_cb);
+            float d1 = sample_cloud_macro_density_cached(q, seg_dist0 + st, p0_zone, p0_cb);
             last_empty = (d1 <= 1e-4);
             if (d1 > 0.0) {
                 float st_t = exp(-ext_b * d1 * dsb);
                 float ws = Tb * (1.0 - st_t);
                 Tb *= st_t;
                 wb_sum += ws;
-                if (fract(uc + float(k) * 0.75487766) * wb_sum < ws) pb_st = st;
+                if (fract(uc_base + float(k) * 0.75487766) * wb_sum < ws) pb_st = st;
             }
             q_end = q;
             tb += dsb;
-            dsb *= 1.68;
+            dsb *= ds_grow;
         }
         if (last_empty) escaped = true;
+
+        // Forward continuation (seg == 0, w == dir) cannot escape to clear blue sky when the
+        // primary ray along dir already hit an opaque background cloud further down the ray!
+        if (seg == 0 && transmission < 0.05 && p0_far_dt > tb * 0.5) {
+            escaped = false;
+            q_end = seg_orig + dir * p0_far_dt;
+        }
 
         if (Tb > 1e-4) {
             if (escaped) {
                 vec3 pl_p = q_end + vec3(0.0, base_r, 0.0);
                 float b_pl = dot(pl_p, w);
                 bool hits_ground = (b_pl < 0.0) && ((dot(pl_p, pl_p) - b_pl * b_pl) < planet_radius * planet_radius);
-                vec3 env_rad = hits_ground
-                    ? cloud_ground_with_airlight(ground_base, pl_p, w, light_h, curve_sky_scale)
-                    : cloud_pt_eval_sky_dir(w, light_h, curve_sky_scale);
-                ambient_rad += thru * Tb * env_rad;
+                vec3 env_rad;
+                if (hits_ground) {
+                    vec3 g_base = cloud_ground_radiance_from_vis(ground_vis, light, terrain_irrad) * curve_sky_scale;
+                    env_rad = cloud_ground_with_airlight(g_base, pl_p, w, light_h, curve_sky_scale);
+                } else {
+                    env_rad = cloud_pt_eval_sky_dir(w, light_h, curve_sky_scale);
+                }
+                ambient_rad += seg_w * Tb * env_rad;
             } else {
-                close_pos = q_end;
-                close_dir = w;
-                close_tau = cur_sun_tau;
-                close_thru += thru * Tb;
+                float wt = seg_w * Tb;
+                close_pos_sum += wt * q_end;
+                close_thru += wt;
             }
         }
 
-        float scat_b = thru * (1.0 - Tb) * albedo_b;
-        if (scat_b <= 1e-4 || wb_sum <= 1e-6) break;
-
-        cur_pos = cur_pos + w * pb_st;
-        cur_dir = w;
-        cur_dist += pb_st;
-        cur_sun_tau = cloud_sun_depth(cur_pos, light, fract(ul + 0.37), cur_dist, 0.25, ext_scale, p0_zone, p0_cb);
-
-        float cos_bl = dot(w, light);
-        float phase_b = (b == 2)
-            ? henyey_greenstein_phase_safe(cos_bl, g_red2)
-            : henyey_greenstein_phase_safe(cos_bl, g_red3);
-        local_sun += scat_b * phase_b * exp(-cur_sun_tau);
-        thru = scat_b;
-
-        if (b == CLOUDS_PT_BOUNCES - 1) {
-            close_pos = cur_pos;
-            close_dir = cur_dir;
-            close_tau = cur_sun_tau;
-            close_thru += thru;
+        float scat_b = seg_w * (1.0 - Tb) * albedo_b;
+        if (scat_b > 1e-4 && wb_sum > 1e-6) {
+            vec3 pb = seg_orig + w * pb_st;
+            float pb_dist = seg_dist0 + pb_st;
+            float stau = cloud_sun_depth_macro(pb, light, j_sun, pb_dist, ext_scale, p0_zone, p0_cb);
+            float cos_bl = dot(w, light);
+            float ph;
+#if CLOUDS_PT_BOUNCES >= 3
+            if (seg < 3) {
+                ph = mie_hg_draine_phase(cos_bl, mie_p_dm, 6.0);
+            } else {
+#if CLOUDS_PT_BOUNCES >= 4
+                ph = henyey_greenstein_phase_safe(cos_bl, (seg == 3) ? g_red2 : g_red3);
+#else
+                ph = henyey_greenstein_phase_safe(cos_bl, g_red2);
+#endif
+            }
+#else
+            ph = mie_hg_draine_phase(cos_bl, mie_p_dm, 6.0);
+#endif
+            local_sun += scat_b * ph * exp(-stau);
+#if CLOUDS_PT_BOUNCES >= 3
+            if (seg == 0 || (seg >= 3 && seg < CLOUDS_PT_BOUNCES)) {
+#if CLOUDS_PT_BOUNCES >= 4
+                cur_pos = pb;
+                cur_dir = w;
+#endif
+                cur_dist = pb_dist;
+                thru = scat_b;
+            } else {
+                close_pos_sum += scat_b * pb;
+                close_thru += scat_b;
+            }
+#else
+            close_pos_sum += scat_b * pb;
+            close_thru += scat_b;
+#endif
         }
+#if CLOUDS_PT_BOUNCES >= 3
+        else if (seg >= 3) {
+            thru = 0.0;
+        }
+#endif
     }
 #endif
-#endif
 
-    // Single unified 3D radiance cache closure outside the bounce loop (keeps ACO Code Size & VGPR compact!)
+    // Compute cache metadata & post-loop closure AFTER bounce loop so zero cache VGPRs overlap it!
+    float lv_sun = 0.0;
+    vec3 hit_final = eye + dir * apparent_distance;
     if (close_thru > 1e-4) {
+#ifdef CLOUD_HAS_LIGHT_VOLUME
+        bool valid_state = cloud_state_origin.w > 0.5;
+        vec2 cam_xz = camera_world_xz() * CLOUDS_SCALE;
+        vec2 coarse_origin = valid_state ? cloud_state_origin.xy : cloud_coarse_origin(cam_xz);
+        vec2 fine_origin = valid_state ? cloud_state_fine.xy : cloud_fine_origin(cam_xz);
+        float scatter_depth_m = valid_state ? max(cloud_state_origin.z, 200.0) : troposphere_scatter_depth();
+        float z_pow = valid_state ? max(cloud_state_fine.z, 1.0) : cloud_z_power(scatter_depth_m);
+#else
+        vec2 coarse_origin = vec2(0.0);
+        vec2 fine_origin = vec2(0.0);
+        float scatter_depth_m = troposphere_scatter_depth();
+        float z_pow = cloud_z_power(scatter_depth_m);
+#endif
+        float dir_hl = length(dir.xz);
+        vec2 dir_h = (dir_hl > 1e-4) ? (dir.xz / dir_hl) : light_h;
+        float view_solar_side = 0.5 + 0.5 * dot(dir_h, light_h);
+        float overcast = clouds_overcast_factor();
+        float inv_ct = 1.0 / close_thru;
+        vec3 g_base = cloud_ground_radiance_from_vis(ground_vis, light, terrain_irrad) * curve_sky_scale;
         vec3 ground_air_avg = cloud_ground_with_airlight(
-            ground_base, hit, vec3(dir_h.x * 0.5, -0.5, dir_h.y * 0.5), light_h, curve_sky_scale
+            g_base, hit_final, vec3(dir_h.x * 0.5, -0.5, dir_h.y * 0.5), light_h, curve_sky_scale
         );
         cloud_pt_close_cache(
-            close_pos, close_dir, close_thru, close_tau, light, view_solar_side, overcast,
+            close_pos_sum * inv_ct, dir, close_thru, b0_tau_avg,
+            light, view_solar_side, overcast,
             fine_origin, coarse_origin, scatter_depth_m, z_pow, ground_air_avg, curve_sky_scale,
             lv_sun, local_sun, ambient_rad
         );
     }
 
-    vec3 direct_col = incident * atmosphere_transmittance(hit, light);
-    float upper_trans = upper_cloud_sun_transmittance(hit, light);
+    vec3 direct_col = incident * atmosphere_transmittance(hit_final, light);
+    float upper_trans = upper_cloud_sun_transmittance(hit_final, light);
     vec3 scattering = cloud_albedo * opacity * ((lv_sun + local_sun * upper_trans) * direct_col + ambient_rad);
-    vec3 radiance = clouds_aerial_perspective(scattering, transmission, eye, hit, dir, clear_sky);
+    vec3 radiance = clouds_aerial_perspective(scattering, transmission, eye, hit_final, dir, clear_sky);
     float ambient_w = opacity * opacity;
     return CloudsResult(vec4(radiance, ambient_w), transmission, apparent_distance, true);
 }

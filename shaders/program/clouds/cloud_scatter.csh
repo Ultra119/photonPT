@@ -101,26 +101,26 @@ float scatter_overcast_factor() {
     return clamp01(max(smoothstep(0.50, 0.90, l0_cover) * 0.85, rainStrength));
 }
 
-// Box-average water density across the target world-space voxel footprint.
-float sample_cell_water_world(vec2 world_xz, float h, float cell_xy, float cell_z) {
+// Box-average water density across the target world-space voxel footprint (uses hoisted zone & Cb cache).
+float sample_cell_water_world(vec2 world_xz, float h, float cell_xy, float cell_z, vec3 zone_hft, vec4 cb_cache) {
     float hz = 0.25 * cell_z;
     float h0 = h - hz;
     float h1 = h + hz;
 #if CLOUD_PASS > 8
-    return 0.5 * sample_cloud_density_profile_pair(world_xz, h0, h1);
+    return 0.5 * sample_cloud_density_profile_pair_cached(world_xz, h0, h1, zone_hft, cb_cache);
 #else
     vec2 hxy = vec2(0.25 * cell_xy);
     float s = 0.0;
-    s += sample_cloud_density_profile_pair(world_xz + vec2(-hxy.x, -hxy.y), h0, h1);
-    s += sample_cloud_density_profile_pair(world_xz + vec2( hxy.x, -hxy.y), h0, h1);
-    s += sample_cloud_density_profile_pair(world_xz + vec2(-hxy.x,  hxy.y), h0, h1);
-    s += sample_cloud_density_profile_pair(world_xz + vec2( hxy.x,  hxy.y), h0, h1);
+    s += sample_cloud_density_profile_pair_cached(world_xz + vec2(-hxy.x, -hxy.y), h0, h1, zone_hft, cb_cache);
+    s += sample_cloud_density_profile_pair_cached(world_xz + vec2( hxy.x, -hxy.y), h0, h1, zone_hft, cb_cache);
+    s += sample_cloud_density_profile_pair_cached(world_xz + vec2(-hxy.x,  hxy.y), h0, h1, zone_hft, cb_cache);
+    s += sample_cloud_density_profile_pair_cached(world_xz + vec2( hxy.x,  hxy.y), h0, h1, zone_hft, cb_cache);
     return s * 0.125;
 #endif
 }
 
 // Curved-Earth solar beam transmittance (similarity-scaled optical depth + upper cloud shadow).
-float compute_beam_world(vec2 world_xz, vec2 cam_xz, float h, float depth_m, vec3 light, float transport) {
+float compute_beam_world(vec2 world_xz, vec2 cam_xz, float h, float depth_m, vec3 light, float transport, vec3 zone_hft, vec4 cb_cache) {
     vec2 rel_xz = world_xz - cam_xz;
     vec3 planet_p = vec3(rel_xz.x, troposphere_bottom() + h, rel_xz.y);
     float r2 = dot(planet_p, planet_p);
@@ -139,8 +139,13 @@ float compute_beam_world(vec2 world_xz, vec2 cam_xz, float h, float depth_m, vec
         world_xz, (troposphere_bottom() - planet_radius) + h, light
     );
     if (max_dist <= 1.0) return upper_t;
-    int N = clamp(int(ceil(max_dist / 220.0)), 10, 28);
-    const float gr = 1.11;
+#if CLOUD_PASS == 0
+    int N = clamp(int(ceil(max_dist / 420.0)), 8, 16);
+    const float gr = 1.18;
+#else
+    int N = clamp(int(ceil(max_dist / 300.0)), 8, 20);
+    const float gr = 1.14;
+#endif
     float init_k = (gr - 1.0) / (pow(gr, float(N)) - 1.0);
     float ds = max_dist * init_k;
     float t = 0.0;
@@ -151,7 +156,7 @@ float compute_beam_world(vec2 world_xz, vec2 cam_xz, float h, float depth_m, vec
         float qh = h + mu_local * dist;
         if (qh >= depth_m || qh <= 0.0) break;
         vec2 qxz = world_xz + light.xz * dist;
-        depth += ds * sample_cloud_density_profile_world(qxz, qh);
+        depth += ds * sample_cloud_density_profile_world_cached(qxz, qh, zone_hft, cb_cache);
         t += ds;
         ds *= gr;
     }
@@ -226,10 +231,11 @@ void main() {
     ivec3 id = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(id, GRID_SIZE))) return;
 
-#if (CLOUD_PASS >= 1) && (CLOUD_PASS <= 4)
+#if (CLOUD_PASS >= 1) && (CLOUD_PASS <= 6)
     // Temporal coarse amortization: on steady-state warm frames (cloud_state_meta.x > 0.5),
-    // skip passes 1..4 so coarse runs 4 iterations/frame (pass 5..8, exact A<->B ping-pong parity);
-    // cold-start / weather or sun jumps / teleports / offline evals automatically run all 8 passes.
+    // skip passes 1..6 so coarse runs 2 full 16-ray iterations/frame (pass 7..8, exact A<->B
+    // ping-pong parity, identical steady-state equilibrium); cold-start / weather or sun jumps /
+    // teleports automatically run all 8 passes.
     if (cloud_state_meta.x > 0.5) return;
 #endif
 
@@ -278,12 +284,18 @@ void main() {
     if (id == ivec3(0)) {
         cloud_state_meta.x = warm ? 1.0 : 0.0;
     }
-    float water = sample_cell_water_world(world_xz, h, cell_xy, cell_z);
+    // Hoist 52 km mesoscale zone & 124 km sparse Cb cache once per voxel (reused across water box + beam march)
+    vec3 zone_hft = sample_cloud_zone_hft_world(world_xz);
+    float anvil = clouds_params.convection.y;
+    vec4 cb_cache = (anvil > 0.02)
+        ? clouds_storm_cell_cache(world_xz, anvil, max(CLOUDS_VOLUMETRIC_SIZE, 0.25), 24000.0)
+        : vec4(0.0);
+    float water = sample_cell_water_world(world_xz, h, cell_xy, cell_z, zone_hft, cb_cache);
     if (water <= 0.0) {
         store_voxel(id, vec4(0.0), vec4(0.0), vec2(0.0));
         return;
     }
-    float b = compute_beam_world(world_xz, cam_xz, h, depth_m, light, transport);
+    float b = compute_beam_world(world_xz, cam_xz, h, depth_m, light, transport, zone_hft, cb_cache);
     if (warm) {
         ivec2 prev_xy = id.xy + delta;
         if (all(greaterThanEqual(prev_xy, ivec2(0))) && all(lessThan(prev_xy, ivec2(64)))) {
@@ -307,12 +319,17 @@ void main() {
 
 #elif CLOUD_PASS == 9
     // Fine 96x96x24 init: compute fine beam and world-aligned trilinear seed from coarse in A
-    float water = sample_cell_water_world(world_xz, h, cell_xy, cell_z);
+    vec3 zone_hft = sample_cloud_zone_hft_world(world_xz);
+    float anvil = clouds_params.convection.y;
+    vec4 cb_cache = (anvil > 0.02)
+        ? clouds_storm_cell_cache(world_xz, anvil, max(CLOUDS_VOLUMETRIC_SIZE, 0.25), 24000.0)
+        : vec4(0.0);
+    float water = sample_cell_water_world(world_xz, h, cell_xy, cell_z, zone_hft, cb_cache);
     if (water <= 0.0) {
         store_voxel(id, vec4(0.0), vec4(0.0), vec2(0.0));
         return;
     }
-    float b = compute_beam_world(world_xz, cam_xz, h, depth_m, light, transport);
+    float b = compute_beam_world(world_xz, cam_xz, h, depth_m, light, transport, zone_hft, cb_cache);
     vec3 coarse_uv = vec3(
         (world_xz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5,
         uv.z
