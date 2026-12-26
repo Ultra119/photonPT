@@ -123,12 +123,12 @@ Comparison PNG: `/home/ultra119/.gemini/antigravity/brain/75384415-de43-448c-b22
      - Automatically ramps down to `0.0` during stationary `still_samples` accumulation so still frames / `screenshot` mode converge to raw unbiased PT!
    - Also test **2-bounce sky/ground MIS or 2nd bounce direction reuse** if single-frame noise can be dropped further within the `<= 1.5 ms` `d1_TU3` budget.
 
-4. **Optional Later Experiment — Upper Layers in PT:**
-   - Currently rewritten `altocumulus`/`cirrus`/`noctilucent` already match `clouds_pt.comp` (`l1 = 0.000`) and run in `0.12–0.21 ms`. Keep as-is first; optionally experiment later with stochastic/volumetric PT scattering for upper layers (`altocumulus`/`cirrus`) once the main tropospheric PT + denoiser is locked in and committed.
+4. **RDNA2 / Mesa ACO Optimization & Profile Polish:**
+   - Bring `d1_clouds` from `VGPR=144 / MaxWaves=3` back down to `VGPR<=128 / MaxWaves=4` (zero spills, 100% lossless) and trim remaining cache/march overhead.
+   - Full profile matrix verification (`low`–`screenshot`, `TAAU`, `DH`/`VOXY`), `run_checks.sh`, and live `bench.py live --reload --nan`.
 
-5. **Full Sign-Off & Commit:**
-   - Run `bench.py pt_cmp` (both tropospheric & `--with-upper`), `eval.py`, `bench.py gpu`, `bench.py aco`, `bash tools/shadercheck/run_checks.sh`, and live `bench.py live --reload --nan` (in-world, unpaused!).
-   - Still deferred to separate task after clouds are signed off: Factor 3 — bright beige lower-horizon air/border fog wall (`shaders/include/fog/overworld/`, `d4_deferred_shading.fsh`).
+5. **Draft — Unified Volumetric Fog (Replacing Analytic / Border / Cave-Transition Fog):**
+   - Replace/unify analytic overworld air fog, bright beige lower-horizon border fog wall (Factor 3), and harsh cave-opening fog cutoffs (`shaders/include/fog/overworld/`, `d4_deferred_shading.fsh`) with a unified volumetric fog model (e.g., froxel/raymarched VL integrated with cloud shadows, sky-visibility/cave skylight, and aerial perspective). Scope & design to be fleshed out in a dedicated `/grill-me` after clouds are signed off.
 
 ---
 

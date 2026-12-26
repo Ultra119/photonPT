@@ -194,11 +194,11 @@ class Suite:
         self.cache_max = {"RGBA8": 255, "RGBA16": 65535}[fmt]
         self.cache = renderer.texture("colortex8", (512, 512), dtype="f4")
 
-        # Two-cascade volumetric multiple-scattering light volume (128x128x56 rgba16f)
+        # Two-cascade volumetric multiple-scattering radiance cache (128x128x72 rgba16f)
         # and persistent coarse SSBO (binding = 5), identical to Iris prepare1_a..m.csh.
-        self.light_a = renderer.texture("cloud_light_a_sampler", (128, 128, 56), dtype="f2")
-        self.light_b = renderer.texture("cloud_light_b_sampler", (128, 128, 56), dtype="f2")
-        self.scatter_ssbo = renderer.ctx.buffer(reserve=1100000)
+        self.light_a = renderer.texture("cloud_light_a_sampler", (128, 128, 72), dtype="f2")
+        self.light_b = renderer.texture("cloud_light_b_sampler", (128, 128, 72), dtype="f2")
+        self.scatter_ssbo = renderer.ctx.buffer(reserve=1400000)
         self.scatter_ssbo.clear()
         self.scatter_ssbo.bind_to_storage_buffer(5)
         self.scatter_programs = []

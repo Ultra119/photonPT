@@ -432,9 +432,13 @@ void main() {
 
     // Checkerboard upscaling
     // Age up to the normal limit counts frames. Above it, count only
-    // rays actually traced for this pixel. 34 samples cover a Fibonacci
-    // interval of the golden-ratio sequence used in deferred1.
+    // rays actually traced for this pixel. Screenshot / high-bounce PT
+    // accumulates up to 192 samples for clean noise-free still convergence.
+#if defined CLOUDS_PT_BOUNCES && CLOUDS_PT_BOUNCES >= 4
+    const float still_samples = 192.0;
+#else
     const float still_samples = 34.0;
+#endif
     float pixel_age = max0(history_data.y);
     bool accumulating = still && pixel_age >= CLOUDS_ACCUMULATION_LIMIT;
     float samples = pixel_age - CLOUDS_ACCUMULATION_LIMIT;

@@ -252,13 +252,14 @@ def bench_ms(r, fn, warm=15, n=13):
 
 def cmd_gpu(args):
     names = args.scenes.split(",") if args.scenes else DEFAULT_GPU_SCENES
-    r = Renderer(source([], mode="realtime"))
-    suite = Suite(r, defines=[], use_scatter=True)
+    extra_defs = [d for d in args.defines.split(",") if d] if getattr(args, "defines", "") else []
+    r = Renderer(source(extra_defs, mode="realtime"))
+    suite = Suite(r, defines=extra_defs, use_scatter=True)
     p_setup = r.ctx.compute_shader(make_setup_src())
     p_cov = r.ctx.compute_shader(make_prep_cov_src())
     p_shd = r.ctx.compute_shader(make_prep_shadow_src())
-    p_d0 = r.ctx.compute_shader(make_d1_w32_src(["PROGRAM_DEFERRED0"]))
-    p_d1 = r.ctx.compute_shader(make_d1_w32_src([]))
+    p_d0 = r.ctx.compute_shader(make_d1_w32_src(["PROGRAM_DEFERRED0"] + extra_defs))
+    p_d1 = r.ctx.compute_shader(make_d1_w32_src(extra_defs))
     buf = r.ctx.buffer(reserve=960 * 540 * 16)
     setup_buf = r.ctx.buffer(reserve=256)
 
@@ -670,18 +671,22 @@ def _hf_noise(img_y, mask):
     return float(np.mean(np.abs(img_y[mask] - box[mask])) / max(np.mean(img_y[mask]), 1e-5))
 
 
-def _load_or_bake_pt_scenes(names, size, spp, force=False, defines=None):
+def _load_or_bake_pt_scenes(names, size, spp, force=False, defines=None, cache_dir=None):
     """Cache clean Stage-3 PT references per scene under tools/cloud_eval/cache_pt/bench_<hash>/."""
     import hashlib, json, time
     defs = list(PT_EVAL_DEFINES if defines is None else defines)
-    h = hashlib.sha256()
-    h.update(source(defs, mode="pt-reference").encode())
-    h.update((ROOT / "tools/offline/clouds.py").read_bytes())
-    for tex in ("noise.png", "cloud_shape.dat", "cloud_detail.dat", "atmosphere/scattering.dat"):
-        h.update((SHADERS / "image" / tex).read_bytes())
-    key = h.hexdigest()[:12]
-    cdir = Path(__file__).resolve().parent / "cache_pt" / f"bench_{key}_{size[0]}x{size[1]}_s{spp}"
-    cdir.mkdir(parents=True, exist_ok=True)
+    if cache_dir:
+        cdir = Path(cache_dir)
+        cdir.mkdir(parents=True, exist_ok=True)
+    else:
+        h = hashlib.sha256()
+        h.update(source(defs, mode="pt-reference").encode())
+        h.update((ROOT / "tools/offline/clouds.py").read_bytes())
+        for tex in ("noise.png", "cloud_shape.dat", "cloud_detail.dat", "atmosphere/scattering.dat"):
+            h.update((SHADERS / "image" / tex).read_bytes())
+        key = h.hexdigest()[:12]
+        cdir = Path(__file__).resolve().parent / "cache_pt" / f"bench_{key}_{size[0]}x{size[1]}_s{spp}"
+        cdir.mkdir(parents=True, exist_ok=True)
 
     missing = [nm for nm in names if force or not (cdir / f"{nm}.npz").is_file()]
     if missing:
@@ -752,21 +757,34 @@ def _render_rt_git_ref(ref, names, size, spp, defines=None):
             subprocess.run(["git", "worktree", "remove", "--force", td], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _patch_cloud_return(src, new_ret):
+    for pat in (
+        "    return CloudsResult(vec4(radiance, ambient_w), transmission, apparent_distance, true);",
+        "    return CloudsResult(vec4(radiance, ambient_w), integral.transmission, apparent_distance, true);",
+    ):
+        if pat in src:
+            return src.replace(pat, new_ret)
+    return src
+
+
 def cmd_pt_cmp(args):
     """Compare working-tree RT against cached Clean PT (RGB, chroma, SH30, FAR>20km) + optional 2/3-col PNG."""
     W, H = map(int, args.size.split("x"))
     names = args.scenes.split(",") if args.scenes else list(DEFAULT_PT_SCENES)
-    defs = [] if args.with_upper else list(PT_EVAL_DEFINES)
-    pt_data = _load_or_bake_pt_scenes(names, (W, H), args.pt_spp, force=args.force_pt, defines=defs)
-    rt_data = _render_rt_scenes(names, (W, H), args.rt_spp, defines=defs)
+    extra_defs = [d for d in args.defines.split(",") if d] if getattr(args, "defines", "") else []
+    pt_defs = [] if args.with_upper else list(PT_EVAL_DEFINES)
+    rt_defs = pt_defs + extra_defs
+    pt_data = _load_or_bake_pt_scenes(names, (W, H), args.pt_spp, force=args.force_pt, defines=pt_defs, cache_dir=getattr(args, "pt_cache", ""))
+    rt_data = _render_rt_scenes(names, (W, H), args.rt_spp, defines=rt_defs)
 
-    old_ret = "    return CloudsResult(vec4(radiance, ambient_w), integral.transmission, apparent_distance, true);"
     dist_data = _render_rt_scenes(
         names, (W, H), 4,
-        clouds_patch=lambda s: s.replace(old_ret, "    return CloudsResult(vec4(apparent_distance, 0.0, 0.0, 0.0), 0.0, apparent_distance, true);"),
-        defines=defs,
+        clouds_patch=lambda s: _patch_cloud_return(
+            s, "    return CloudsResult(vec4(apparent_distance, 0.0, 0.0, 0.0), 0.0, apparent_distance, true);"
+        ),
+        defines=rt_defs,
     )
-    ref_data = _render_rt_git_ref(args.ref, names, (W, H), args.rt_spp, defines=defs) if args.ref else None
+    ref_data = _render_rt_git_ref(args.ref, names, (W, H), args.rt_spp, defines=pt_defs) if args.ref else None
 
     print(f"\n=== RT vs CLEAN PT ({W}x{H}, PT={args.pt_spp} SPP, RT={args.rt_spp} SPP, op>0.70) ===")
     for nm in names:
@@ -832,32 +850,25 @@ def cmd_pt_cmp(args):
 
 
 def cmd_diag_zones(args):
-    """Zone (Fine/Coarse/Horiz/Far) & lighting component breakdown (sun/zen/hor/gnd, sky_w, w_zen) vs cached PT."""
+    """Distance-zone (Fine/Coarse/Horiz/Far) breakdown vs cached PT."""
     W, H = map(int, args.size.split("x"))
     names = args.scenes.split(",") if args.scenes else ["Day10_Cumulus", "Day10_Sun_Face", "Day10_Sunset_Hz", "Day28_Cumulonimbus"]
-    pt_data = _load_or_bake_pt_scenes(names, (W, H), args.pt_spp)
-    rt_data = _render_rt_scenes(names, (W, H), 8)
+    extra_defs = [d for d in args.defines.split(",") if d] if getattr(args, "defines", "") else []
+    pt_data = _load_or_bake_pt_scenes(names, (W, H), args.pt_spp, cache_dir=getattr(args, "pt_cache", ""))
+    rt_data = _render_rt_scenes(names, (W, H), args.rt_spp, defines=list(PT_EVAL_DEFINES) + extra_defs)
 
-    old_ret = "    return CloudsResult(vec4(radiance, ambient_w), integral.transmission, apparent_distance, true);"
     d_probe = _render_rt_scenes(
         names, (W, H), 4,
-        clouds_patch=lambda s: s.replace(old_ret, "    return CloudsResult(vec4(apparent_distance, sky_total, ground_acc, ambient_w), 0.0, apparent_distance, true);"),
+        clouds_patch=lambda s: _patch_cloud_return(
+            s, "    return CloudsResult(vec4(apparent_distance, 0.0, 0.0, ambient_w), 0.0, apparent_distance, true);"
+        ),
+        defines=list(PT_EVAL_DEFINES) + extra_defs,
     )
-    c1_rep = """    vec3 c_sun = integral.weights.x * direct;
-    vec3 c_zen = integral.weights.y * cloud_sky_zenith * curve_sky_scale;
-    vec3 c_hor = (integral.weights.z * cloud_sky_fwd + integral.weights.w * cloud_sky_back) * curve_sky_scale;
-    vec3 L = vec3(0.2627, 0.6780, 0.0593);
-    return CloudsResult(vec4(dot(c_sun, L), dot(c_zen, L), dot(c_hor, L), ambient_w), 0.0, apparent_distance, true);"""
-    c2_rep = """    vec3 c_gnd = ground_acc * ground;
-    vec3 L = vec3(0.2627, 0.6780, 0.0593);
-    return CloudsResult(vec4(dot(c_gnd, L), integral.weights.y / max(sky_total, 1e-5), integral.weights.z / max(sky_total, 1e-5), ambient_w), 0.0, apparent_distance, true);"""
-    c1_probe = _render_rt_scenes(names, (W, H), 4, clouds_patch=lambda s: s.replace(old_ret, c1_rep))
-    c2_probe = _render_rt_scenes(names, (W, H), 4, clouds_patch=lambda s: s.replace(old_ret, c2_rep))
 
     for nm in names:
         pt_lin, rt_lin = pt_data[nm][1], rt_data[nm][1]
         pt_y, rt_y = _luma(pt_lin[..., :3]), _luma(rt_lin[..., :3])
-        dp, c1, c2 = d_probe[nm][1], c1_probe[nm][1], c2_probe[nm][1]
+        dp = d_probe[nm][1]
         dmap, op = dp[..., 0], pt_lin[..., 3]
         print(f"\n[{nm}]")
         for zname, lo, hi in [("Fine <5km", 0, 5000), ("Coarse 5-20km", 5000, 20000), ("Horiz 20-45km", 20000, 45000), ("Far >45km", 45000, 200000)]:
@@ -876,14 +887,10 @@ def cmd_diag_zones(args):
                 f"  {zname:14s} (n={m.sum():5d}): ptY={np.median(pt_y[m]):.2f} rtY={np.median(rt_y[m]):.2f} p50={np.median(r):.2f} "
                 f"B/R={rt_br:.2f}({pt_br:.2f}) | SH25: p50={sh_p50:.2f} B/R={sh_br:.2f}({sh_pt_br:.2f})"
             )
-            print(
-                f"    Y[sun={np.median(c1[m,0]):.2f} zen={np.median(c1[m,1]):.2f} hor={np.median(c1[m,2]):.2f} gnd={np.median(c2[m,0]):.2f}] "
-                f"| w[sky={np.median(dp[m,1]):.2f} gnd={np.median(dp[m,2]):.2f} wzen={np.median(c2[m,1]):.2f} wfwd={np.median(c2[m,2]):.2f}]"
-            )
 
     if args.terminator:
         print("\n=== CURVED-EARTH TWILIGHT TERMINATOR ===")
-        ren = Renderer(source(PT_EVAL_DEFINES, mode="realtime"))
+        ren = Renderer(source(list(PT_EVAL_DEFINES) + extra_defs, mode="realtime"))
         try:
             drv = Suite(ren)
             for tname, tsc in TERM_SCENES:
@@ -900,10 +907,10 @@ def cmd_aco(args):
     """Print Mesa ACO compute shader register/occupancy stats (VGPR, Max Waves, Scratch, Spills)."""
     import subprocess
     env = dict(os.environ, AMD_DEBUG="cs,stats", PHOTON_GPU="1")
-    proc = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "gpu", "--scenes", args.scene],
-        env=env, capture_output=True, text=True, check=True,
-    )
+    cmd = [sys.executable, str(Path(__file__).resolve()), "gpu", "--scenes", args.scene]
+    if getattr(args, "defines", ""):
+        cmd += ["--defines", args.defines]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
     lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if "Shader Stats:" in ln]
     print(f"=== Mesa ACO CS Stats ({args.scene}, {len(lines)} compiled shaders) ===")
     for idx, ln in enumerate(lines):
@@ -920,6 +927,7 @@ def main():
 
     p_gpu = sub.add_parser("gpu", help="Wave32 Iris-equivalent GPU benchmark across scenes")
     p_gpu.add_argument("--scenes", default="", help="Comma-separated scene names")
+    p_gpu.add_argument("--defines", default="", help="Comma-separated extra shader defines")
 
     p_ab = sub.add_parser("ablate", help="Toggle d1_clouds features to isolate GPU bottlenecks")
     p_ab.add_argument("--scene", default="Day10_Sunset_Hz", choices=sorted(SCENES.keys()))
@@ -956,15 +964,21 @@ def main():
     p_pt.add_argument("--out", default="", help="Optional output PNG comparison sheet path")
     p_pt.add_argument("--force-pt", action="store_true")
     p_pt.add_argument("--with-upper", action="store_true", help="Enable upper cloud layers (altocumulus/cirrus/noctilucent) in PT & RT")
+    p_pt.add_argument("--defines", default="", help="Comma-separated extra shader defines for RT")
+    p_pt.add_argument("--pt-cache", default="", help="Reuse existing PT cache directory (skip hash check)")
 
     p_dz = sub.add_parser("diag_zones", help="Distance-zone (Fine/Coarse/Horiz/Far) & lighting component breakdown vs PT")
     p_dz.add_argument("--scenes", default="", help="Comma-separated scene names")
     p_dz.add_argument("--size", default="320x180")
     p_dz.add_argument("--pt-spp", type=int, default=384)
+    p_dz.add_argument("--rt-spp", type=int, default=16)
+    p_dz.add_argument("--defines", default="", help="Comma-separated extra shader defines for RT")
+    p_dz.add_argument("--pt-cache", default="", help="Reuse existing PT cache directory (skip hash check)")
     p_dz.add_argument("--terminator", action="store_true", help="Also print curved-Earth twilight terminator stats")
 
     p_aco = sub.add_parser("aco", help="Print Mesa ACO compute shader VGPR/Max Waves/Spill summary")
     p_aco.add_argument("--scene", default="Day10_Cumulus", choices=sorted(SCENES.keys()))
+    p_aco.add_argument("--defines", default="", help="Comma-separated extra shader defines")
 
     args = ap.parse_args()
     {

@@ -1,21 +1,22 @@
-// Two-cascade world-grid-snapped volumetric multiple-scattering solver for
+// Two-cascade world-grid-snapped volumetric multiple-scattering radiance cache for
 // Iris Overworld prepare compute passes (prepare1_a.csh .. prepare1_m.csh).
 //
 // Cascades (camera-centered, world-grid-snapped to eliminate motion shimmer):
-//   Coarse 64x64x16  : 28.0 km x 28.0 km (437.5 m cell) -> saved in bufferObject.5 SSBO
-//   Fine   128x128x28:  8.0 km x  8.0 km ( 62.5 m cell) -> output in cloud_light_a_sampler
+//   Coarse 64x64x16 : 40.0 km x 40.0 km (625.0 m cell) -> saved in bufferObject.5 SSBO
+//   Fine   96x96x24 : 10.0 km x 10.0 km (104.2 m cell) -> output in cloud_light_a_sampler
 //
 // Packed 3D storage (uses only 2 image.* slots total, strictly <= 16 Iris limit):
-//   cloud_light_a_img / cloud_light_b_img: 128x128x56 rgba16f
-//     z in [0..27]  -> diffuse_field (x: beam, y: multi_sun, z: sky_prob, a: water)
-//     z in [28..55] -> angular moments (xyz: solar_flux [world x,z,y], w: sky_flux_y)
-//   Coarse 64x64x16 uses the lower corner x in [0..63], y in [0..63],
-//     z in [0..15] (field) and z in [28..43] (moments).
+//   cloud_light_a_img / cloud_light_b_img: 128x128x72 rgba16f
+//     z in [0..23]  -> field  (x: beam, y: multi_sun, z: sky_zen, w: water)
+//     z in [24..47] -> moment (xyz: solar_flux [world x,z,y], w: sky_flux_y)
+//     z in [48..71] -> sky_h  (x: sky_fwd, y: sky_back, zw: reserved)
+//   Coarse 64x64x16 uses x in [0..63], y in [0..63],
+//     z in [0..15] (field), [24..39] (moment), [48..63] (sky_h).
 //
 // Pass schedule (CLOUD_PASS):
 //   0      : Coarse 64x64x16 init (beam + shifted warm-start from SSBO) -> writes A
-//   1..8   : 8 coarse iterations (odd: A -> B, even: B -> A; pass 8 saves coarse to SSBO)
-//   9      : Fine 128x128x28 init (beam + world-aligned trilinear seed from coarse in A) -> writes B
+//   1..8   : 8 coarse iterations (4 on steady warm frames; pass 8 saves coarse to SSBO)
+//   9      : Fine 96x96x24 init (beam + world-aligned trilinear seed from coarse in A) -> writes B
 //   10     : Fine iter 1 (8 rays, out-of-box fallback to coarse SSBO): B -> A
 //   11     : Fine iter 2 (8 rays, out-of-box fallback to coarse SSBO): A -> B
 //   12     : Fine iter 3 (16 rays, out-of-box fallback to coarse SSBO): B -> A (final output!)
@@ -69,7 +70,7 @@ layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
 const ivec3 workGroups = ivec3(8, 16, 16); // 64x64x16 (Wave32 single-Z slice)
 const ivec3 GRID_SIZE = CLOUD_COARSE_SIZE;
 #else
-const ivec3 workGroups = ivec3(12, 24, 24); // 96x96x24 (Wave32 single-Z slice, 2.07x faster!)
+const ivec3 workGroups = ivec3(12, 24, 24); // 96x96x24 (Wave32 single-Z slice)
 const ivec3 GRID_SIZE = CLOUD_FINE_SIZE;
 #endif
 
@@ -92,9 +93,15 @@ vec3 active_light_direction() {
     return (sun_dir.y < -0.04) ? moon_dir : sun_dir;
 }
 
+float scatter_overcast_factor() {
+    float l0_cover = clamp01(
+        dot(clouds_params.low_shape.xy, vec2(0.55, 0.45))
+        * (1.0 + 0.30 * clouds_params.low_shape.z)
+    );
+    return clamp01(max(smoothstep(0.50, 0.90, l0_cover) * 0.85, rainStrength));
+}
+
 // Box-average water density across the target world-space voxel footprint.
-// Coarse (750 m cell) averages 4 horizontal corners x 2 heights (shares 1 NDF per corner);
-// Fine (62.5 m cell < 1.5x colortex7 texel) uses 1 center pair (h0, h1) -> 4x faster pass 9!
 float sample_cell_water_world(vec2 world_xz, float h, float cell_xy, float cell_z) {
     float hz = 0.25 * cell_z;
     float h0 = h - hz;
@@ -112,18 +119,26 @@ float sample_cell_water_world(vec2 world_xz, float h, float cell_xy, float cell_
 #endif
 }
 
-float compute_beam_world(vec2 world_xz, float h, float depth_m, vec3 light, float transport) {
-    float low_sun = 1.0 - smoothstep(0.05, 0.28, light.y);
+// Curved-Earth solar beam transmittance (similarity-scaled optical depth + upper cloud shadow).
+float compute_beam_world(vec2 world_xz, vec2 cam_xz, float h, float depth_m, vec3 light, float transport) {
+    vec2 rel_xz = world_xz - cam_xz;
+    vec3 planet_p = vec3(rel_xz.x, troposphere_bottom() + h, rel_xz.y);
+    float r2 = dot(planet_p, planet_p);
+    float b_pl = dot(planet_p, light);
+    // Exact curved-Earth horizon occlusion at twilight
+    if (b_pl < 0.0 && (r2 - b_pl * b_pl) < planet_radius * planet_radius) {
+        return 0.0;
+    }
+    float mu_local = b_pl * inversesqrt(r2);
+    float low_sun = 1.0 - smoothstep(0.05, 0.28, abs(mu_local));
     float max_range = mix(16000.0, 24000.0, low_sun);
-    float max_dist = min((depth_m - h) / max(light.y, 0.01), max_range);
+    float vertical = mu_local >= 0.0 ? max(depth_m - h, 0.0) : h;
+    float max_dist = min(vertical / max(abs(mu_local), 0.01), max_range);
     // Top-down spatial shadow from ~5 km altocumulus/altostratus & ~8.5 km cirrus/cirrostratus
-    // (0.00 ms early-out when upper layers are inactive).
     float upper_t = upper_cloud_sun_transmittance_world(
         world_xz, (troposphere_bottom() - planet_radius) + h, light
     );
     if (max_dist <= 1.0) return upper_t;
-    // Adaptive step count with gr = 1.11 (matches 1.08^40 near-field resolution at N=28,
-    // and shrinks cleanly to N=10 near cloud top / high sun)
     int N = clamp(int(ceil(max_dist / 220.0)), 10, 28);
     const float gr = 1.11;
     float init_k = (gr - 1.0) / (pow(gr, float(N)) - 1.0);
@@ -133,8 +148,8 @@ float compute_beam_world(vec2 world_xz, float h, float depth_m, vec3 light, floa
     float max_depth = 10.5 / max(transport, 1e-5);
     for (int i = 0; i < N && depth < max_depth; ++i) {
         float dist = t + 0.5 * ds;
-        float qh = h + light.y * dist;
-        if (qh >= depth_m) break;
+        float qh = h + mu_local * dist;
+        if (qh >= depth_m || qh <= 0.0) break;
         vec2 qxz = world_xz + light.xz * dist;
         depth += ds * sample_cloud_density_profile_world(qxz, qh);
         t += ds;
@@ -145,7 +160,7 @@ float compute_beam_world(vec2 world_xz, float h, float depth_m, vec3 light, floa
 
 // Clamped 8-tap trilinear sample from the coarse 64x64x16 sub-region in SRC_SAMPLER
 // (used for world-aligned coarse->fine seeding in pass 9; Iris image.* is GL_NEAREST).
-void sample_coarse_img_trilinear(sampler3D tex, vec3 uv, out vec4 field, out vec4 moment) {
+void sample_coarse_img_trilinear(sampler3D tex, vec3 uv, out vec4 field, out vec4 moment, out vec2 sky_h) {
     vec3 p = vec3(
         clamp(uv.xy, 0.0, 1.0) * 64.0 - 0.5,
         clamp(uv.z, 0.0, 1.0) * 16.0 - 0.5
@@ -155,45 +170,56 @@ void sample_coarse_img_trilinear(sampler3D tex, vec3 uv, out vec4 field, out vec
     ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
     ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
     ivec2 z01 = clamp(ivec2(i0.z, i0.z + 1), ivec2(0), ivec2(15));
-    field = mix(
-        mix(mix(texelFetch(tex, ivec3(x01.x, y01.x, z01.x), 0), texelFetch(tex, ivec3(x01.y, y01.x, z01.x), 0), f.x),
-            mix(texelFetch(tex, ivec3(x01.x, y01.y, z01.x), 0), texelFetch(tex, ivec3(x01.y, y01.y, z01.x), 0), f.x), f.y),
-        mix(mix(texelFetch(tex, ivec3(x01.x, y01.x, z01.y), 0), texelFetch(tex, ivec3(x01.y, y01.x, z01.y), 0), f.x),
-            mix(texelFetch(tex, ivec3(x01.x, y01.y, z01.y), 0), texelFetch(tex, ivec3(x01.y, y01.y, z01.y), 0), f.x), f.y),
-        f.z
-    );
-    ivec2 mz01 = z01 + 28;
-    moment = mix(
-        mix(mix(texelFetch(tex, ivec3(x01.x, y01.x, mz01.x), 0), texelFetch(tex, ivec3(x01.y, y01.x, mz01.x), 0), f.x),
-            mix(texelFetch(tex, ivec3(x01.x, y01.y, mz01.x), 0), texelFetch(tex, ivec3(x01.y, y01.y, mz01.x), 0), f.x), f.y),
-        mix(mix(texelFetch(tex, ivec3(x01.x, y01.x, mz01.y), 0), texelFetch(tex, ivec3(x01.y, y01.x, mz01.y), 0), f.x),
-            mix(texelFetch(tex, ivec3(x01.x, y01.y, mz01.y), 0), texelFetch(tex, ivec3(x01.y, y01.y, mz01.y), 0), f.x), f.y),
-        f.z
-    );
+
+    field = vec4(0.0);
+    moment = vec4(0.0);
+    sky_h = vec2(0.0);
+    for (int zi = 0; zi < 2; ++zi) {
+        int z = (zi == 0) ? z01.x : z01.y;
+        float wz = (zi == 0) ? (1.0 - f.z) : f.z;
+        vec4 f0 = mix(
+            mix(texelFetch(tex, ivec3(x01.x, y01.x, z), 0), texelFetch(tex, ivec3(x01.y, y01.x, z), 0), f.x),
+            mix(texelFetch(tex, ivec3(x01.x, y01.y, z), 0), texelFetch(tex, ivec3(x01.y, y01.y, z), 0), f.x),
+            f.y
+        );
+        int mz = z + CLOUD_MOMENT_Z_OFFSET;
+        vec4 m0 = mix(
+            mix(texelFetch(tex, ivec3(x01.x, y01.x, mz), 0), texelFetch(tex, ivec3(x01.y, y01.x, mz), 0), f.x),
+            mix(texelFetch(tex, ivec3(x01.x, y01.y, mz), 0), texelFetch(tex, ivec3(x01.y, y01.y, mz), 0), f.x),
+            f.y
+        );
+        int sz = z + CLOUD_SKY_H_Z_OFFSET;
+        vec2 sh0 = mix(
+            mix(texelFetch(tex, ivec3(x01.x, y01.x, sz), 0).xy, texelFetch(tex, ivec3(x01.y, y01.x, sz), 0).xy, f.x),
+            mix(texelFetch(tex, ivec3(x01.x, y01.y, sz), 0).xy, texelFetch(tex, ivec3(x01.y, y01.y, sz), 0).xy, f.x),
+            f.y
+        );
+        field += wz * f0;
+        moment += wz * m0;
+        sky_h += wz * sh0;
+    }
 }
 
-// Clamped exact nearest fetch for inner scatter march steps (skips moment fetch on empty voxels!).
-void sample_coarse_clamped(sampler3D tex, vec3 uv, out vec4 field, out vec4 moment) {
+// Clamped exact nearest fetch for inner scatter march steps (skips moment & sky_h on empty voxels!).
+void sample_coarse_clamped(sampler3D tex, vec3 uv, out vec4 field, out vec4 moment, out vec2 sky_h) {
     ivec3 c = ivec3(
         clamp(ivec2(floor(uv.xy * 64.0)), ivec2(0), ivec2(63)),
         clamp(int(floor(uv.z * 16.0)), 0, 15)
     );
     field = texelFetch(tex, c, 0);
-    moment = (field.a > 1e-6) ? texelFetch(tex, c + ivec3(0, 0, 28), 0) : vec4(0.0);
+    if (field.a > 1e-6) {
+        moment = texelFetch(tex, c + ivec3(0, 0, CLOUD_MOMENT_Z_OFFSET), 0);
+        sky_h = texelFetch(tex, c + ivec3(0, 0, CLOUD_SKY_H_Z_OFFSET), 0).xy;
+    } else {
+        moment = vec4(0.0);
+        sky_h = vec2(0.0);
+    }
 }
 
-void sample_fine_clamped(sampler3D tex, vec3 uv, out vec4 field, out vec4 moment) {
-    ivec3 c = ivec3(
-        clamp(ivec2(floor(uv.xy * float(CLOUD_FINE_SIZE.x))), ivec2(0), ivec2(CLOUD_FINE_SIZE.x - 1)),
-        clamp(int(floor(uv.z * float(CLOUD_FINE_SIZE.z))), 0, CLOUD_FINE_SIZE.z - 1)
-    );
-    field = texelFetch(tex, c, 0);
-    moment = (field.a > 1e-6) ? texelFetch(tex, c + ivec3(0, 0, 28), 0) : vec4(0.0);
-}
-
-void store_voxel(ivec3 id, vec4 field, vec4 moment) {
+void store_voxel(ivec3 id, vec4 field, vec4 moment, vec2 sky_h) {
     imageStore(DEST_IMG, id, field);
-    imageStore(DEST_IMG, id + ivec3(0, 0, 28), moment);
+    imageStore(DEST_IMG, id + ivec3(0, 0, CLOUD_MOMENT_Z_OFFSET), moment);
+    imageStore(DEST_IMG, id + ivec3(0, 0, CLOUD_SKY_H_Z_OFFSET), vec4(sky_h, 0.0, 0.0));
 }
 
 void main() {
@@ -254,49 +280,55 @@ void main() {
     }
     float water = sample_cell_water_world(world_xz, h, cell_xy, cell_z);
     if (water <= 0.0) {
-        store_voxel(id, vec4(0.0), vec4(0.0));
+        store_voxel(id, vec4(0.0), vec4(0.0), vec2(0.0));
         return;
     }
-    float b = compute_beam_world(world_xz, h, depth_m, light, transport);
+    float b = compute_beam_world(world_xz, cam_xz, h, depth_m, light, transport);
     if (warm) {
         ivec2 prev_xy = id.xy + delta;
         if (all(greaterThanEqual(prev_xy, ivec2(0))) && all(lessThan(prev_xy, ivec2(64)))) {
+            int p_idx = cloud_coarse_flat_idx(ivec3(prev_xy, id.z));
             vec4 cf, cm;
-            cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(prev_xy, id.z))], cf, cm);
+            cloud_unpack_fm(coarse_saved[p_idx], cf, cm);
+            vec2 c_sh = unpackHalf2x16(coarse_sky_h[p_idx]);
             if (cf.a > 1e-6 && all(lessThan(abs(cf), vec4(1e4))) && all(lessThan(abs(cm), vec4(1e4)))) {
                 float inv_a = water / cf.a;
-                store_voxel(id, vec4(b * water, cf.y * inv_a, cf.z * inv_a, water), cm * inv_a);
+                store_voxel(id, vec4(b * water, cf.y * inv_a, cf.z * inv_a, water), cm * inv_a, c_sh * inv_a);
                 return;
             }
         }
     }
-    // Conservative cold-start seed near two-stream equilibrium (speeds up deep storm convergence)
-    float init_ms = mix(0.28, 0.72, uv.z) * mix(0.45, 1.0, max0(light.y));
-    float init_sky = mix(0.32, 0.88, uv.z);
-    store_voxel(id, vec4(b, init_ms, init_sky, 1.0) * water, vec4(0.0));
+    // Conservative two-stream cold-start seed
+    float overcast = scatter_overcast_factor();
+    float init_ms = mix(mix(0.30, 0.80, uv.z), mix(0.48, 1.15, uv.z), overcast) * mix(0.42, 1.10, max0(light.y));
+    float init_sz = mix(0.24, 0.66, uv.z);
+    float init_sh = mix(0.08, 0.14, uv.z) * (1.0 - 0.55 * overcast);
+    store_voxel(id, vec4(b, init_ms, init_sz, 1.0) * water, vec4(0.0), vec2(init_sh) * water);
 
 #elif CLOUD_PASS == 9
-    // Fine 128x128x28 init: compute fine beam and world-aligned trilinear seed from coarse in A
+    // Fine 96x96x24 init: compute fine beam and world-aligned trilinear seed from coarse in A
     float water = sample_cell_water_world(world_xz, h, cell_xy, cell_z);
     if (water <= 0.0) {
-        store_voxel(id, vec4(0.0), vec4(0.0));
+        store_voxel(id, vec4(0.0), vec4(0.0), vec2(0.0));
         return;
     }
-    float b = compute_beam_world(world_xz, h, depth_m, light, transport);
+    float b = compute_beam_world(world_xz, cam_xz, h, depth_m, light, transport);
     vec3 coarse_uv = vec3(
         (world_xz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5,
         uv.z
     );
     vec4 cf, cm;
-    sample_coarse_img_trilinear(SRC_SAMPLER, coarse_uv, cf, cm);
+    vec2 c_sh;
+    sample_coarse_img_trilinear(SRC_SAMPLER, coarse_uv, cf, cm, c_sh);
     if (cf.a > 1e-6) {
         float inv_a = water / cf.a;
-        store_voxel(id, vec4(b * water, cf.y * inv_a, cf.z * inv_a, water), cm * inv_a);
+        store_voxel(id, vec4(b * water, cf.y * inv_a, cf.z * inv_a, water), cm * inv_a, c_sh * inv_a);
     } else {
-        // Conservative cold-start seed near two-stream equilibrium (speeds up deep storm convergence)
-    float init_ms = mix(0.28, 0.72, uv.z) * mix(0.45, 1.0, max0(light.y));
-    float init_sky = mix(0.32, 0.88, uv.z);
-    store_voxel(id, vec4(b, init_ms, init_sky, 1.0) * water, vec4(0.0));
+        float overcast = scatter_overcast_factor();
+        float init_ms = mix(mix(0.30, 0.80, uv.z), mix(0.48, 1.15, uv.z), overcast) * mix(0.42, 1.10, max0(light.y));
+        float init_sz = mix(0.24, 0.66, uv.z);
+        float init_sh = mix(0.08, 0.14, uv.z) * (1.0 - 0.55 * overcast);
+        store_voxel(id, vec4(b, init_ms, init_sz, 1.0) * water, vec4(0.0), vec2(init_sh) * water);
     }
 
 #else
@@ -312,12 +344,15 @@ void main() {
     vec4 self = texelFetch(SRC_SAMPLER, id, 0);
     float water = self.a;
     if (water <= 0.0) {
-        store_voxel(id, vec4(0.0), vec4(0.0));
+        store_voxel(id, vec4(0.0), vec4(0.0), vec2(0.0));
 #if CLOUD_PASS == 8
-        coarse_saved[cloud_coarse_flat_idx(id)] = uvec4(0u);
+        int flat_idx = cloud_coarse_flat_idx(id);
+        coarse_saved[flat_idx] = uvec4(0u);
+        coarse_sky_h[flat_idx] = 0u;
 #endif
         return;
     }
+    vec2 self_sh = texelFetch(SRC_SAMPLER, id + ivec3(0, 0, CLOUD_SKY_H_Z_OFFSET), 0).xy;
     float solar = self.x;
 
 #if CLOUD_PASS <= 8
@@ -340,24 +375,27 @@ void main() {
     float base_step = max(CLOUD_FINE_CELL, depth_m * 0.045);
 #endif
 
-    // Per-voxel low-discrepancy angular phase (eliminates 4x4x4 workgroup brick blotches)
     uint vhash = uint(id.x) * 73856093u ^ uint(id.y) * 19349663u ^ uint(id.z) * 83492791u;
     float a_off = (float(vhash & 63u) * (1.0 / 64.0) + 0.38196601 * float(ITER)) * tau;
     float inv_depth = 1.0 / max(depth_m, 1.0);
     float inv_z_pow = 1.0 / z_pow;
     bool lin_z = (z_pow <= 1.001);
+    float light_hl = length(light.xz);
+    vec2 light_h = (light_hl > 1e-4) ? (light.xz / light_hl) : vec2(1.0, 0.0);
 #if CLOUD_PASS > 8
     vec2 base_fc = vec2(id.xy) + 0.5;
     const float inv_fine_cell = 1.0 / CLOUD_FINE_CELL;
 #endif
 
     vec4 flux = vec4(0.0);
-    vec2 total = vec2(0.0);
+    float total_sun = 0.0;
+    vec3 total_sky = vec3(0.0); // (sky_zen, sky_fwd, sky_back)
     for (int j = 0; j < RAYS; ++j) {
         float a = float(j) * 2.39996323 + a_off;
         float z = (float(j) + 0.5) * (2.0 / float(RAYS)) - 1.0;
+        float r_xy = sqrt(max(0.0, 1.0 - z * z));
         // dir.xy = horizontal (world x, world z), dir.z = vertical (world y)
-        vec3 dir = vec3(vec2(cos(a), sin(a)) * sqrt(max(0.0, 1.0 - z * z)), z);
+        vec3 dir = vec3(vec2(cos(a), sin(a)) * r_xy, z);
         float phase = henyey_greenstein_phase_safe(dot(dir, light.xzy), SCATTER_G) / isotropic_phase;
 #if CLOUD_PASS > 8
         vec2 step_fc = dir.xy * inv_fine_cell;
@@ -365,7 +403,8 @@ void main() {
         float t = 0.0;
         float ds = base_step;
         float tr = 1.0;
-        vec2 sum = vec2(0.0);
+        float sum_sun = 0.0;
+        vec3 sum_sky = vec3(0.0);
         int exit_type = 0; // 0: steps exhausted, 1: top sky, -1: bottom ground, 2: horiz edge
         bool last_in_cloud = false;
         for (int k = 0; k < MARCH_STEPS && tr > 0.015; ++k) {
@@ -382,6 +421,7 @@ void main() {
             float hc = clamp(qh * inv_depth, 0.0, 1.0);
             float quz = lin_z ? hc : exp2(log2(max(hc, 1e-6)) * inv_z_pow);
             vec4 src, m;
+            vec2 sh;
 #if CLOUD_PASS <= 8
             vec2 qxz = world_xz + dir.xy * dist;
             vec2 cuv = (qxz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5;
@@ -389,7 +429,7 @@ void main() {
                 exit_type = 2;
                 break;
             }
-            sample_coarse_clamped(SRC_SAMPLER, vec3(cuv, quz), src, m);
+            sample_coarse_clamped(SRC_SAMPLER, vec3(cuv, quz), src, m, sh);
 #else
             vec2 fc = base_fc + step_fc * dist;
             if (all(greaterThanEqual(fc, vec2(0.0))) && all(lessThan(fc, vec2(CLOUD_FINE_SIZE.xy)))) {
@@ -398,60 +438,94 @@ void main() {
                     clamp(int(floor(quz * float(CLOUD_FINE_SIZE.z))), 0, CLOUD_FINE_SIZE.z - 1)
                 );
                 src = texelFetch(SRC_SAMPLER, c, 0);
-                m = (src.a > 1e-6) ? texelFetch(SRC_SAMPLER, c + ivec3(0, 0, 28), 0) : vec4(0.0);
+                if (src.a > 1e-6) {
+                    m = texelFetch(SRC_SAMPLER, c + ivec3(0, 0, CLOUD_MOMENT_Z_OFFSET), 0);
+                    sh = texelFetch(SRC_SAMPLER, c + ivec3(0, 0, CLOUD_SKY_H_Z_OFFSET), 0).xy;
+                } else {
+                    m = vec4(0.0);
+                    sh = vec2(0.0);
+                }
             } else {
-                // Seamless outer scattering: fine boundary rays continue into the 48 km coarse SSBO.
                 vec2 qxz = world_xz + dir.xy * dist;
                 vec2 cuv = (qxz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5;
                 if (any(lessThan(cuv, vec2(0.0))) || any(greaterThan(cuv, vec2(1.0)))) {
                     exit_type = 2;
                     break;
                 }
-                sample_coarse_ssbo_nearest(vec3(cuv, quz), src, m);
+                sample_coarse_ssbo_nearest(vec3(cuv, quz), src, m, sh);
             }
 #endif
             last_in_cloud = (src.a > 1e-4);
             if (src.a > 1e-6) {
                 float stop = exp(-src.a * transport * ds);
-                vec2 source = vec2(src.x * phase + src.y, src.z);
-                source += vec2(dot(dir, m.xyz), dir.z * m.w);
-                source = vec2(max0(source.x), clamp(source.y, 0.0, src.a));
-                sum += (tr * (1.0 - stop)) * (source / src.a);
+                float inv_sa = 1.0 / src.a;
+                float sun_s = max0(src.x * phase + src.y + dot(dir, m.xyz)) * inv_sa;
+                vec3 sky_raw = max0(vec3(src.z, sh.x, sh.y));
+                float sky_sum = sky_raw.x + sky_raw.y + sky_raw.z;
+                float sky_dir = clamp(sky_sum + dir.z * m.w, 0.0, src.a);
+                vec3 sky_s = (sky_sum > 1e-6) ? (sky_raw * (sky_dir / sky_sum) * inv_sa) : vec3(0.0);
+                float step_w = tr * (1.0 - stop);
+                sum_sun += step_w * sun_s;
+                sum_sky += step_w * sky_s;
                 tr *= stop;
             }
             t += ds;
             ds *= STEP_GROWTH;
         }
         if (tr > 1e-4) {
+            // Exact partition-of-unity 3-lobe sky escape weights matching atmosphere_cloud_sky_lobes:
+            // bz (zenith) + bf (solar horizon) + bb (anti-solar horizon) == 1.0
+            float bz = z * z;
+            float bh = 1.0 - bz;
+            vec2 dh = (r_xy > 1e-4) ? (dir.xy / r_xy) : light_h;
+            float bf = bh * smoothstep(-0.25, 0.25, dot(dh, light_h));
+            vec3 sky_lobe = vec3(bz, bf, bh - bf);
+
             if (exit_type == 1) {
-                // Ray escaped cleanly through the top of the cloud shell into upper sky
-                sum.y += tr;
+                sum_sky += tr * sky_lobe;
             } else if (exit_type == -1) {
-                // Ray escaped cleanly through the cloud base toward ground / bright horizon sky
-                sum.y += tr * smoothstep(-0.12, 0.12, z);
+                sum_sky += tr * smoothstep(-0.08, 0.08, z) * sky_lobe;
             } else {
-                // Only apply diffusion closure when the ray actually terminated inside cloud matter;
-                // rays ending in open clear air between broken cumulus clouds escape cleanly to sky/ground.
                 float sky_wrap = smoothstep(-0.04, 0.04, z);
                 if (!last_in_cloud) {
-                    sum.y += tr * sky_wrap;
+                    sum_sky += tr * sky_wrap * sky_lobe;
                 } else {
-                    vec2 self_src = vec2(self.x * phase + self.y, self.z) / max(water, 1e-6);
-                    float closure_w = (exit_type == 0) ? 0.98 : 0.92;
-                    sum += tr * mix(vec2(0.0, sky_wrap), self_src, closure_w);
+                    float inv_w = 1.0 / max(water, 1e-6);
+                    float self_sun = max0(self.x * phase + self.y) * inv_w;
+                    vec3 self_sky = max0(vec3(self.z, self_sh.x, self_sh.y)) * inv_w;
+                    float closure_w = (exit_type == 0) ? 0.96 : 0.92;
+                    sum_sun += tr * closure_w * self_sun;
+                    sum_sky += tr * mix(sky_wrap * sky_lobe, self_sky, closure_w);
                 }
             }
         }
-        total += sum;
-        flux += vec4(dir * sum.x, z * sum.y);
+        total_sun += sum_sun;
+        total_sky += sum_sky;
+        flux += vec4(dir * sum_sun, z * (sum_sky.x + sum_sky.y + sum_sky.z));
     }
 
-    vec4 out_f = vec4(solar, water * total / float(RAYS), water);
-    vec4 out_m = 3.0 * SCATTER_G * water * flux / float(RAYS);
-    store_voxel(id, out_f, out_m);
+    float inv_rays = 1.0 / float(RAYS);
+    vec4 out_f = vec4(solar, water * total_sun * inv_rays, water * total_sky.x * inv_rays, water);
+    vec4 out_m = 3.0 * SCATTER_G * water * flux * inv_rays;
+    vec2 out_sh = water * total_sky.yz * inv_rays;
+
+    // Exact P1 realizability bound (|m| <= 0.95 * E0): guarantees non-negative directional
+    // radiance everywhere on the sphere so max0() never clips negative lobes or creates energy
+    // across warm-start iterations in deep storms.
+    float m_sun_len = length(out_m.xyz);
+    float m_sun_cap = 0.95 * out_f.y;
+    if (m_sun_len > m_sun_cap) {
+        out_m.xyz *= m_sun_cap / max(m_sun_len, 1e-6);
+    }
+    float sky_cap = 0.95 * (out_f.z + out_sh.x + out_sh.y);
+    out_m.w = clamp(out_m.w, -sky_cap, sky_cap);
+
+    store_voxel(id, out_f, out_m, out_sh);
 
 #if CLOUD_PASS == 8
-    coarse_saved[cloud_coarse_flat_idx(id)] = cloud_pack_fm(out_f, out_m);
+    int flat_idx = cloud_coarse_flat_idx(id);
+    coarse_saved[flat_idx] = cloud_pack_fm(out_f, out_m);
+    coarse_sky_h[flat_idx] = packHalf2x16(out_sh);
 #endif
 #endif
 }
