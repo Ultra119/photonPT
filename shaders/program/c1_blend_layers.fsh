@@ -43,13 +43,12 @@ flat in OverworldFogParameters fog_params;
 // ------------
 
 uniform sampler2D noisetex;
+uniform sampler3D stbn_tex;
 
 uniform sampler2D colortex0; // scene color
 uniform sampler2D colortex3; // refraction data
 uniform sampler2D colortex4; // sky map
 uniform sampler2D colortex5; // scene history
-uniform sampler2D colortex6; // volumetric fog scattering
-uniform sampler2D colortex7; // volumetric fog transmittance
 uniform sampler2D colortex11; // clouds history
 uniform sampler2D colortex12; // clouds data
 uniform sampler2D colortex13; // rendered translucent layer
@@ -121,6 +120,9 @@ uniform float time_midnight;
 #define TEMPORAL_REPROJECTION
 
 #include "/include/fog/simple_fog.glsl"
+#ifdef VL
+#include "/include/fog/froxel_fog.glsl"
+#endif
 #include "/include/misc/lightning_flash.glsl"
 #include "/include/misc/lod_mod_support.glsl"
 #include "/include/misc/material_masks.glsl"
@@ -146,14 +148,116 @@ uniform mat4 shadowModelViewInverse;
 #include "/include/misc/distant_water.glsl"
 #endif
 
+#if defined VL
+// Sample 3D froxel fog up to min(linear_z, z_far) and seamlessly stitch
+// analytic far-field fog beyond z_far out to far / lod_render_distance / sky.
+void sample_froxel_fog_with_far(
+    vec2 coord,
+    float linear_z,
+    float ray_dist,
+    float neg_view_dir_z,
+    vec3 direction_world,
+    bool is_sky,
+    float z_far,
+    float z_dither,
+    bool use_trilinear,
+    out vec3 out_transmittance,
+    out vec3 out_scattering
+) {
+    float froxel_z = is_sky ? z_far : min(linear_z, z_far);
+    froxel_sample_integrated(
+        coord,
+        froxel_z,
+        z_far,
+        z_dither,
+        use_trilinear,
+        out_scattering,
+        out_transmittance
+    );
+
+    if (isEyeInWater != 0 || (!is_sky && linear_z <= z_far)) {
+        return;
+    }
+
+    float inv_neg_vz = rcp(max(neg_view_dir_z, 1e-4));
+    float d_frox_far = z_far * inv_neg_vz;
+
 #if defined WORLD_OVERWORLD
-// Split the existing air integral at the effective cloud depth. Estimate
-// only the extinction in front, preserving the sampled light shafts. Light
-// from farther fog crosses the cloud, whereas cloud light traverses only
-// the near part of the fog. No inverse of cloud transmission is needed.
+#ifdef LOD_MOD_ACTIVE
+    float fog_end = float(lod_render_distance);
+#else
+    float fog_end = far;
+#endif
+    float d_end = is_sky ? fog_end : min(ray_dist, fog_end);
+    if (d_end > d_frox_far + 0.01) {
+        vec3 eye_world = gbufferModelViewInverse[3].xyz + cameraPosition;
+        vec3 p_start = eye_world + direction_world * d_frox_far;
+        vec3 p_end = eye_world + direction_world * d_end;
+#ifdef CLOUD_SHADOWS
+        vec3 mid_scene = gbufferModelViewInverse[3].xyz
+            + direction_world * (0.5 * (d_frox_far + d_end));
+        float far_cloud_shadow = get_cloud_shadows_fast(colortex8, mid_scene);
+#else
+        const float far_cloud_shadow = 1.0;
+#endif
+        mat2x3 far_fog = air_fog_analytic(
+            p_start,
+            p_end,
+            false,
+            eye_skylight,
+            far_cloud_shadow
+        );
+        out_scattering += out_transmittance * far_fog[0];
+        out_transmittance *= far_fog[1];
+    }
+#elif defined WORLD_NETHER
+    float d_end = is_sky ? far : min(ray_dist, far);
+    if (d_end > d_frox_far + 0.01) {
+        float far_len = d_end - d_frox_far;
+        float nether_ext = 0.0055 * NETHER_FOG_INTENSITY;
+        vec3 far_trans = vec3(exp(-nether_ext * far_len));
+        vec3 far_scat = ambient_color * (0.82 * (vec3(1.0) - far_trans))
+            * clamp01(1.0 - blindness - darknessFactor);
+        out_scattering += out_transmittance * far_scat;
+        out_transmittance *= far_trans;
+    }
+#elif defined WORLD_END
+    float d_end = is_sky ? far : min(ray_dist, far);
+    if (d_end > d_frox_far + 0.01) {
+        float far_len = d_end - d_frox_far;
+        float y_mid = cameraPosition.y + direction_world.y * (0.5 * (d_frox_far + d_end));
+        float dens = exp2(min((y_mid - 64.0) * (-1.0 / 7.0), 0.0))
+            * linear_step(0.0, 64.0, y_mid);
+        const vec3 end_color = from_srgb(vec3(0.75, 0.33, 1.00));
+        const vec3 ext_coeff = (exp2(-end_color) + vec3(1.0)) * (0.01 * 0.75);
+        vec3 far_trans = exp(-ext_coeff * (dens * far_len));
+        vec3 far_scat = ambient_color * (0.65 * (vec3(1.0) - far_trans));
+        out_scattering += out_transmittance * far_scat;
+        out_transmittance *= far_trans;
+    }
+#endif
+}
+#endif
+
+#if defined WORLD_OVERWORLD
+// Split the air integral at the effective cloud depth. With froxels (VL),
+// read the exact volume integral at cloud_distance; otherwise use analytic
+// airmass estimation.
 vec3 blend_air_and_cloud(
-    vec3 scene, vec3 fog_light, vec3 fog_transmission,
-    vec4 cloud, float cloud_distance, vec3 direction
+    vec3 scene,
+    vec3 fog_light,
+    vec3 fog_transmission,
+    vec4 cloud,
+    float cloud_distance,
+    vec3 direction
+#ifdef VL
+    ,
+    vec2 coord,
+    float neg_view_dir_z,
+    float z_far,
+    float z_dither,
+    bool use_trilinear
+#endif
 ) {
     vec3 result = scene * fog_transmission + fog_light;
 #ifdef LOD_MOD_ACTIVE
@@ -162,12 +266,31 @@ vec3 blend_air_and_cloud(
     float fog_range = far;
 #endif
     if (cloud.a < 1.0 && cloud_distance < fog_range && isEyeInWater == 0) {
+#ifdef VL
+        vec3 cloud_trans, cloud_scat;
+        sample_froxel_fog_with_far(
+            coord,
+            cloud_distance * neg_view_dir_z,
+            cloud_distance,
+            neg_view_dir_z,
+            direction,
+            false,
+            z_far,
+            z_dither,
+            use_trilinear,
+            cloud_trans,
+            cloud_scat
+        );
+        result += cloud.rgb * max0(cloud_trans - fog_transmission)
+            - (1.0 - cloud.a) * max0(fog_light - cloud_scat);
+#else
         vec2 mass = air_fog_analytic_airmass(cameraPosition, direction, cloud_distance);
         vec3 front = exp(-fog_params.rayleigh_scattering_coeff * mass.x
                          -fog_params.mie_extinction_coeff * mass.y);
         vec3 difference = max0(front - fog_transmission);
         vec3 behind = difference / max(1.0 - fog_transmission, eps);
         result += cloud.rgb * difference - (1.0 - cloud.a) * behind * fog_light;
+#endif
     }
     return result;
 }
@@ -193,6 +316,13 @@ vec3 blend_layers_with_fog(
     bool is_sky,
     bool front_is_hand,
     bool back_is_hand
+#ifdef VL
+    ,
+    vec3 front_fog_trans,
+    vec3 front_fog_scat,
+    vec3 back_fog_trans,
+    vec3 back_fog_scat
+#endif
 ) {
     if (back_is_hand) {
         if (is_translucent) {
@@ -204,10 +334,18 @@ vec3 blend_layers_with_fog(
             + translucent_color.rgb;
     }
 
-    // Apply analytic air fog behind translucents (skip when looking into water).
+    // Apply air/volumetric fog behind translucents (skip when looking into water).
 
-#if defined WORLD_OVERWORLD
     if (is_translucent && !(is_water_surface && isEyeInWater != 1)) {
+#ifdef VL
+        // Exact optical segment (front -> back) from the 3D froxel volume
+        vec3 inv_front_t = rcp(max(front_fog_trans, vec3(1e-4)));
+        vec3 seg_trans = clamp01(back_fog_trans * inv_front_t);
+        vec3 seg_scat = max0(back_fog_scat - front_fog_scat) * inv_front_t;
+
+        background_color = background_color * seg_trans
+            + foreground_transmittance * seg_scat;
+#elif defined WORLD_OVERWORLD
 #ifdef CLOUD_SHADOWS
         vec3 fog_mid_scene = is_sky
             ? (front_position_world - cameraPosition)
@@ -227,8 +365,8 @@ vec3 blend_layers_with_fog(
 
         background_color = background_color * analytic_fog[1]
             + foreground_transmittance * analytic_fog[0];
-    }
 #endif
+    }
 
     if (is_translucent && glass_filter_data.a > 0.5) {
         // Physical optical filter for stained glass. The marker now lives in
@@ -247,70 +385,6 @@ vec3 blend_layers_with_fog(
     return background_color * (1.0 - translucent_color.a)
         + translucent_color.rgb;
 }
-
-#if defined VL
-// Depth-aware 3x3 bilateral upsample for half-res VL fog (colortex6/7).
-void sample_vl_bilateral(
-    vec2 coord,
-    float center_guide,
-    bool center_is_sky,
-    out vec3 out_transmittance,
-    out vec3 out_scattering
-) {
-    ivec2 vl_size = textureSize(colortex6, 0);
-    ivec2 vl_max = vl_size - 1;
-    vec2 vl_pos = coord * vec2(vl_size) - 0.5;
-    ivec2 center = clamp(ivec2(floor(vl_pos + 0.5)), ivec2(0), vl_max);
-
-    vec3 trans_sum = vec3(0.0);
-    vec3 scat_sum = vec3(0.0);
-    float weight_sum = 0.0;
-
-    float best_diff = 1e6;
-    vec3 best_trans = vec3(1.0);
-    vec3 best_scat = vec3(0.0);
-
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            ivec2 tap = clamp(center + ivec2(dx, dy), ivec2(0), vl_max);
-            vec4 t6 = texelFetch(colortex6, tap, 0);
-            vec3 t7 = texelFetch(colortex7, tap, 0).rgb;
-            float tap_guide = t6.a;
-            bool tap_is_sky = tap_guide > 0.995;
-
-            float diff = abs(tap_guide - center_guide);
-            if (diff < best_diff) {
-                best_diff = diff;
-                best_trans = t6.rgb;
-                best_scat = t7;
-            }
-
-            vec2 delta = vec2(tap) - vl_pos;
-            float w_spatial = exp(-0.75 * dot(delta, delta));
-            float w_depth;
-            if (center_is_sky) {
-                w_depth = tap_is_sky ? 1.0 : 0.0;
-            } else {
-                w_depth = tap_is_sky ? 0.0 : exp(-diff * diff * 1600.0);
-            }
-
-            float w = w_spatial * w_depth;
-            trans_sum += t6.rgb * w;
-            scat_sum += t7 * w;
-            weight_sum += w;
-        }
-    }
-
-    if (weight_sum > 1e-4) {
-        float inv_w = rcp(weight_sum);
-        out_transmittance = trans_sum * inv_w;
-        out_scattering = scat_sum * inv_w;
-    } else {
-        out_transmittance = best_trans;
-        out_scattering = best_scat;
-    }
-}
-#endif
 
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
@@ -384,14 +458,54 @@ void main() {
 
 #if defined VL
     bool front_is_sky = front_depth == 1.0 && !front_is_lod_terrain;
-    float front_vl_dist = length(front_position_view);
-    float front_vl_guide = front_is_sky
-        ? 1.0
-        : min(front_vl_dist / (front_vl_dist + 64.0), 0.99);
+    float froxel_z_far = froxel_current_max_dist(far, isEyeInWater);
+    float front_linear_z = max0(-front_position_view.z);
+    float neg_view_dir_z = max(front_linear_z * rcp(max(length(front_position_view), 1e-4)), 1e-4);
+    float z_dither = texelFetch(
+        stbn_tex,
+        ivec3(texel & 63, frameCounter & 63),
+        0
+    ).r;
+#ifdef TAA
+    bool froxel_use_trilinear = still_sky || (RTGI_ADAPT_STRENGTH <= 0.0);
+#else
+    const bool froxel_use_trilinear = true;
+#endif
+
     vec3 fog_transmittance, fog_scattering;
-    sample_vl_bilateral(
-        uv, front_vl_guide, front_is_sky, fog_transmittance, fog_scattering
+    sample_froxel_fog_with_far(
+        uv,
+        front_linear_z,
+        view_distance,
+        neg_view_dir_z,
+        direction_world,
+        front_is_sky,
+        froxel_z_far,
+        z_dither,
+        froxel_use_trilinear,
+        fog_transmittance,
+        fog_scattering
     );
+
+    vec3 back_fog_trans = fog_transmittance;
+    vec3 back_fog_scat = fog_scattering;
+    if (is_translucent && !(is_water_surface && isEyeInWater != 1) && !back_is_hand) {
+        float back_linear_z = max0(-back_position_view.z);
+        float back_ray_dist = length(back_position_view);
+        sample_froxel_fog_with_far(
+            uv,
+            back_linear_z,
+            back_ray_dist,
+            neg_view_dir_z,
+            direction_world,
+            is_sky,
+            froxel_z_far,
+            z_dither,
+            froxel_use_trilinear,
+            back_fog_trans,
+            back_fog_scat
+        );
+    }
 #endif
 
     // Refraction
@@ -477,7 +591,6 @@ void main() {
         translucent_color.rgb *= foreground.a;
     }
 #endif
-    vec3 original_color = fragment_color;
 
     // Draw LoD water
 
@@ -587,17 +700,14 @@ void main() {
         is_sky,
         front_is_hand,
         back_is_hand
-    );
-
-    // Border fog
-
-#ifdef BORDER_FOG
-    fragment_color = mix(
-        original_color,
-        fragment_color,
-        border_fog(front_position_scene, direction_world)
-    );
+#ifdef VL
+        ,
+        fog_transmittance,
+        fog_scattering,
+        back_fog_trans,
+        back_fog_scat
 #endif
+    );
 
     fragment_color += foreground.rgb;
 
@@ -608,8 +718,17 @@ void main() {
 
 #if defined WORLD_OVERWORLD
     fragment_color = blend_air_and_cloud(
-        fragment_color, fog_scattering, fog_transmittance,
-        foreground, cloud_distance, direction_world
+        fragment_color,
+        fog_scattering,
+        fog_transmittance,
+        foreground,
+        cloud_distance,
+        direction_world,
+        uv,
+        neg_view_dir_z,
+        froxel_z_far,
+        z_dither,
+        froxel_use_trilinear
     );
 #else
     fragment_color = fragment_color * fog_transmittance + fog_scattering;
@@ -706,6 +825,9 @@ void main() {
 
 #ifdef BLOOMY_FOG
 #if defined WORLD_NETHER
+#ifdef VL
+    bloomy_fog = bloomy_fog * 0.33 + 0.67;
+#else
     bloomy_fog
         = spherical_fog(
               view_distance,
@@ -713,6 +835,7 @@ void main() {
               nether_bloomy_fog_density
           ) * 0.33
         + 0.67;
+#endif
 #elif defined WORLD_END
     bloomy_fog = bloomy_fog * 0.5 + 0.5;
 #endif

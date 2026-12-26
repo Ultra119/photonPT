@@ -40,39 +40,22 @@ float spherical_fog(
     return exp2(-fog_density * max0(view_dist - fog_start_distance));
 }
 
-float border_fog(vec3 scene_pos, vec3 world_dir) {
-#ifndef LOD_MOD_ACTIVE
-    float fog = cubic_length(scene_pos.xz) / far;
-    fog = exp2(-8.0 * sqr(pow8(fog)));
-    float vertical_cutoff_distance = far;
-#else
-    float fog = length(scene_pos.xz) / float(lod_render_distance);
-    float fog2 = sqr(fog);
-    fog = exp2(-6.5 * fog2 * fog2 * fog2);
-#endif
-
-#ifndef LOD_MOD_ACTIVE
-    float vertical_cutoff = linear_step(-vertical_cutoff_distance, -vertical_cutoff_distance + 16.0, scene_pos.y);
-    fog *= vertical_cutoff;
-#endif
-
-    return fog;
-}
-
 vec4 common_fog(float view_dist, const bool sky) {
     vec4 fog = vec4(vec3(0.0), 1.0);
 
 #if defined WORLD_OVERWORLD && defined CAVE_FOG
-    float cave_fog = spherical_fog(
-        view_dist,
-        cave_fog_start,
-        cave_fog_density * biome_cave * float(!sky && isEyeInWater == 0)
-    );
-    vec3 cave_fog_color = cave_fog_tint
-        * (0.008 * CAVE_LIGHTING_I * (1.0 - 0.7 * darknessFactor)
-           + 0.004 * nightVision);
-    fog.rgb += cave_fog_color - cave_fog_color * cave_fog;
-    fog.a *= cave_fog;
+    if (biome_cave > eps && !sky && isEyeInWater == 0) {
+        float cave_fog = spherical_fog(
+            view_dist,
+            cave_fog_start,
+            cave_fog_density * biome_cave
+        );
+        vec3 cave_fog_color = cave_fog_tint
+            * (0.008 * CAVE_LIGHTING_I * (1.0 - 0.7 * darknessFactor)
+               + 0.004 * nightVision);
+        fog.rgb += cave_fog_color - cave_fog_color * cave_fog;
+        fog.a *= cave_fog;
+    }
 #endif
 
     // Lava fog
@@ -115,54 +98,12 @@ vec4 common_fog(float view_dist, const bool sky) {
         darknessFactor
     );
 
-#if defined WORLD_NETHER
+#if defined WORLD_NETHER && !defined VL
     // Nether fog
     float nether_fog
         = spherical_fog(view_dist, nether_fog_start, nether_fog_density);
     fog.rgb += ambient_color - ambient_color * nether_fog;
     fog.a *= nether_fog;
-#endif
-
-    return fog;
-}
-
-// Calculates the alpha component only
-float common_fog_alpha(float view_dist, bool sky) {
-    float fog = 1.0;
-
-    // Lava fog
-    fog *= spherical_fog(
-        view_dist,
-        lava_fog_start,
-        lava_fog_density * float(isEyeInWater == 2)
-    );
-
-    // Powdered snow fog
-    fog *= spherical_fog(
-        view_dist,
-        snow_fog_start,
-        snow_fog_density * float(isEyeInWater == 3)
-    );
-
-    // Blindness fog
-    fog *= spherical_fog(
-        view_dist,
-        blindness_fog_start,
-        blindness * blindness_fog_density
-    );
-
-#if defined WORLD_OVERWORLD && defined CAVE_FOG
-    // Cave fog
-    fog *= spherical_fog(
-        view_dist,
-        cave_fog_start,
-        cave_fog_density * biome_cave * float(!sky && isEyeInWater == 0)
-    ); // Cave fog
-#endif
-
-#if defined WORLD_NETHER
-    // Nether fog
-    fog *= spherical_fog(view_dist, nether_fog_start, nether_fog_density);
 #endif
 
     return fog;

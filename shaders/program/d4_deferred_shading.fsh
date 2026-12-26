@@ -56,7 +56,6 @@ uniform sampler2D colortex3; // OF damage overlay, armor glint
 uniform sampler2D colortex4; // sky map
 uniform sampler2D colortex5; // previous frame color
 uniform sampler2D colortex6; // ambient lighting data
-uniform sampler2D colortex7; // previous frame fog scattering
 uniform sampler2D colortex11; // clouds history
 uniform sampler2D colortex12; // clouds data
 
@@ -606,40 +605,6 @@ void main() {
         // Apply fog
 
         float view_distance = length(position_view);
-
-#ifdef BORDER_FOG
-        float border_fog = border_fog(position_scene, direction_world);
-        if (border_fog < 0.9999) {
-#if defined WORLD_OVERWORLD
-            vec3 atmosphere = atmosphere_scattering(
-                direction_world,
-                sun_color,
-                sun_dir,
-                moon_color,
-                moon_dir,
-                /* use_klein_nishina_phase */ true
-            );
-            vec3 border_fog_color
-                = sky_with_horizon_haze(direction_world, atmosphere, sky_overcast)
-                * (1.0 - biome_cave);
-            // Terrain masks the checkerboard ray. In a wet night use the
-            // clouded sky in that direction as the upper bound for border
-            // fog, instead of letting the clear moonlit LUT outline trees.
-            float wet_night = rainStrength * (1.0 - smoothstep(-0.18, 0.0, sun_dir.y));
-            if (wet_night > 0.0 && clouds_apparent_distance >= view_distance) {
-                vec3 backdrop = max0(textureLod(colortex4, project_sky(direction_world), 0.0).rgb);
-                vec3 limit = min(border_fog_color, backdrop * (1.0 - biome_cave));
-                float grey = dot(limit, luminance_weights_rec2020);
-                border_fog_color = mix(border_fog_color, mix(limit, vec3(grey), 0.45) * 0.84, wet_night);
-            }
-#else
-            vec3 border_fog_color
-                = texture(colortex4, project_sky(direction_world)).rgb;
-#endif
-
-            fragment_color = mix(border_fog_color, fragment_color, border_fog);
-        }
-#endif
 
         vec4 fog = common_fog(view_distance, false);
         fragment_color = fragment_color * fog.a + fog.rgb;

@@ -2,6 +2,7 @@
 #include "/include/global.glsl"
 
 #define NO_SHADOW_MAP
+#define FROXEL_NO_SSBO
 
 #ifdef HANDHELD_LIGHTING
 #undef HANDHELD_LIGHTING

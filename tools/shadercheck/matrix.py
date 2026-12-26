@@ -2,7 +2,7 @@
 import subprocess, itertools, pathlib
 CHECK=str(pathlib.Path(__file__).resolve().parent/'check.py')
 FILES=[
-'/world0/composite.fsh','/world0/composite1.fsh','/world0/composite3.fsh','/world0/deferred3.fsh','/world0/deferred4.fsh','/world0/final.fsh',
+'/world0/composite1.fsh','/world0/composite3.fsh','/world0/deferred3.fsh','/world0/deferred4.fsh','/world0/final.fsh',
 '/world0/gbuffers_terrain.fsh','/world0/gbuffers_terrain_solid.fsh','/world0/gbuffers_block.fsh','/world0/gbuffers_entities.fsh','/world0/gbuffers_hand.fsh','/world0/gbuffers_particles.fsh','/world0/gbuffers_spidereyes.fsh','/world0/gbuffers_beaconbeam.fsh',
 '/world0/gbuffers_water.fsh','/world0/gbuffers_block_translucent.fsh','/world0/gbuffers_entities_translucent.fsh','/world0/gbuffers_hand_water.fsh','/world0/gbuffers_lightning.fsh','/world0/gbuffers_particles_translucent.fsh','/world0/gbuffers_textured.fsh',
 '/world0/shadow.fsh','/world0/shadow_block.fsh','/world0/shadow_cutout.fsh','/world0/shadow_entities.fsh','/world0/shadow_solid.fsh','/world0/shadow_water.fsh',

@@ -47,7 +47,6 @@ uniform sampler2D noisetex;
 
 uniform sampler2D colortex4; // Sky map, lighting colors
 uniform sampler2D colortex5; // Scene history
-uniform sampler2D colortex7; // Volumetric fog scattering
 
 #ifdef CLOUD_SHADOWS
 uniform sampler2D colortex8; // Cloud shadow map
@@ -267,7 +266,6 @@ void main() {
 
     // Apply fog and premultiply for ONE / ONE_MINUS_SRC_ALPHA blending
 
-    fragment_color.a *= border_fog(scene_pos, world_dir);
     vec4 fog = common_fog(length(scene_pos), false);
     fragment_color.rgb
         = (fragment_color.rgb * fog.a + fog.rgb) * fragment_color.a;
