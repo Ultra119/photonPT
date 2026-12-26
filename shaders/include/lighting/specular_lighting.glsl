@@ -278,17 +278,6 @@ vec3 trace_specular_ray(
     const vec3 hit_pos = vec3(0.0);
 #endif
 
-    vec3 fallback_reflection;
-    if (underwater_tir) {
-        fallback_reflection = get_underwater_reflection_fallback(ray_dir, skylight);
-    } else {
-#ifdef SKY_REFLECTIONS
-        fallback_reflection = get_sky_reflection(ray_dir, skylight);
-#else
-        fallback_reflection = vec3(0.0);
-#endif
-    }
-
     if (hit) {
         float border_attenuation_factor
             = mix(0.01, eps, pow4(clamp01(1.0 - gbufferModelViewInverse[2].y)));
@@ -307,29 +296,34 @@ vec3 trace_specular_ray(
 
         vec2 hit_uv_prev
             = reproject_scene_space(hit_pos_scene, false, false).xy;
-        if (clamp01(hit_uv_prev) != hit_uv_prev) {
-            return fallback_reflection;
+        bool valid_hit = (clamp01(hit_uv_prev) == hit_uv_prev);
+        vec3 reflection = vec3(0.0);
+        if (valid_hit) {
+            reflection = textureLod(colortex5, hit_uv_prev, mip_level).rgb;
+            if (any(isnan(reflection)) || any(isinf(reflection))) {
+                valid_hit = false;
+            } else {
+                reflection = max0(reflection);
+            }
         }
 
-        vec3 reflection = textureLod(colortex5, hit_uv_prev, mip_level).rgb;
-        if (any(isnan(reflection)) || any(isinf(reflection))) {
-            return fallback_reflection;
-        }
-        reflection = max0(reflection);
+        if (valid_hit) {
+            if (underwater_tir) {
+                vec3 fallback_reflection = get_underwater_reflection_fallback(ray_dir, skylight);
+                // Reflected ray stays underwater: keep underwater scene shading
+                // from colortex5 (no air analytic fog) and gently attenuate extra
+                // reflected water path toward the deep-water fallback.
+                const vec3 uw_extinction = vec3(
+                    WATER_ABSORPTION_R_UNDERWATER,
+                    WATER_ABSORPTION_G_UNDERWATER,
+                    WATER_ABSORPTION_B_UNDERWATER
+                ) * rec709_to_working_color + vec3(WATER_SCATTERING_UNDERWATER);
+                float reflect_dist = distance(world_pos, hit_pos_scene + cameraPosition);
+                vec3 extra_trans = exp(-uw_extinction * min(reflect_dist * 0.20, 12.0));
+                reflection = mix(fallback_reflection, reflection, extra_trans);
+                return mix(fallback_reflection, reflection, border_attenuation);
+            }
 
-        if (underwater_tir) {
-            // Reflected ray stays underwater: keep underwater scene shading
-            // from colortex5 (no air analytic fog) and gently attenuate extra
-            // reflected water path toward the deep-water fallback.
-            const vec3 uw_extinction = vec3(
-                WATER_ABSORPTION_R_UNDERWATER,
-                WATER_ABSORPTION_G_UNDERWATER,
-                WATER_ABSORPTION_B_UNDERWATER
-            ) * rec709_to_working_color + vec3(WATER_SCATTERING_UNDERWATER);
-            float reflect_dist = distance(world_pos, hit_pos_scene + cameraPosition);
-            vec3 extra_trans = exp(-uw_extinction * min(reflect_dist * 0.20, 12.0));
-            reflection = mix(fallback_reflection, reflection, extra_trans);
-        } else {
 #if defined VL && !defined FROXEL_NO_SSBO && (__VERSION__ >= 430)
             vec3 hit_pos_prev_view = (
                 gbufferPreviousModelView
@@ -349,7 +343,7 @@ vec3 trace_specular_ray(
             // Assumption is that if there is a hit and the hit object is vaguely in
             // the direction of the sun then the fog would be shadowed by the hit
             // object
-            float fog_shadow = hit ? 1.0 - sqr(max0(dot(light_dir, ray_dir))) : 1.0;
+            float fog_shadow = 1.0 - sqr(max0(dot(light_dir, ray_dir)));
 #else
             float fog_shadow = 1.0;
 #endif
@@ -372,12 +366,26 @@ vec3 trace_specular_ray(
             reflection = max0(reflection - fog_scattering_previous);
             reflection = reflection * analytic_fog[1] + analytic_fog[0];
 #endif
+            if (border_attenuation >= 1.0 - eps) {
+                return reflection;
+            }
+#ifdef SKY_REFLECTIONS
+            vec3 fallback_reflection = get_sky_reflection(ray_dir, skylight);
+#else
+            vec3 fallback_reflection = vec3(0.0);
+#endif
+            return mix(fallback_reflection, reflection, border_attenuation);
         }
-
-        return mix(fallback_reflection, reflection, border_attenuation);
-    } else {
-        return fallback_reflection;
     }
+
+    if (underwater_tir) {
+        return get_underwater_reflection_fallback(ray_dir, skylight);
+    }
+#ifdef SKY_REFLECTIONS
+    return get_sky_reflection(ray_dir, skylight);
+#else
+    return vec3(0.0);
+#endif
 }
 
 vec3 get_specular_reflections(
@@ -436,19 +444,6 @@ vec3 get_specular_reflections(
                 continue;
             }
 
-            vec3 radiance = trace_specular_ray(
-                screen_pos,
-                view_pos,
-                world_pos,
-                ray_dir,
-                dither,
-                skylight,
-                SSR_INTERSECTION_STEPS_ROUGH,
-                SSR_REFINEMENT_STEPS,
-                mip_level,
-                false
-            );
-
             float NoV = max(1e-2, dot(normal, -world_dir));
             float MoV = max(1e-2, dot(microfacet_normal, -world_dir));
 
@@ -463,8 +458,22 @@ vec3 get_specular_reflections(
 
             float v1 = v1_smith_ggx(NoV, alpha_squared);
             float v2 = v2_smith_ggx(NoL, NoV, alpha_squared);
+            vec3 sample_weight = fresnel * (2.0 * NoL * v2 / v1);
 
-            reflection += radiance * fresnel * (2.0 * NoL * v2 / v1);
+            vec3 radiance = trace_specular_ray(
+                screen_pos,
+                view_pos,
+                world_pos,
+                ray_dir,
+                dither,
+                skylight,
+                SSR_INTERSECTION_STEPS_ROUGH,
+                SSR_REFINEMENT_STEPS,
+                mip_level,
+                false
+            );
+
+            reflection += radiance * sample_weight;
         }
 
         reflection *= albedo_tint * rcp(float(SSR_RAY_COUNT));

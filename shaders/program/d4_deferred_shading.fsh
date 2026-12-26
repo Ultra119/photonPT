@@ -239,10 +239,6 @@ void main() {
 
     float depth = texelFetch(combined_depth_tex, texel, 0).x;
     vec4 gbuffer_data_0 = texelFetch(colortex1, texel, 0);
-#if defined NORMAL_MAPPING || defined SPECULAR_MAPPING
-    vec4 gbuffer_data_1 = texelFetch(colortex2, texel, 0);
-#endif
-    vec4 overlays = texelFetch(colortex3, texel, 0);
 
     RtgiOpaqueDepth surface = rtgi_opaque_depth(texel);
     bool is_hand = surface.kind == rtgi_hand;
@@ -265,20 +261,15 @@ void main() {
     vec2 jitter = rtgi_raster_jitter(taa_offset, full_size);
     vec3 position_view = rtgi_opaque_view_pos(surface, gl_FragCoord.xy, full_size, jitter);
     vec3 position_scene = view_to_scene_space(position_view);
-    vec3 position_world = position_scene + cameraPosition;
     vec3 direction_world
         = normalize(position_scene - gbufferModelViewInverse[3].xyz);
 
-#if defined WORLD_OVERWORLD
-    // Read clouds/aurora/crepuscular rays
-
-    float clouds_apparent_distance;
-    vec4 clouds_and_aurora
-        = read_clouds_and_aurora(uv, clouds_apparent_distance);
-#endif
-
     if (is_sky) {
 #if defined WORLD_OVERWORLD
+        float clouds_apparent_distance;
+        vec4 clouds_and_aurora
+            = read_clouds_and_aurora(uv, clouds_apparent_distance);
+
         vec3 sky_dir = direction_world;
 #ifdef TAA
         // Match the stable cloud ray, retaining subpixel sampling at the
@@ -346,6 +337,45 @@ void main() {
         vec3 flat_normal = decode_unit_vector(data[2]);
         vec2 light_levels = data[3];
 
+        // Cloud shadows
+
+#if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
+        float cloud_shadows = get_cloud_shadows(colortex8, position_scene);
+#else
+        const float cloud_shadows = 1.0;
+#endif
+
+        // Run RT AO and RTGI upsample before material decoding, rain puddles,
+        // and specular setup so material/normal/gbuffer_data_1/overlays live
+        // ranges do not overlap with the AO/RTGI loops.
+        float ao = sample_rt_ao(texel, full_size, jitter, position_view, flat_normal, surface.kind);
+
+#if (defined WORLD_OVERWORLD || defined WORLD_END) && defined SHADOW_PCF
+        vec3 shadows = vec3(0.0);
+        float shadow_distance_fade = 1.0;
+        float sss_depth = 0.0;
+        bool has_direct_light = (cloud_shadows * max_of(light_color)) > 1e-4;
+        if (has_direct_light) {
+            vec4 denoised_shadow = shadow_load_output(texel, full_size);
+            shadows = denoised_shadow.rgb;
+            sss_depth = denoised_shadow.a;
+#ifndef SHADOW_SSRT
+            vec3 shadow_view_pos = transform(shadowModelView, position_scene);
+            vec3 shadow_clip_pos = project_ortho(shadowProjection, shadow_view_pos);
+            vec3 shadow_screen_pos = distort_shadow_space(shadow_clip_pos) * 0.5 + 0.5;
+            shadow_distance_fade = get_shadow_distance_fade(position_scene, shadow_screen_pos);
+#else
+            shadow_distance_fade = 0.0;
+#endif
+        }
+        vec3 indirect_radiance = sample_rtgi_diffuse(
+            texel, full_size, position_view, position_scene, flat_normal,
+            material_mask, surface.kind, light_levels, cloud_shadows,
+            max_of(shadows)
+        ) * RTGI_INTENSITY;
+#endif
+
+        vec4 overlays = texelFetch(colortex3, texel, 0);
         uint overlay_id = uint(255.0 * overlays.a);
         albedo = overlay_id == 0u ? albedo + overlays.rgb
                                   : albedo; // enchantment glint
@@ -358,7 +388,7 @@ void main() {
         Material material = material_from(
             albedo,
             material_mask,
-            position_world,
+            position_scene + cameraPosition,
             flat_normal,
             light_levels
         );
@@ -370,6 +400,9 @@ void main() {
         if (!is_lod) {
 #endif
 
+#if defined NORMAL_MAPPING || defined SPECULAR_MAPPING
+            vec4 gbuffer_data_1 = texelFetch(colortex2, texel, 0);
+#endif
 #ifdef NORMAL_MAPPING
             normal = decode_unit_vector(gbuffer_data_1.xy);
 #endif
@@ -393,7 +426,7 @@ void main() {
 #if defined WORLD_OVERWORLD && defined RAIN_PUDDLES
         if (wetness > eps && biome_may_rain > eps) {
             bool puddle = get_rain_puddles(
-                position_world,
+                position_scene + cameraPosition,
                 flat_normal,
                 light_levels,
                 material.porosity,
@@ -407,8 +440,6 @@ void main() {
         }
 #endif
 
-        float ao = sample_rt_ao(texel, full_size, jitter, position_view, flat_normal, surface.kind);
-
         // Calculate lighting dot products
 
         float NoL = dot(normal, light_dir);
@@ -418,38 +449,25 @@ void main() {
         float NoH = (NoL + NoV) * halfway_norm;
         float LoH = LoV * halfway_norm + halfway_norm;
 
-        // Cloud shadows
-
-#if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
-        float cloud_shadows = get_cloud_shadows(colortex8, position_scene);
-#else
-        const float cloud_shadows = 1.0;
-#endif
-
         // Shadows
 
 #if defined WORLD_OVERWORLD || defined WORLD_END
+#ifdef SHADOW_PCF
+        if (!(has_direct_light && (NoL > 1e-3 || material.sss_amount > 1e-3))) {
+            shadows = vec3(0.0);
+            sss_depth = 0.0;
+        }
+#if defined POM && defined POM_SHADOW \
+    && (defined SPECULAR_MAPPING || defined NORMAL_MAPPING)
+        shadows *= float(!parallax_shadow);
+#endif
+#else
         vec3 shadows = vec3(0.0);
         float shadow_distance_fade = 1.0;
         float sss_depth = 0.0;
         bool has_direct_light = (cloud_shadows * max_of(light_color)) > 1e-4;
 
         if (has_direct_light && (NoL > 1e-3 || material.sss_amount > 1e-3)) {
-#ifdef SHADOW_PCF
-            // Read spatiotemporally denoised direct shadow + SSS depth from
-            // deferred3_e..g (bufferObject.2).
-            vec4 denoised_shadow = shadow_load_output(texel, full_size);
-            shadows = denoised_shadow.rgb;
-            sss_depth = denoised_shadow.a;
-#ifndef SHADOW_SSRT
-            vec3 shadow_view_pos = transform(shadowModelView, position_scene);
-            vec3 shadow_clip_pos = project_ortho(shadowProjection, shadow_view_pos);
-            vec3 shadow_screen_pos = distort_shadow_space(shadow_clip_pos) * 0.5 + 0.5;
-            shadow_distance_fade = get_shadow_distance_fade(position_scene, shadow_screen_pos);
-#else
-            shadow_distance_fade = 0.0;
-#endif
-#else
             // Calculate near shadows
             vec3 shadow_near = vec3(0.0);
             float shadow_distant = 0.0;
@@ -525,7 +543,6 @@ void main() {
                 sss_depth_distant,
                 clamp01(shadow_distance_fade)
             );
-#endif
 
             // Apply parallax shadow (kept per-texel outside spatial denoiser)
 #if defined POM && defined POM_SHADOW \
@@ -533,6 +550,7 @@ void main() {
             shadows *= float(!parallax_shadow);
 #endif
         }
+#endif
 #else
         const vec3 shadows = vec3(1.0);
         const float shadow_distance_fade = 1.0;
@@ -541,11 +559,13 @@ void main() {
 
         // Diffuse lighting
 
+#if !((defined WORLD_OVERWORLD || defined WORLD_END) && defined SHADOW_PCF)
         vec3 indirect_radiance = sample_rtgi_diffuse(
             texel, full_size, position_view, position_scene, flat_normal,
             material_mask, surface.kind, light_levels, cloud_shadows,
             max_of(shadows)
         ) * RTGI_INTENSITY;
+#endif
         fragment_color = get_diffuse_lighting(
             material,
             position_scene,
@@ -591,7 +611,7 @@ void main() {
                 tbn,
                 vec3(uv, depth),
                 position_view,
-                position_world,
+                position_scene + cameraPosition,
                 normal,
                 flat_normal,
                 direction_world,
@@ -610,6 +630,12 @@ void main() {
         fragment_color = fragment_color * fog.a + fog.rgb;
 
 #if defined WORLD_OVERWORLD
+        // Read clouds/aurora after diffuse/SSR so those 5 VGPRs do not stay
+        // live across AO, shadows, RTGI upsample, and specular reflection loops.
+        float clouds_apparent_distance;
+        vec4 clouds_and_aurora
+            = read_clouds_and_aurora(uv, clouds_apparent_distance);
+
         // Apply clouds in front of terrain
 
         if (sqr(clouds_apparent_distance) < length_squared(position_view)) {

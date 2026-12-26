@@ -57,8 +57,8 @@ uint get_voxel_fixed_shape(uint block_id, out bool is_fixed_shape) {
     if (block_id == 113u) return VOXEL_SHAPE_SLAB_TOP;
     // Guaranteed full 1x1x1 cube block classes in block.properties: skip
     // per-vertex voxel_shape_img atomics and execute once per quad.
-    if (block_id == 5u || block_id == 7u || block_id == 8u || block_id == 11u
-        || block_id == 13u || block_id == 17u
+    if (block_id == 5u || block_id == 6u || block_id == 7u || block_id == 8u
+        || block_id == 11u || block_id == 12u || block_id == 13u || block_id == 17u
         || (block_id >= 19u && block_id <= 27u)
         || block_id == 29u || block_id == 103u) {
         return VOXEL_SHAPE_CUBE;
@@ -105,25 +105,27 @@ void update_rt_voxel_grid(
         return;
     }
 
-    vec3 v_view = (gl_ModelViewMatrix * vec4(gl_Vertex.xyz, 1.0)).xyz;
-#ifdef PROGRAM_SHADOW
-    // Reject vertices outside the clipmap bounding sphere before per-vertex
-    // normal transforms, shape classification, or atomic image accesses.
-    const float clip_sphere_r = length(0.5 * rt_voxel_size_f) + 6.0;
-    if (dot(v_view, v_view) > clip_sphere_r * clip_sphere_r) {
-        return;
-    }
-#endif
-
     bool is_emitter = voxel_emitter_id(block_id);
     bool is_fixed_shape = false;
     uint fixed_shape = is_emitter ? VOXEL_SHAPE_CUBE : get_voxel_fixed_shape(block_id, is_fixed_shape);
 
     // Stairs, vanilla slabs, and guaranteed full cubes keep their exact shape
-    // without per-vertex voxel_shape_img AABB capture.
+    // without per-vertex voxel_shape_img AABB capture: reject 3/4 vertices
+    // immediately before any matrix transform, clipmap check, or texture fetch.
     if (is_fixed_shape && (gl_VertexID & 3) != 0) {
         return;
     }
+
+    vec3 v_view = (gl_ModelViewMatrix * vec4(gl_Vertex.xyz, 1.0)).xyz;
+#ifdef PROGRAM_SHADOW
+    // Exact clipmap AABB early-out in voxel space before normal transforms,
+    // mid-block offsets, texture fetches, or atomic image accesses.
+    vec3 scene_v = (shadowModelViewInverse * vec4(v_view, 1.0)).xyz;
+    vec3 local_v0 = scene_to_voxel_space(scene_v);
+    if (any(lessThan(local_v0, vec3(-1.5))) || any(greaterThanEqual(local_v0, rt_voxel_size_f + 1.5))) {
+        return;
+    }
+#endif
 
     vec3 view_normal = mat3(gl_ModelViewMatrix) * gl_Normal;
 #ifdef PROGRAM_SHADOW
@@ -141,11 +143,11 @@ void update_rt_voxel_grid(
     vec3 v_offset = vec3(0.0);
     if (has_mid_block) {
         vec3 c_offset_view = mat3(gl_ModelViewMatrix) * (mid_block_attr * (1.0 / 64.0));
-        vec3 view_pos = v_view + c_offset_view;
 #ifdef PROGRAM_SHADOW
-        vec3 scene_pos = (shadowModelViewInverse * vec4(view_pos, 1.0)).xyz;
         v_offset = mat3(shadowModelViewInverse) * (-c_offset_view);
+        vec3 scene_pos = scene_v - v_offset;
 #else
+        vec3 view_pos = v_view + c_offset_view;
         vec3 scene_pos = (gbufferModelViewInverse * vec4(view_pos, 1.0)).xyz;
         v_offset = mat3(gbufferModelViewInverse) * (-c_offset_view);
 #endif
@@ -159,7 +161,7 @@ void update_rt_voxel_grid(
         // Block entities (signs, chests, banners, bells) have no at_midBlock:
         // locate the owning cell by nudging 0.002 inward from the face normal.
 #ifdef PROGRAM_SHADOW
-        vec3 scene_pos = (shadowModelViewInverse * vec4(v_view, 1.0)).xyz;
+        vec3 scene_pos = scene_v;
 #else
         vec3 scene_pos = (gbufferModelViewInverse * vec4(v_view, 1.0)).xyz;
 #endif
@@ -283,14 +285,6 @@ void update_rt_voxel_grid(
         || block_id == 31u || block_id == 126u
         || (80u <= block_id && block_id <= 96u));
 
-    vec2 sample_uv = (mid_tex_coord != vec2(0.0)) ? mid_tex_coord : tex_coord;
-    vec4 tex_sample = textureLod(tex, sample_uv, 0.0);
-    if (tex_sample.a < 0.1 && sample_uv != tex_coord) {
-        tex_sample = textureLod(tex, tex_coord, 0.0);
-    }
-    vec3 albedo_srgb = (tex_sample.a > 0.05) ? (tex_sample.rgb * vertex_tint) : vertex_tint;
-    vec3 linear_albedo = srgb_eotf_inv(clamp01(albedo_srgb));
-
     uint shape_class = is_fixed_shape
         ? fixed_shape
         : (has_interior
@@ -299,6 +293,26 @@ void update_rt_voxel_grid(
     uint face_priority = (world_normal.y > 0.5)
         ? 2u
         : ((world_normal.y < -0.5) ? 0u : 1u);
+
+    // Skip redundant atlas texture fetches and atomic contention when the cell
+    // already holds an emitter, a higher-ID/shape voxel, or a face of equal or
+    // higher priority (e.g. shadow pass + gbuffer pass or duplicate side faces).
+    uint header_bits = ((face_priority & 0x3u) << 17u)
+        | ((shape_class & 0xFu) << 19u)
+        | ((is_translucent ? 1u : 0u) << 23u)
+        | ((block_id & 0x7Fu) << 24u);
+    uint existing_voxel = imageLoad(voxel_img, cell).r;
+    if (existing_voxel >= header_bits) {
+        return;
+    }
+
+    vec2 sample_uv = (mid_tex_coord != vec2(0.0)) ? mid_tex_coord : tex_coord;
+    vec4 tex_sample = textureLod(tex, sample_uv, 0.0);
+    if (tex_sample.a < 0.1 && sample_uv != tex_coord) {
+        tex_sample = textureLod(tex, tex_coord, 0.0);
+    }
+    vec3 albedo_srgb = (tex_sample.a > 0.05) ? (tex_sample.rgb * vertex_tint) : vertex_tint;
+    vec3 linear_albedo = srgb_eotf_inv(clamp01(albedo_srgb));
 
     uint packed_data = pack_voxel_data(
         block_id,

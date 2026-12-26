@@ -112,15 +112,15 @@ def test_shader_contracts() -> list[str]:
     if "return get_luminance_from_bin(HISTOGRAM_BINS - 1);" not in c4_vsh:
         failures.append("I7: get_median_luminance missing max-bin fallback")
 
-    # I8: refraction validates depth in scaled framebuffer domain; c0_vl unprojects back with back_projection_inverse.
+    # I8: refraction validates depth in scaled framebuffer domain; froxel inject uses comparison shadowtex1.
     c1 = read("program/c1_blend_layers.fsh")
     if "texture(depthtex1, refracted_uv)" in c1:
         failures.append("I8: refraction still samples depthtex1 in unscaled projection UV")
     if "z_refracted >= -front_position_view.z" not in c1:
         failures.append("I8: refraction linear-depth validation missing")
-    c0 = read("program/c0_vl.fsh")
-    if "back_projection_inverse" not in c0 or "uniform sampler2DShadow shadowtex1;" not in c0:
-        failures.append("I8/I13: c0_vl back projection or comparison shadowtex1 missing")
+    froxel_inject = read("program/fog/froxel_inject.csh")
+    if "uniform sampler2DShadow shadowtex1;" not in froxel_inject:
+        failures.append("I8/I13: froxel_inject comparison shadowtex1 missing")
 
     # I9: Voxy injects these bindings even when a patch already declares them.
     # Only the arrays are JSON literals before Iris preprocesses voxy.json.
@@ -174,10 +174,12 @@ def test_shader_contracts() -> list[str]:
         if "inversesqrt(2.0 * LoV + 2.0)" in read(rel):
             failures.append(f"I11: unguarded halfway_norm in {rel}")
 
-    # I14: PCSS combined V*T per tap and SSRT fixes.
+    # I14: 3D tangent-plane PCF gates colored/water transmission on visible taps and SSRT fixes.
     pcss = read("include/lighting/shadows/pcss.glsl")
-    if "shadow_sum += vis * color;" not in pcss:
-        failures.append("I14: shadow_pcf must combine visibility and colored transmission per tap")
+    if ("vec3 shadow_pcf_3d(" not in pcss
+            or "if (color_caustics_weight > eps && vis > eps && in_bounds" not in pcss
+            or "avg_shadow *= mix(vec3(1.0), 4.0 * sc.rgb, color_caustics_weight);" not in pcss):
+        failures.append("I14: shadow_pcf_3d must gate colored/water transmission on visible in-bounds taps")
     ssrt = read("include/lighting/shadows/ssrt.glsl")
     # The reciprocal-depth marcher clips in screen XY before applying its Z limit.
     screen_clip = all(expr in ssrt for expr in (

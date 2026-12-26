@@ -148,6 +148,8 @@ Material material_from(
         material_mask = 28u; // Copper grates keep copper specular
     } else if (material_mask == 127u) {
         material_mask = 46u; // Sculk veins keep dim sculk glow
+    } else if (material_mask == 103u) {
+        material_mask = 0u; // Guaranteed full-cube terrain keeps default specular
     }
     vec3 block_pos = fract(world_pos);
 

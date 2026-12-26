@@ -60,6 +60,7 @@ uniform mat4 gbufferPreviousProjection;
 
 uniform float near;
 uniform float far;
+uniform int frameCounter;
 uniform vec2 taa_offset;
 
 #include "/include/utility/camera_motion.glsl"
