@@ -435,9 +435,9 @@ void main() {
     // rays actually traced for this pixel. Screenshot / high-bounce PT
     // accumulates up to 192 samples for clean noise-free still convergence.
 #if defined CLOUDS_PT_BOUNCES && CLOUDS_PT_BOUNCES >= 4
-    const float still_samples = 192.0;
+    const float still_samples = 256.0;
 #else
-    const float still_samples = 34.0;
+    const float still_samples = 128.0;
 #endif
     float pixel_age = max0(history_data.y);
     bool accumulating = still && pixel_age >= CLOUDS_ACCUMULATION_LIMIT;
