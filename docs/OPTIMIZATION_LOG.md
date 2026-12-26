@@ -128,6 +128,31 @@ Remaining `~3.2 ms` of `frag_unrec` pointed directly at `deferred4.fsh` (`PS W64
   - Live GPU (`ultra`): `wall` **`10.43 → 10.19 ms` (`-0.24 ms`, `95.9 → 98.1 FPS`)**, `Shadow Terrain solid` **`1.751 → 1.662 ms` (`-0.089 ms`)**, `Terrain solid` **`0.336 → 0.304 ms` (`-0.032 ms`)**, `frag_unrec` **`3.26 → 3.16 ms` (`-0.10 ms`)**; `high`: **`8.46 ± 0.01 ms` (`118.2 FPS`)**.
   - *Reverted attempt:* `/* DRAWBUFFERS: N */` depth-only `shadow_solid.fsh` was rejected by Iris 1.12.5 (`IllegalArgumentException: negative render target`).
 
+### K7. T4: Micro-Voxel Contact AO + Smooth Falloff + STBN Blue Noise + Fused RTGI/AO Upsample (`-0.39 ms`, 5× Faster AO)
+- **Files:** `shaders/include/lighting/rt/voxel_dda.glsl`, `shaders/include/lighting/rt/rt_ao.glsl`, `shaders/program/d3_ao.fsh`, `shaders/include/lighting/diffuse_lighting.glsl`, `shaders/program/d4_deferred_shading.fsh`
+- **Changes:**
+  - Replaced `trace_any_hit()`'s call to the 591-line `trace_voxel_segment()` with a compact Micro-Voxel AO DDA (`trace_any_hit_cached` + `voxel_ao_box_hit`), hoisting `start_payload = texelFetch(voxel_grid, start_cell, 0).r` once per pixel before `RT_AO_RAYS` so air-cell rays exit in 0 fetches when `crossing >= max_distance`.
+  - Upgraded AO visual quality: smooth quadratic physical distance falloff (`1.0 - sqr(hit_dist / RT_AO_RADIUS)`) replacing binary 0/1 hits, and 3D `stbn_tex` spatiotemporal blue-noise replacing `noisetex.b` white noise.
+  - Added stationary-camera 1-tap history fast path + anti-unroll in `gather_ao_history()`.
+  - Fused half-res `colortex6.r` Contact AO sampling directly into `sample_rtgi_diffuse()`'s existing 4-tap bilateral loop when `RTGI_RESOLUTION == 1` (`medium`/`high`/`ultra`), eliminating the duplicate full-res `sample_rt_ao()` 4-tap unproject/normal/geometry-weight loop in `deferred4.fsh` (kept `#if RTGI_RESOLUTION != 1` for `low`/`screenshot`).
+- **Measured Impact (100%-interior worst-case AO scene, `1920×1006`, `2400 MHz`, `223 W`, `0` Iris errors, `0` NaN/Inf):**
+  - ACO: `d3_ao.fsh` `PS W32` **`VGPR 112 → 96`, `MaxWaves 4 → 5`, `Spill=0/0`, `Code 18.9 / 27.3 KB → 10.7 KB`** (`-43% ultra / -61% high`); `d4_deferred_shading.fsh` **`Code 46.4 → 42.3 KB` (`-4.1 KB`), `Spill 43 → 38`**.
+  - Live GPU (`ultra`): `wall` **`11.42 → 11.03 ± 0.01 ms` (`-0.39 ms`, `87.6 → 90.7 FPS`)**, `frag_unrec` **`3.28 → 2.88 ms` (`-0.40 ms`)**, total **AO net cost `0.49 → 0.10 ms` (`-80%`, 5× faster)** (`4 vs 2` rays = only `+0.02 ms`).
+
+### K8. T1b: Local RT Emitters in 3D Froxel Volumetric Fog (`froxel_inject.csh`, `froxel_integrate.csh`, `0` Spills)
+- **Files:** `shaders/program/fog/froxel_inject.csh`, `shaders/program/fog/froxel_integrate.csh`
+- **Changes:**
+  - Bound `bufferObject.4` (`rtgi_emitter_index_buf`, `#ifdef RTGI_EMITTER_SAMPLING`, `0` custom `image.*` slots) and `depthtex1` inside `froxel_inject.csh`, unifying held-light + local-emitter injection at a single post-branch call site.
+  - Added **4-tap `depthtex1` depth culling & front-side clamping** (TAAU-scaled): froxels hidden behind opaque roofs/walls/terrain (`z0 > max_surface_z + 0.15`) skip local emitter injection completely, and slices straddling a roof/wall clamp `d1_emit`/`d_sample_emit` strictly to the camera-facing side so indoor lights never leak through thin roofs or walls.
+  - Made sloped roofs 100% light-tight by blocking all `VOXEL_SHAPE_STAIRS_*` identically to `VOXEL_SHAPE_CUBE` in `froxel_is_opaque_terrain_voxel()` and `froxel_emitter_visibility()`, testing full `[y_enter, y_exit]` slab intervals, and always tracing visibility strictly from `vpos` (never jumping to `s_near` across a roof).
+  - Implemented a `2×2×2` Level-2 (`32³`, `R_max = 14` blocks) window with **2 antithetic-stratified samples** (`fract(stbn + 0.5)` with an R4 low-discrepancy epoch shift on `(frameCounter + 23) >> 6` breaking the 64-frame STBN repeat cycle, each with its own `<= 14`-block DDA ray; exact single-emitter early-out), **analytic Z-slice `atan` integration** (`froxel_segment_phase_atten`) with `r₀² = max(0.70, 0.10·ds²)`, `gain = 3.8`, `(1 - d/14)^1.5` radial falloff, and two-lobe Mie `0.45·HG(0.66) + 0.35·HG(0.32) + 0.20·iso`.
+  - Added a **depth-aware 3×3 Gaussian XY + Z bilateral filter** (`4/2/1` weights, zero extra `depthtex1` fetches for diagonals) on `local_scatter` in `froxel_integrate.csh`, slashing froxel-grid stochastic noise squares and blobs `3.2–4.7×` without leaking across roof/wall silhouettes.
+  - Disabled the deterministic shadow-jump temporal alpha boost (`0.22`) on froxels with nearby stochastic emitters (`base_alpha = 0.035`), and scaled the outlier guard by `rcp(max(ds, 1.0))`.
+- **Measured Impact (`1920×1006`, `2400 MHz`, `227 W`, `874`-emitter thunderstorm, `0` Iris errors, `0` NaN/Inf across 24 textures & 942k froxels):**
+  - ACO (`world0`, `world-1`, `world1`, `ultra` & `high`): `comp_a` **`CS W32 VGPR=96, MaxWaves=5, Scratch=0, Spill=0/0`** (`40.7 KB`), `comp_b` **`CS W32 VGPR=64, MaxWaves=8, Scratch=0, Spill=0/0`** (`3.6 KB`).
+  - Live GPU: `comp_a = 0.476 ms`, `comp_b = 0.099 ms` (`0` roof leaks).
+  - Froxel SSBO (`bufferObject.6`, 942,080 froxels): `integ scatter p99/max = 0.070 / 0.335`, 3D filter + R4 epoch reduced 6-frame temporal Δ **`3.2–4.7×`** (`rel p50 = 0.24%, p95 = 3.99%, p99 = 8.83%`, `abs max 0.148 → 0.032`).
+
 ---
 
 ## 4. Reverted / Rejected Experiments (Do Not Repeat)

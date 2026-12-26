@@ -45,6 +45,7 @@ uniform sampler2D colortex8; // cloud shadow map
 #endif
 
 uniform usampler3D voxel_sampler;
+uniform sampler2D depthtex1;
 
 #ifndef WORLD_NETHER
 uniform sampler2D shadowtex0;
@@ -131,12 +132,21 @@ uniform float time_midnight;
 #include "/include/lighting/colors/blocklight_color.glsl"
 #include "/include/lighting/shadows/distortion.glsl"
 #include "/include/lighting/voxel/voxel_storage.glsl"
+#ifdef RTGI_EMITTER_SAMPLING
+#include "/include/lighting/voxel/emitter_index_layout.glsl"
+#endif
 #include "/include/sky/projection.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/utility/fast_math.glsl"
 #include "/include/utility/phase_functions.glsl"
 #include "/include/utility/random.glsl"
 #include "/include/utility/space_conversion.glsl"
+
+#ifdef RTGI_EMITTER_SAMPLING
+layout(std430, binding = 4) readonly buffer RtgiEmitterIndexBuffer {
+    uint rtgi_emitter_index_buf[];
+};
+#endif
 
 #if defined WORLD_OVERWORLD
 #include "/include/fog/overworld/constants.glsl"
@@ -158,7 +168,8 @@ vec3 froxel_held_item_color(int item_id) {
 }
 
 // Check if a voxel coordinate contains opaque solid terrain (ignoring air,
-// emitters, glass/water, non-cube shapes, and leaves so forests stay natural).
+// emitters, glass/water, thin/plant shapes, and leaves so forests stay natural).
+// Includes stairs so sloped village roofs block both sky mist and local lights.
 bool froxel_is_opaque_terrain_voxel(ivec3 vc) {
     if (!is_inside_voxel_grid(vc)) {
         return false;
@@ -170,7 +181,10 @@ bool froxel_is_opaque_terrain_voxel(ivec3 vc) {
     bool is_translucent = ((payload >> 23u) & 1u) != 0u;
     uint shape = (payload >> 19u) & 0xFu;
     uint block_id = (payload >> 24u) & 0x7Fu;
-    return !is_translucent && shape == VOXEL_SHAPE_CUBE && block_id != 5u;
+    bool opaque_shape = (shape == VOXEL_SHAPE_CUBE)
+        || (shape == VOXEL_SHAPE_STAIRS_B_N)
+        || (shape >= VOXEL_SHAPE_STAIRS_B_E);
+    return !is_translucent && opaque_shape && block_id != 5u;
 }
 
 // Check if a scene-space point lies inside a solid opaque full-cube voxel.
@@ -291,6 +305,411 @@ vec3 froxel_held_light_scattering(
     float medium_factor = clamp(local_density_hint * 12.0 + 0.25, 0.25, 1.35);
     return light_col * (0.011 * intensity * intensity * falloff * medium_factor * isotropic_phase);
 }
+
+#ifdef RTGI_EMITTER_SAMPLING
+const float FROXEL_EMIT_MAX_DIST = 14.0;
+const float FROXEL_EMIT_MAX_DIST_SQ = FROXEL_EMIT_MAX_DIST * FROXEL_EMIT_MAX_DIST;
+const float FROXEL_EMIT_SCATTER_GAIN = 3.8;
+
+float froxel_emitter_phase(float cos_theta) {
+    // Rich two-lobe Mie aerosol phase: bright localized forward halo around
+    // torches/lanterns plus atmospheric side-scatter lighting up foggy villages.
+    return 0.45 * henyey_greenstein_phase_safe(cos_theta, 0.66)
+        + 0.35 * henyey_greenstein_phase_safe(cos_theta, 0.32)
+        + 0.20 * isotropic_phase;
+}
+
+// Analytic average of phase(cos_theta) / (r(s)^2 + r0^2) over the clamped
+// froxel ray segment [d0, d1], split at closest approach into front/back parts
+// so distant thick Z-slices preserve lamp halos without missing the peak.
+float froxel_segment_phase_atten(
+    vec3 to_emit,
+    vec3 world_dir,
+    float d0,
+    float d1,
+    float d_sample,
+    out float dist_near
+) {
+    float ds = max(d1 - d0, 1e-4);
+    float t_rel = dot(to_emit, world_dir);
+    float dist_sq = dot(to_emit, to_emit);
+    float perp_sq = max(dist_sq - t_rel * t_rel, 0.0);
+
+    float s_near = clamp(t_rel, d0 - d_sample, d1 - d_sample);
+    float dn_sq = perp_sq + sqr(s_near - t_rel);
+    dist_near = sqrt(max(dn_sq, 1e-6));
+
+    // Smooth core radius that stays vivid near lamps while avoiding 12px blobs
+    float r0_sq = max(0.70, 0.10 * ds * ds);
+    float h = sqrt(perp_sq + r0_sq);
+    float inv_h = rcp(h);
+    float a = (d0 - d_sample) - t_rel;
+    float b = (d1 - d_sample) - t_rel;
+
+    float af = min(a, 0.0);
+    float bf = min(b, 0.0);
+    float ab = max(a, 0.0);
+    float bb = max(b, 0.0);
+
+    float sum = 0.0;
+    if (bf > af) {
+        float int_f = atan(bf * inv_h) - atan(af * inv_h);
+        float sf = clamp(0.5 * (af + bf), bf - h, bf);
+        float cos_f = -sf * inversesqrt(sf * sf + perp_sq + 0.06);
+        sum += int_f * froxel_emitter_phase(cos_f);
+    }
+    if (bb > ab) {
+        float int_b = atan(bb * inv_h) - atan(ab * inv_h);
+        float sb = clamp(0.5 * (ab + bb), ab, ab + h);
+        float cos_b = -sb * inversesqrt(sb * sb + perp_sq + 0.06);
+        sum += int_b * froxel_emitter_phase(cos_b);
+    }
+
+    return max0(sum) * (inv_h * rcp(ds));
+}
+
+uint froxel_load_emitter_word(int word) {
+    uint idx = uint(word);
+    return idx < rtgi_emitter_index_buf.length() ? rtgi_emitter_index_buf[idx] : 0u;
+}
+
+// Compact 3D voxel visibility DDA for froxel local emitter halos (<= 14 blocks):
+// solid cubes and stairs block 100% (roof-tight), slabs test full entry/exit Y
+// interval, stained glass tints volumetric halos, and leaves softly attenuate.
+vec3 froxel_emitter_visibility(
+    vec3 origin,
+    ivec3 target_cell,
+    vec3 dir,
+    float dist
+) {
+    ivec3 cell = ivec3(floor(origin));
+    float max_t = max(dist - 0.02, 0.0);
+    if (cell == target_cell || max_t <= 1e-4) {
+        return vec3(1.0);
+    }
+
+    bvec3 parallel = equal(dir, vec3(0.0));
+    vec3 inv_dir = clamp(1.0 / mix(dir, vec3(1.0), parallel), -1e6, 1e6);
+    ivec3 istep = ivec3(sign(dir));
+    vec3 delta_t = mix(abs(inv_dir), vec3(0.0), parallel);
+    vec3 plane = vec3(cell) + vec3(greaterThan(dir, vec3(0.0)));
+    vec3 boundary = mix((plane - origin) * inv_dir, vec3(1e6), parallel);
+
+    vec3 trans = vec3(1.0);
+    float t = 0.0;
+    int budget = min(22, int(ceil(max_t * dot(abs(dir), vec3(1.0)))) + 2);
+
+    for (int step = 0; step < budget; ++step) {
+        float crossing = min_of(boundary);
+        if (crossing >= max_t) {
+            return trans;
+        }
+        bvec3 axes = equal(boundary, vec3(crossing));
+        cell += ivec3(axes) * istep;
+        if (cell == target_cell || !is_inside_voxel_grid(cell)) {
+            return trans;
+        }
+        boundary += vec3(axes) * delta_t;
+        t = crossing;
+
+        uint payload = texelFetch(voxel_sampler, cell, 0).r;
+        if (payload != 0u && (payload >> 31u) == 0u) {
+            uint block_id = (payload >> 24u) & 0x7Fu;
+            if (81u <= block_id && block_id <= 96u) {
+                trans *= max0(voxel_tint_color_table[block_id - 81u] * rec709_to_rec2020);
+                if (max_of(trans) <= 1e-3) {
+                    return vec3(0.0);
+                }
+            } else if (block_id == 5u) {
+                trans *= 0.72;
+            } else if (((payload >> 23u) & 1u) == 0u) {
+                uint shape = (payload >> 19u) & 0xFu;
+                if (shape == VOXEL_SHAPE_CUBE
+                    || shape == VOXEL_SHAPE_STAIRS_B_N
+                    || shape >= VOXEL_SHAPE_STAIRS_B_E) {
+                    return vec3(0.0);
+                } else if (shape == VOXEL_SHAPE_SLAB_BOTTOM
+                    || shape == VOXEL_SHAPE_SLAB_TOP) {
+                    float t_exit = min(min_of(boundary), max_t);
+                    float y_a = origin.y + dir.y * t - float(cell.y);
+                    float y_b = origin.y + dir.y * t_exit - float(cell.y);
+                    if (shape == VOXEL_SHAPE_SLAB_TOP
+                        ? (max(y_a, y_b) >= 0.5)
+                        : (min(y_a, y_b) <= 0.5)) {
+                        return vec3(0.0);
+                    }
+                }
+            }
+        }
+    }
+    return trans;
+}
+
+// Local 2x2x2 Level-2 (32^3) antithetic-stratified sampling of placed emitters
+// via bufferObject.4 (rtgi_emitter_index_buf). Every emitter within R = 14 blocks
+// is guaranteed inside the 2x2x2 L2 window (exact C^1 seam-free). Traces visibility
+// strictly from the depth-clamped froxel point vpos so indoor lights never leak
+// through roofs or thin walls, while letting outdoor lamps dramatically light fog.
+vec3 froxel_local_emitter_scattering(
+    ivec3 cell,
+    vec3 scene_pos,
+    vec3 world_dir,
+    float d0,
+    float d1,
+    float d_sample,
+    vec3 medium_scatter_coeff,
+    vec3 medium_ext_coeff,
+    bool inside_solid,
+    out bool has_nearby_emitters
+) {
+    has_nearby_emitters = false;
+    if (EMISSION_STRENGTH <= 0.0
+        || inside_solid
+        || max_of(medium_scatter_coeff) <= 1e-6) {
+        return vec3(0.0);
+    }
+    if (froxel_load_emitter_word(emitter_level_offset(EMITTER_ROOT_LEVEL)) == 0u) {
+        return vec3(0.0);
+    }
+
+    vec3 vpos = scene_to_voxel_space(scene_pos);
+    float border_dist = min(min_of(vpos), min_of(rt_voxel_size_f - vpos));
+    if (border_dist <= 0.0) {
+        return vec3(0.0);
+    }
+    float border_fade = clamp01(border_dist * 0.125);
+
+    const ivec3 l2_size = emitter_level_size(2);
+    const ivec3 l1_size = emitter_level_size(1);
+    const int l0_off = emitter_leaf_count * emitter_mask_words;
+    const int l1_off = l0_off + emitter_leaf_count;
+    const int l2_off = l1_off + emitter_level_count(1);
+
+    ivec3 l2_base = clamp(
+        (ivec3(floor(vpos)) - 16) >> 5,
+        ivec3(0),
+        max(l2_size - 2, ivec3(0))
+    );
+    ivec3 vpos_cell = ivec3(floor(vpos));
+
+    // Break the 64-frame STBN texture cycle with an R4 low-discrepancy epoch
+    // shift so stochastic sampling never repeats periodic patterns in place.
+    vec4 stbn_raw = texelFetch(
+        stbn_tex,
+        ivec3(
+            (cell.xy + ivec2(cell.z * 11 + 19, cell.z * 17 + 37)) & 63,
+            (frameCounter + 23) & 63
+        ),
+        0
+    );
+    float stbn_epoch = float(((frameCounter + 23) >> 6) & 1023);
+    vec4 stbn_base = fract(
+        stbn_raw + stbn_epoch * vec4(0.75487766, 0.56984029, 0.43015971, 0.32471795)
+    );
+
+    vec3 eff_scatter = min(medium_scatter_coeff, vec3(0.015)) * FROXEL_EMIT_SCATTER_GAIN;
+    float ds_guard = max(d1 - d0, 1.0);
+    float max_lum = max(max_of(eff_scatter) * 55.0, 0.35) * rcp(ds_guard);
+
+    vec3 total_contrib = vec3(0.0);
+    int samples_taken = 0;
+
+    // 2 antithetic-stratified samples (< 64 m) each with its own roof-tight
+    // voxel visibility ray: dramatic village/torch fog illumination with low noise.
+    int max_samples = (d_sample < 64.0 ? 2 : 1) + int(frameCounter < -1);
+    for (int s = 0; s < max_samples; ++s) {
+        vec4 stbn_e = (s == 0)
+            ? stbn_base
+            : fract(stbn_base + vec4(0.5, 0.5, 0.5, 0.5));
+
+        ivec3 coord = l2_base;
+        float pmf = 1.0;
+        bool found = true;
+
+        for (int level = 2; level >= 0; --level) {
+            ivec3 size = (level == 2) ? l2_size : ((level == 1) ? l1_size : emitter_leaf_size);
+            int offset = (level == 2) ? l2_off : ((level == 1) ? l1_off : l0_off);
+            ivec3 first = (level == 2) ? coord : (coord * 2);
+            float side = float(8 << level);
+            float min_dist_sq = sqr(0.125 * side);
+            float u = clamp(
+                (level == 2) ? stbn_e.x : ((level == 1) ? stbn_e.y : stbn_e.z),
+                0.0,
+                0.99999994
+            );
+
+            float total = 0.0;
+            float chosen_w = 0.0;
+            int chosen = -1;
+            for (int i = 0; i < 8; ++i) {
+                ivec3 child = first + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+                if (all(lessThan(child, size))) {
+                    vec3 lo = vec3(child) * side;
+                    vec3 hi = min(lo + side, rt_voxel_size_f);
+                    vec3 delta = vpos - clamp(vpos, lo, hi);
+                    float dist_sq = dot(delta, delta);
+                    if (dist_sq < FROXEL_EMIT_MAX_DIST_SQ) {
+                        uint cnt = froxel_load_emitter_word(offset + emitter_flatten(child, size));
+                        if (cnt > 0u) {
+                            float w_fade = clamp01(1.0 - dist_sq * (1.0 / FROXEL_EMIT_MAX_DIST_SQ));
+                            float w = float(cnt) * (0.12 + 0.88 * w_fade)
+                                / (0.65 + max(dist_sq, min_dist_sq));
+                            total += w;
+                            if (chosen < 0) {
+                                chosen = i;
+                                chosen_w = w;
+                            } else {
+                                float thresh = clamp(w / total, 1e-30, 1.0);
+                                if (u < thresh) {
+                                    chosen = i;
+                                    chosen_w = w;
+                                    u = min(u / thresh, 0.99999994);
+                                } else {
+                                    u = min((u - thresh) / max(1.0 - thresh, 1e-30), 0.99999994);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (chosen < 0 || total <= 0.0 || chosen_w <= 0.0) {
+                found = false;
+                break;
+            }
+            pmf *= chosen_w / total;
+            coord = first + ivec3(chosen & 1, (chosen >> 1) & 1, chosen >> 2);
+        }
+
+        if (!found) {
+            if (s == 0) {
+                return vec3(0.0);
+            }
+            samples_taken++;
+            continue;
+        }
+
+        int leaf_index = emitter_flatten(coord, emitter_leaf_size);
+        uint leaf_cnt = froxel_load_emitter_word(l0_off + leaf_index);
+        if (leaf_cnt == 0u) {
+            samples_taken++;
+            continue;
+        }
+        has_nearby_emitters = true;
+
+        uint rank = min(uint(stbn_e.w * float(leaf_cnt)), leaf_cnt - 1u);
+        ivec3 emit_cell = ivec3(-1);
+        int first_word = leaf_index * emitter_mask_words;
+        for (int word = 0; word < emitter_mask_words; ++word) {
+            uint mask = froxel_load_emitter_word(first_word + word);
+            uint wc = uint(bitCount(mask));
+            if (rank < wc) {
+                for (uint skip = 0u; skip < rank; ++skip) {
+                    mask &= mask - 1u;
+                }
+                int local = word * 32 + findLSB(mask);
+                emit_cell = coord * 8 + emitter_unflatten(local, ivec3(8));
+                break;
+            }
+            rank -= wc;
+        }
+        samples_taken++;
+        if (emit_cell.x < 0) {
+            continue;
+        }
+        pmf /= float(leaf_cnt);
+
+        uint payload = texelFetch(voxel_sampler, emit_cell, 0).r;
+        if ((payload >> 31u) != 0u) {
+            uint block_id = voxel_block_id(payload);
+            EmitterBox box = voxel_emitter_box_from_payload(payload);
+            vec3 rel = vpos - vec3(emit_cell);
+            vec3 sides = vec3(greaterThan(rel, box.hi)) - vec3(lessThan(rel, box.lo));
+
+            const float flush_eps = 0.03;
+            if (sides.x != 0.0
+                && ((sides.x > 0.0 && box.hi.x >= 1.0 - flush_eps)
+                    || (sides.x < 0.0 && box.lo.x <= flush_eps))
+                && froxel_is_opaque_terrain_voxel(emit_cell + ivec3(int(sides.x), 0, 0))) {
+                sides.x = 0.0;
+            }
+            if (sides.y != 0.0
+                && ((sides.y > 0.0 && box.hi.y >= 1.0 - flush_eps)
+                    || (sides.y < 0.0 && box.lo.y <= flush_eps))
+                && froxel_is_opaque_terrain_voxel(emit_cell + ivec3(0, int(sides.y), 0))) {
+                sides.y = 0.0;
+            }
+            if (sides.z != 0.0
+                && ((sides.z > 0.0 && box.hi.z >= 1.0 - flush_eps)
+                    || (sides.z < 0.0 && box.lo.z <= flush_eps))
+                && froxel_is_opaque_terrain_voxel(emit_cell + ivec3(0, 0, int(sides.z)))) {
+                sides.z = 0.0;
+            }
+
+            vec3 box_areas = emitter_face_areas(box);
+            vec3 face_areas = box_areas * abs(sides);
+            float total_area = dot(face_areas, vec3(1.0));
+            bool in_emit_cell = (vpos_cell == emit_cell);
+
+            if (total_area > 0.0 || in_emit_cell) {
+                vec3 target_pos;
+                if (total_area > 0.0) {
+                    vec2 face_u = fract(stbn_e.xy * vec2(7.31, 11.73) + stbn_e.zw);
+                    vec3 aim_local = mix(box.lo, box.hi, vec3(face_u.x, face_u.y, fract(face_u.x + face_u.y)));
+                    float pick_f = fract(stbn_e.w * 13.37 + stbn_e.x) * total_area;
+                    int axis = (pick_f < face_areas.x) ? 0 : ((pick_f < face_areas.x + face_areas.y) ? 1 : 2);
+                    if (face_areas[axis] <= 0.0) {
+                        axis = face_areas.y > 0.0 ? 1 : (face_areas.x > 0.0 ? 0 : 2);
+                    }
+                    aim_local[axis] = (sides[axis] > 0.0) ? box.hi[axis] : box.lo[axis];
+                    target_pos = vec3(emit_cell) + aim_local;
+                } else {
+                    target_pos = vec3(emit_cell) + 0.5 * (box.lo + box.hi);
+                }
+
+                vec3 to_emit = target_pos - vpos;
+                float dist_sq = dot(to_emit, to_emit);
+                float dist_near;
+                float seg_atten = froxel_segment_phase_atten(
+                    to_emit, world_dir, d0, d1, d_sample, dist_near
+                );
+                if (dist_near < FROXEL_EMIT_MAX_DIST && dist_sq < sqr(FROXEL_EMIT_MAX_DIST + 4.0)) {
+                    float dist = sqrt(max(dist_sq, 1e-6));
+                    vec3 to_emit_dir = (dist > 1e-3) ? (to_emit / dist) : vec3(0.0, 1.0, 0.0);
+
+                    // Trace visibility strictly from vpos (depth-clamped in front of
+                    // roofs/walls) so indoor lights can never jump across roofs.
+                    vec3 vis = froxel_emitter_visibility(vpos, emit_cell, to_emit_dir, dist);
+                    if (max_of(vis) > 1e-4) {
+                        vec3 emit_rad = get_voxel_emission(block_id, box);
+                        float proj_area = (total_area > 0.0)
+                            ? dot(face_areas, abs(to_emit_dir))
+                            : (0.5 * dot(box_areas, vec3(1.0)));
+
+                        float t_rad = clamp01(1.0 - dist_near * (1.0 / FROXEL_EMIT_MAX_DIST));
+                        float radial_fade = t_rad * sqrt(t_rad);
+                        vec3 med_trans = exp(-medium_ext_coeff * dist_near);
+                        vec3 c_val = emit_rad * vis * med_trans * eff_scatter
+                            * ((proj_area * seg_atten * radial_fade * border_fade) / max(pmf, 1e-6));
+
+                        float c_lum = max_of(c_val);
+                        if (c_lum > max_lum) {
+                            c_val *= max_lum / c_lum;
+                        }
+                        total_contrib += c_val;
+                    }
+                }
+            }
+        }
+
+        // Single emitter in local window: exact on sample 0, skip sample 1
+        if (s == 0 && pmf >= 0.999) {
+            break;
+        }
+    }
+
+    return (samples_taken > 0) ? (total_contrib / float(samples_taken)) : vec3(0.0);
+}
+#endif
 
 #if defined WORLD_OVERWORLD
 vec2 froxel_overworld_avg_density(
@@ -486,6 +905,9 @@ void main() {
 
     vec3 scatter_per_m = vec3(0.0);
     vec3 ext_per_m = vec3(0.0);
+    vec3 local_emit_scatter_coeff = vec3(0.0);
+    float held_density_hint = 0.0;
+    float vis_fade = clamp01(1.0 - blindness - darknessFactor);
 
     if (isEyeInWater == 1) {
         // ---- Underwater Volumetric Fog (exact parity with water_fog_vl.glsl) ----
@@ -608,9 +1030,8 @@ void main() {
 
         ext_per_m = extinction_coeff;
         scatter_per_m = ms_sum * scattering_coeff;
-        scatter_per_m += froxel_held_light_scattering(
-            scene_pos, world_dir, max_of(scattering_coeff), inside_solid
-        );
+        local_emit_scatter_coeff = scattering_coeff * vis_fade;
+        held_density_hint = max_of(scattering_coeff);
     } else if (isEyeInWater == 0) {
 #if defined WORLD_OVERWORLD
         // ---- Overworld Air Volumetric Fog + Light Volumetric Cave Fog ----
@@ -621,6 +1042,11 @@ void main() {
         float y0 = world_start.y + world_dir.y * d0;
         float y1 = world_start.y + world_dir.y * d1;
         float y_mid = 0.5 * (y0 + y1);
+
+        // World-space dust scattering baseline for underground caves / interiors
+        vec3 cave_dust = vec3(0.0022 * OVERWORLD_FOG_INTENSITY)
+            * smoothstep(SEA_LEVEL + 4.0, SEA_LEVEL - 4.0, y_mid);
+        local_emit_scatter_coeff = cave_dust * vis_fade;
 
         if (max(y0, y1) >= SEA_LEVEL - 2.0 && min(y0, y1) <= volume_top) {
             vec2 density = froxel_overworld_avg_density(y0, y1, world_pos, fog_params);
@@ -726,20 +1152,18 @@ void main() {
 
             float evening_glow = 0.75 * (1.0 - rainStrength)
                 * linear_step(0.05, 1.0, exp(-300.0 * sqr(sun_dir.y + 0.02)));
-            air_scatter *= (1.0 + evening_glow) * clamp01(1.0 - blindness - darknessFactor);
+            air_scatter *= (1.0 + evening_glow) * vis_fade;
 
             ext_per_m += (fog_params.rayleigh_scattering_coeff * density.x
                 + fog_params.mie_extinction_coeff * density.y) * air_ext_scale;
             scatter_per_m += air_scatter;
+
+            vec3 interior_dust = vec3(0.0022 * OVERWORLD_FOG_INTENSITY)
+                * max(1.0 - sky_vis, smoothstep(SEA_LEVEL + 4.0, SEA_LEVEL - 4.0, y_mid));
+            local_emit_scatter_coeff = max(rayleigh_s + mie_s, interior_dust) * vis_fade;
         }
 
-        // Subtle held-light volumetric haze (indoor caves use simple common_fog)
-        scatter_per_m += froxel_held_light_scattering(
-            scene_pos,
-            world_dir,
-            max_of(ext_per_m) + 0.004 * biome_cave,
-            inside_solid
-        );
+        held_density_hint = max_of(ext_per_m) + 0.004 * biome_cave;
 
 #elif defined WORLD_NETHER
         // ---- Nether Light Volumetric Fog (softer than legacy common_fog + subtle 3D wisps) ----
@@ -751,13 +1175,9 @@ void main() {
         float nether_ext = 0.0055 * NETHER_FOG_INTENSITY * height_mod * (0.82 + 0.36 * worley);
 
         ext_per_m = vec3(nether_ext);
-        scatter_per_m = ambient_color * (nether_ext * 0.82)
-            * clamp01(1.0 - blindness - darknessFactor);
-
-        // Subtle held-light glow in Nether haze
-        scatter_per_m += froxel_held_light_scattering(
-            scene_pos, world_dir, nether_ext, inside_solid
-        );
+        scatter_per_m = ambient_color * (nether_ext * 0.82) * vis_fade;
+        local_emit_scatter_coeff = vec3(nether_ext * 0.72) * vis_fade;
+        held_density_hint = nether_ext;
 
 #elif defined WORLD_END
         // ---- End Volumetric Fog (exact parity with end_fog_vl.glsl) ----
@@ -767,6 +1187,7 @@ void main() {
         const vec3 scattering_coeff = vec3(1.0) * density_scale;
         const vec3 extinction_coeff = absorption_coeff + scattering_coeff;
 
+        local_emit_scatter_coeff = vec3(0.0022) * vis_fade;
         if (world_pos.y >= 0.0 && world_pos.y <= 256.0) {
             vec3 shadow_pos = project_ortho(
                 shadowProjection,
@@ -799,13 +1220,56 @@ void main() {
 #ifdef END_GLOW
             scatter_per_m += 4.0 * froxel_end_emission(world_pos);
 #endif
+            local_emit_scatter_coeff = max(density * scattering_coeff, vec3(0.0022)) * vis_fade;
         }
 
-        scatter_per_m += froxel_held_light_scattering(
-            scene_pos, world_dir, max_of(ext_per_m) + 0.003, inside_solid
-        );
+        held_density_hint = max_of(ext_per_m) + 0.003;
 #endif
     }
+
+    // Single call-site held light + local RT emitters (keeps VGPRs & code size compact)
+    scatter_per_m += froxel_held_light_scattering(
+        scene_pos, world_dir, held_density_hint, inside_solid
+    );
+    bool has_nearby_emitters = false;
+#ifdef RTGI_EMITTER_SAMPLING
+    // Depth-aware froxel culling & front-side clamping against opaque depthtex1:
+    // 1) Completely skips froxels hidden behind opaque roofs/walls/terrain.
+    // 2) Clamps boundary slices straddling a roof/wall strictly to the camera-facing
+    //    side so indoor torches can never bleed out across thin roofs or walls.
+    vec2 duv = 0.35 / FROXEL_DIM_F.xy;
+    vec2 d_uv_scale = vec2(taau_render_scale);
+    float rd0 = textureLod(depthtex1, clamp01(uv_center + vec2(-duv.x, -duv.y)) * d_uv_scale, 0.0).r;
+    float rd1 = textureLod(depthtex1, clamp01(uv_center + vec2( duv.x, -duv.y)) * d_uv_scale, 0.0).r;
+    float rd2 = textureLod(depthtex1, clamp01(uv_center + vec2(-duv.x,  duv.y)) * d_uv_scale, 0.0).r;
+    float rd3 = textureLod(depthtex1, clamp01(uv_center + vec2( duv.x,  duv.y)) * d_uv_scale, 0.0).r;
+    float max_raw_depth = max(max(rd0, rd1), max(rd2, rd3));
+    float max_surface_z = (max_raw_depth >= 0.99999)
+        ? (z_far + 100.0)
+        : max0(screen_to_view_space_depth(gbufferProjectionInverse, max_raw_depth));
+
+    if (z0 <= max_surface_z + 0.15) {
+        float max_surf_d = max_surface_z * inv_neg_vz;
+        float d1_emit = min(d1, max_surf_d);
+        float d_sample_emit = clamp(d_sample, d0, max(d0, max_surf_d - 0.12));
+        vec3 scene_pos_emit = eye_scene + world_dir * d_sample_emit;
+        bool inside_solid_emit = (d_sample_emit == d_sample)
+            ? inside_solid
+            : froxel_inside_solid_voxel(scene_pos_emit);
+        scatter_per_m += froxel_local_emitter_scattering(
+            cell,
+            scene_pos_emit,
+            world_dir,
+            d0,
+            max(d1_emit, d0 + 1e-3),
+            d_sample_emit,
+            local_emit_scatter_coeff,
+            ext_per_m,
+            inside_solid_emit,
+            has_nearby_emitters
+        );
+    }
+#endif
 
     // ---- Temporal Reprojection (local per-meter history) ----
     int curr_parity = frameCounter & 1;
@@ -853,13 +1317,17 @@ void main() {
                 // Adaptive blend: smooth stationary convergence, snappy on fast turns/motion
                 vec2 uv_motion = abs(prev_uv - uv_center) * FROXEL_DIM_F.xy;
                 float motion_boost = clamp01(max(uv_motion.x, uv_motion.y) * 0.12);
-                float base_alpha = (RTGI_ADAPT_STRENGTH <= 0.0) ? 0.04 : 0.08;
+                float base_alpha = (RTGI_ADAPT_STRENGTH <= 0.0)
+                    ? 0.04
+                    : (has_nearby_emitters ? 0.035 : 0.08);
                 float alpha = mix(base_alpha, 0.28, motion_boost);
-                // Faster adaptation on sudden large shadow transitions
+                // Faster adaptation on sudden large shadow transitions (skip when
+                // local emitters are stochastically sampled to avoid flicker)
                 vec3 diff = abs(scatter_per_m - prev_scatter);
                 float lum_curr = max_of(scatter_per_m);
                 float lum_prev = max_of(prev_scatter);
-                if (max(lum_curr, lum_prev) > 1e-5
+                if (!has_nearby_emitters
+                    && max(lum_curr, lum_prev) > 1e-5
                     && max_of(diff) > 0.6 * max(lum_curr, lum_prev)) {
                     alpha = max(alpha, 0.22);
                 }
