@@ -285,12 +285,28 @@ vec2 clouds_eval_n17_const(
     }
 
     float gathered = smoothstep(1.15, 1.75, bank_scale_c) * (1.0 - scattered);
-    float gate_lo = mix(mix(-0.20, -0.15, scattered), -0.16, gathered);
-    float gate_hi = mix(0.05, 0.09, gathered);
+    // Tighten synoptic gate slightly on gathered cumulus banks so clouds group into cleaner,
+    // broader banks with open sky lanes instead of wall-to-wall low-coverage shred halos.
+    float gate_lo = mix(mix(-0.20, -0.15, scattered), -0.09, gathered);
+    float gate_hi = mix(0.05, 0.13, gathered);
     vec2 adv_gate = adv_bank + 0.15 * (wd * (dot(drift, wd) / stretch_c) + side * dot(drift, side));
     float gate_n = cf_pfbm(adv_gate / (5333.0 * macro_scale), 4, 307u);
     float gate = smoothstep(gate_lo, gate_hi, gate_n);
-    cov = clamp01(cov * gate + cov_bias);
+    // On broken cumulus skies (low cov_bias), gate positive cov_bias so it never creates a
+    // thin 0.08..0.15 shred-spawning floor across clear blue sky lanes; overcast/stratus decks
+    // (cov_bias >= 0.20) remain completely ungated.
+    float bias_gate = (cov_bias > 0.0)
+        ? mix(smoothstep(0.0, 0.35, gate), 1.0, smoothstep(0.16, 0.36, cov_bias))
+        : 1.0;
+    cov = clamp01(cov * gate + cov_bias * bias_gate);
+    // Coalesce weak detached perimeter fringes (0.06..0.24) into cohesive main cloud bodies
+    // on gathered convective banks (never alters scattered popcorn, overcast, or stratus).
+    if (gathered > 0.01 && cov_bias < 0.25) {
+        float coal_w = gathered * (1.0 - smoothstep(0.12, 0.25, cov_bias));
+        float fringe_cut = smoothstep(0.12, 0.30, cov);
+        float core_gather = clamp01(cov * mix(1.0, 1.16, smoothstep(0.22, 0.52, cov)));
+        cov = mix(cov, fringe_cut * core_gather, 0.85 * coal_w);
+    }
 
     float type_min = mix(0.40, 0.75, scattered);
     float top_raw = mix(type_min, 1.0, clamp01(0.5 + 3.2 * cell_n));
@@ -333,6 +349,8 @@ vec2 clouds_a3_streets_eval(
     ));
     float cov = lane * mix(0.45, 1.0, puffs) * (0.62 + 0.38 * env);
     cov = clamp01(cov + cov_slider_bias * smoothstep(0.08, 0.45, lane));
+    // Gather weak street-edge shreds cleanly into the main convective street puffs
+    cov *= smoothstep(0.12, 0.28, cov);
 
     float top_raw = mix(0.45, 1.0, clamp01(0.5 + 3.2 * cell_n));
     float top_type = clamp01(top_raw + 0.05 + mix(-0.10, 0.12, lane));
@@ -508,6 +526,17 @@ vec2 clouds_world_weather_field(vec2 pos) {
 
     vec2 res = active_w > 1e-4 ? (acc / active_w) : vec2(0.0);
     float coverage = clamp01(res.x * clear_cut * mix(low_active, 1.0, spatial_mix));
+    // Clean up mesoscale zone-boundary fade fringes (0.06..0.24) on fair-weather convective skies
+    // so clear-window transitions don't spawn belts of detached floating shreds.
+    float zone_clean = (1.0 - smoothstep(0.15, 0.50, clouds_params.low_shape.z))
+        * (1.0 - smoothstep(0.15, 0.50, scattered))
+        * (1.0 - smoothstep(0.15, 0.50, morph_3d.w))
+        * (1.0 - smoothstep(0.05, 0.35, rainStrength));
+    if (zone_clean > 0.01) {
+        float c_fringe = smoothstep(0.10, 0.26, coverage);
+        float c_core = clamp01(coverage * mix(1.0, 1.08, smoothstep(0.24, 0.55, coverage)));
+        coverage = mix(coverage, c_fringe * c_core, 0.80 * zone_clean);
+    }
     float top_type = clamp01(res.y);
 
     // Solid gap-free blanket for Stratus only (Asperitas keeps rolling thin glowing crests

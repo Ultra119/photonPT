@@ -87,16 +87,20 @@ vec2 cloud_horizon_incident_fallback(float local_h, float h_m, float scatter_dep
     float lh = clamp01(local_h);
     float hf = clamp(h_m / max(scatter_depth_m, 1.0), 0.0, 1.0);
     float h_eff = mix(lh, max(lh, hf), 0.25);
-    float sky_fb = mix(0.72, 0.95, pow(h_eff, 0.58));
+    // Match Coarse LV sky_prob (~0.58-0.68 on cumulus) so distant clouds keep warm ground bounce
+    // instead of saturating into dark blue zenith sky.
+    float sky_fb = mix(0.48, 0.88, pow(h_eff, 0.68));
 
     float cos_t = dot(dir, light);
-    const float g = 0.42;
-    float ms_phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.08), 1.5);
-    float tau_sim = sun_tau * cloud_scatter_transport_scale;
-    float low_ord = exp(-0.65 * tau_sim) * ms_phase;
-    float high_ord = 0.55 * exp(-0.22 * tau_sim) + 0.45 * mix(0.46, 0.90, pow(h_eff, 0.65));
-    float sun_elev = mix(0.54, 0.92, pow(max0(light.y), 0.55));
-    float multi_fb = 1.15 * mix(0.50, 0.96, h_eff) * (0.40 * low_ord + 0.60 * high_ord) * sun_elev;
+    const float g = 0.45;
+    float ms_phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.10), 1.5);
+    float tau_sim = sun_tau * (cloud_scatter_transport_scale * 0.80);
+    float low_ord = exp(-0.46 * tau_sim) * ms_phase;
+    float high_ord = 0.36 * exp(-0.16 * tau_sim) + 0.64 * mix(0.52, 0.96, pow(h_eff, 0.55));
+    float mu_s = max0(light.y);
+    float sun_elev = mix(0.54, 1.34, pow(mu_s, 0.72));
+    float fwd_mix = mix(0.48, 0.20, smoothstep(0.08, 0.55, mu_s));
+    float multi_fb = 1.28 * mix(0.58, 1.00, pow(h_eff, 0.75)) * mix(high_ord, low_ord, fwd_mix) * sun_elev;
     return vec2(multi_fb, sky_fb);
 }
 
@@ -138,10 +142,10 @@ float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float vi
     float ds = near_limit * init_k;
     float t = 0.0;
     float depth = 0.0;
-    // Damp random step jitter on far (>20 km) 4-tap clouds so tiny distant horizon puffs
-    // stay smooth and painterly instead of sparkling with 1-spp Worley noise.
-    float far_sun = smoothstep(20000.0, 42000.0, cam_dist);
-    float j_w = mix(1.0, 0.18, far_sun);
+    // Zero out random step jitter on far (>18..34 km) 4-tap clouds so tiny distant horizon puffs
+    // stay smooth and clean instead of sparkling with 1-spp 4-tap Worley noise.
+    float far_sun = smoothstep(18000.0, 34000.0, cam_dist);
+    float j_w = mix(1.0, 0.0, far_sun);
     float inv_ext = 1.0 / max(extinction, 1e-4);
     float max_depth = ((cam_dist < 20000.0) ? 6.5 : 8.5) * inv_ext;
 
@@ -230,9 +234,10 @@ vec4 cloud_source_weights(
     vec3 lit_pos = is_fractus ? (pos + vec3(0.0, 180.0, 0.0)) : pos;
     float h = troposphere_height(lit_pos);
 
-    // Sample the two-cascade light volume FIRST and immediately reduce to 4 live floats
-    // (lv_inc, lv_w, lv_beam) so ff/fm/cf/cm are 100% dead before cloud_sun_depth!
+    // Sample the two-cascade light volume FIRST and immediately reduce to 5 live floats
+    // (lv_inc, lv_sun_d, lv_w, lv_beam) so ff/fm/cf/cm are 100% dead before cloud_sun_depth!
     vec2 lv_inc = vec2(0.0);
+    float lv_sun_d = 0.0;
     float lv_w = 0.0;
     float lv_beam = 1.0;
     bool in_fine_lv = false;
@@ -244,6 +249,7 @@ vec4 cloud_source_weights(
     float f_edge = max(abs(fuv.x - 0.5), abs(fuv.y - 0.5));
 
     vec2 inc_f = vec2(0.0);
+    float sd_f = 0.0;
     float wf = 0.0;
     float bf = 1.0;
     if (f_edge < 0.48) {
@@ -255,20 +261,17 @@ vec4 cloud_source_weights(
             if (ffu.a > ff.a) { ff = ffu; fm = fmu; }
         }
         if (ff.a > 1e-5) {
-            // Final-bounce L1 anisotropy: forward side recovers high-order forward scatter while
-            // Order-2 aureole handles 10..30 deg backlit volume; backscattered side preserves Draine retroreflection.
-            float sun_d = dot(dir.xzy, fm.xyz);
-            float sun_l1 = (sun_d >= 0.0) ? 1.15 : 0.35;
+            float inv_a = 1.0 / ff.a;
+            sd_f = dot(dir.xzy, fm.xyz) * inv_a;
             float sky_l1 = (dir.y >= 0.0) ? 2.80 : 0.25;
-            vec2 ang = vec2(sun_d * sun_l1, dir.y * fm.w * sky_l1);
-            vec2 raw = (ff.yz + ang) / ff.a;
-            inc_f = vec2(max0(raw.x), clamp01(raw.y));
+            inc_f = vec2(max0(ff.y * inv_a), clamp01((ff.z + dir.y * fm.w * sky_l1) * inv_a));
             wf = smoothstep(0.0, 0.005, ff.a);
-            bf = clamp01(ff.x / ff.a);
+            bf = clamp01(ff.x * inv_a);
         }
     }
     if (f_edge <= 0.42) {
         lv_inc = inc_f;
+        lv_sun_d = sd_f;
         lv_w = wf;
         lv_beam = bf;
         in_fine_lv = true;
@@ -276,6 +279,7 @@ vec4 cloud_source_weights(
         vec2 cuv = (world_xz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5;
         float c_edge = max(abs(cuv.x - 0.5), abs(cuv.y - 0.5));
         vec2 inc_c = vec2(0.0);
+        float sd_c = 0.0;
         float wc = 0.0;
         float bc = 1.0;
         if (c_edge < 0.48) {
@@ -287,32 +291,32 @@ vec4 cloud_source_weights(
                 if (cfu.a > cf.a) { cf = cfu; cm = cmu; }
             }
             if (cf.a > 1e-5) {
-                float sun_d = dot(dir.xzy, cm.xyz);
-                float sun_l1 = (sun_d >= 0.0) ? 1.15 : 0.35;
+                float inv_a = 1.0 / cf.a;
+                sd_c = dot(dir.xzy, cm.xyz) * inv_a;
                 float sky_l1 = (dir.y >= 0.0) ? 2.80 : 0.25;
-                vec2 ang = vec2(sun_d * sun_l1, dir.y * cm.w * sky_l1);
-                vec2 raw = (cf.yz + ang) / cf.a;
-                inc_c = vec2(max0(raw.x), clamp01(raw.y));
+                inc_c = vec2(max0(cf.y * inv_a), clamp01((cf.z + dir.y * cm.w * sky_l1) * inv_a));
                 wc = smoothstep(0.0, 0.005, cf.a) * (1.0 - smoothstep(0.42, 0.48, c_edge));
-                bc = clamp01(cf.x / cf.a);
+                bc = clamp01(cf.x * inv_a);
             }
         }
         if (f_edge < 0.48) {
             float t_fc = smoothstep(0.42, 0.48, f_edge);
             lv_inc = mix(inc_f, inc_c, t_fc);
+            lv_sun_d = mix(sd_f, sd_c, t_fc);
             lv_w = mix(wf, wc, t_fc);
             lv_beam = mix(bf, bc, t_fc);
         } else {
             lv_inc = inc_c;
+            lv_sun_d = sd_c;
             lv_w = wc;
             lv_beam = bc;
         }
     }
 #endif
 
-    // Reuse precomputed fine solar beam ONLY inside the high-res fine cascade (never 750 m coarse
+    // Reuse precomputed fine solar beam ONLY inside the high-res fine cascade (never coarse
     // on primary view, which can bleed sun through backlit storm rims!); d0_sky_map (192x108)
-    // safely reuses lv_beam across the full 48 km volume.
+    // safely reuses lv_beam across the full 40 km volume.
     float sun_tau;
 #if defined PROGRAM_DEFERRED0
     if (lv_w > 0.85) {
@@ -328,39 +332,54 @@ vec4 cloud_source_weights(
     }
 #endif
 
+    float far_soft = smoothstep(22000.0, 56000.0, cam_dist);
+    // On coarse 4-tap distant sun marches (>22 km), the first tap starts ~220 m away and skips
+    // local skin self-occlusion; include local optical thickness so distant clouds stay calm.
+    float sun_tau_dir = sun_tau + far_soft * sigma_t_local * 125.0;
+
+    float cos_vl = dot(dir, light);
+    float overcast = clouds_overcast_factor();
+    // On broken backlit clouds, preserve crisp forward L1 anisotropy on rims & medium clouds
+    // (sun_tau <= 2.5) and isotropize smoothly inside deeply occluded cores (sun_tau -> 8.5)
+    // to stop coarse-voxel forward bleed without touching overcast/storm downward slab flux.
+    float backlit_iso = (1.0 - overcast) * smoothstep(0.15, 0.70, cos_vl);
+    float core_occ = smoothstep(2.5, 8.5, sun_tau);
+    float sun_l1_fwd = mix(1.15, mix(1.22, 0.25, core_occ), backlit_iso);
+    float sun_l1 = (lv_sun_d >= 0.0) ? sun_l1_fwd : 0.35;
+    lv_inc.x = max0(lv_inc.x + lv_sun_d * sun_l1);
+
     vec2 fb_raw = cloud_horizon_incident_fallback(lh, h, scatter_depth_m, light, dir, sun_tau);
-    // Gate fallback multiple scattering on thin translucent wisps (low sigma_t) so delicate
-    // semi-transparent cloud pieces stay airy instead of inheriting thick-slab radiance.
-    float thin_gate = mix(0.20, 1.0, 1.0 - exp(-sigma_t_local * 95.0));
+    // Gate fallback multiple scattering ONLY on truly tenuous translucent wisps (sigma_t < 0.002),
+    // never cutting opaque distant clouds or coarse-LV shell edges.
+    float thin_gate = mix(0.35, 1.0, 1.0 - exp(-sigma_t_local * 450.0));
     vec2 fb = vec2(fb_raw.x * thin_gate, fb_raw.y);
     vec2 incident = (lv_w > 0.995) ? lv_inc : mix(fb, lv_inc, lv_w);
 
-    float direct = phase * exp(-sun_tau);
+    float direct = phase * exp(-sun_tau_dir) * mix(1.0, 0.74, far_soft);
     // Physical 3-order local scattering around the sunlit skin:
     //   - Back/side sunlit walls (cos_vl < 0): density-gated sub-surface reflection (bounces 2..8)
     //   - Forward backlit aureole (10..30 deg around sun, sun_tau ~ 0.5..4): Order-2 HG(0.76) lobe
     //     that restores crisp backlit volume while decaying cleanly inside shadowed cloud cores.
-    float cos_vl = dot(dir, light);
     float wall_mass = 1.0 - exp(-sigma_t_local * 26.0);
     float back_w = smoothstep(0.35, -0.85, cos_vl);
-    float far_soft = smoothstep(26000.0, 56000.0, cam_dist);
-    float skin_k = mix(0.95, 0.62, far_soft);
-    float local_ms = mix(2.35, 1.55, far_soft) * back_w * wall_mass * exp(-skin_k * sun_tau);
-    float oct2_tau = exp(-0.50 * sun_tau) * (1.0 - exp(-1.25 * sun_tau));
+    float skin_k = mix(0.95, 0.55, far_soft);
+    float local_ms = mix(2.35, 0.80, far_soft) * back_w * wall_mass * exp(-skin_k * sun_tau_dir);
+    float oct2_tau = exp(-0.50 * sun_tau_dir) * (1.0 - exp(-1.25 * sun_tau_dir));
     float oct2_ph = henyey_greenstein_phase_safe(cos_vl, 0.76);
-    float oct2_fwd = 0.85 * oct2_ph * oct2_tau * smoothstep(0.30, 0.80, cos_vl);
+    float oct2_fwd = mix(0.85, 0.55, far_soft) * oct2_ph * oct2_tau * smoothstep(0.30, 0.80, cos_vl);
     float multi = (0.90 * incident.x + local_ms) * isotropic_phase + oct2_fwd;
     float sky = incident.y;
 
     // Partition upper-sky ambient across (zenith, solar-horizon, anti-solar-horizon)
     // with exact conservation (w_zen + w_fwd + w_back == 1):
     //   - Occluded/overcast interiors funnel escaping paths upward to the zenith cap
-    //   - Forward-looking view rays toward the solar azimuth escape into solar-side horizon sky
+    //   - Forward-looking view rays toward the solar azimuth escape into solar-side horizon sky,
+    //     attenuated in occluded backlit cores so shadowed bellies stay naturally cool.
     float light_above = smoothstep(-0.02, 0.08, light.y);
-    float sun_open = mix(1.0, exp(-0.28 * sun_tau), light_above);
-    float confined = max(clouds_overcast_factor(), (1.0 - sun_open) * 0.65);
-    float w_zen = mix(0.56, 0.92, confined);
-    float f_fwd = clamp01(mix(0.18, 0.95, view_solar_side));
+    float sun_open = mix(1.0, exp(-0.28 * sun_tau_dir), light_above);
+    float confined = max(overcast, (1.0 - sun_open) * 0.65);
+    float w_zen = mix(0.54, 0.90, confined);
+    float f_fwd = clamp01(mix(0.18, 0.92, view_solar_side) * mix(0.55, 1.0, sun_open));
     float w_horiz = 1.0 - w_zen;
     float w_fwd = w_horiz * f_fwd;
     float w_back = w_horiz - w_fwd;

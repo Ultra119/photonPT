@@ -646,7 +646,14 @@ float hzd_coarse_eval(
     float base = mix(0.618, base_raw, w_r);
 
     // 4. HFW p.17 / Takram coverage inflation: remap(base * gradient, 1 - cov, 1)
-    float d = hzd_remap01(base * gradient, 1.0 - cov, 1.0);
+    // Suppress isolated low-coverage shred puffs at mid/far distances (>8..26 km) on broken
+    // convective skies so tiny foreground wisps stop cluttering the view in front of big clouds.
+    float fractus_boost = clouds_unpack_morph_3d(clouds_params).w;
+    float far_clean = smoothstep(8000.0, 26000.0, ray_dist)
+        * (1.0 - smoothstep(0.15, 0.55, clouds_params.low_shape.z))
+        * (1.0 - smoothstep(0.15, 0.55, fractus_boost));
+    float cov_use = mix(cov, cov * smoothstep(0.14, 0.32, cov), 0.90 * far_clean);
+    float d = hzd_remap01(base * gradient, 1.0 - cov_use, 1.0);
     if (d <= 0.0) return 0.0;
 
     // 5. Soft base fade before surface erosion (HZD s35-36)
@@ -699,35 +706,36 @@ float hzd_belly_probe_band(
     return pres * v;
 }
 
-// F1 Fractus / Scud: ragged wisps clinging to cloud bellies & trailing downwind.
-// Reuses n0 directly (480 m upwind is inside the same 5 km NDF / 24 km zone cell) and uses
-// a single 3D belly probe so empty sub-base air never triggers 2x colortex7 + 12-hash overhead.
+// F1 Fractus / Scud: ragged wisps clinging directly to cloud bellies & undersides
+// (incorporated tightly against the cloud body so wisps never float detached in open air).
 float hzd_fractus_density(vec2 world_xz, CloudNdf n0, float h_m, float ray_dist, float layer_span, vec4 hzd_shape, float size) {
-    if (CLOUDS_FRACTUS_STRENGTH <= 0.001 || ray_dist <= 0.0 || ray_dist > 5200.0 || h_m > 0.30 * layer_span) return 0.0;
+    if (CLOUDS_FRACTUS_STRENGTH <= 0.001 || ray_dist <= 0.0 || ray_dist > 3600.0 || h_m > 0.30 * layer_span) return 0.0;
+    // Require actual local cloud presence so wisps never hang detached in clear sky away from clouds
+    if (n0.coverage <= 0.14) return 0.0;
     // Fast exact per-column height band check using already-computed n0 (when n0 is valid)
     float bottom0 = n0.min_h * layer_span;
-    float max_top0 = (n0.coverage > 0.085) ? (n0.max_h * layer_span) : (clamp(max(hzd_shape.x, 1.0) + hzd_shape.y, 0.05, 1.0) * layer_span);
-    float h_hi = bottom0 + 0.09 * max(max_top0 - bottom0, 1.0) + 100.0;
-    if (n0.coverage > 0.085 && h_m >= h_hi) return 0.0;
+    float max_top0 = n0.max_h * layer_span;
+    float h_hi = bottom0 + 0.09 * max(max_top0 - bottom0, 1.0) + 80.0;
+    if (h_m >= h_hi) return 0.0;
 
-    // Subtle airy wisps in fair weather, attached ragged scud under rain/storm bases,
-    // and boosted wind-shredded tendrils in fractocumulus / convective shower regimes.
+    // Subtle belly-hugging wisps in fair weather, attached scud under rain/storm bases,
+    // and wind-shredded tendrils in fractocumulus / convective shower regimes.
     float fractus_boost = clouds_unpack_morph_3d(clouds_params).w;
-    float frac_strength = mix(0.10, 0.24, clamp(clouds_params.low_shape.z + 0.6 * rainStrength, 0.0, 1.0))
-        * mix(1.0, 2.10, fractus_boost) * CLOUDS_FRACTUS_STRENGTH;
-    float dist_fade = 1.0 - smoothstep(3200.0, 5200.0, ray_dist);
+    float frac_strength = mix(0.05, 0.22, clamp(clouds_params.low_shape.z + 0.6 * rainStrength, 0.0, 1.0))
+        * mix(1.0, 2.40, fractus_boost) * CLOUDS_FRACTUS_STRENGTH;
+    float dist_fade = 1.0 - smoothstep(1800.0, 3600.0, ray_dist);
     if (frac_strength * dist_fade <= 0.01) return 0.0;
 
-    const float frac_drop = 140.0;
-    const float frac_trail = 480.0;
+    const float frac_drop = 65.0;
+    const float frac_trail = 140.0;
     vec2 wd = clouds_wind_dir;
 
     vec2 p1 = world_xz - wd * frac_trail;
     vec2 w1 = sample_cloud_weather_world(p1);
-    if (w1.x <= 0.12) return 0.0;
+    if (w1.x <= 0.22) return 0.0;
 
-    // Suppress wisps directly buried inside thick overhead cloud cores without a 2nd 3D fetch
-    float edge_allow = 1.0 - 0.78 * smoothstep(0.18, 0.70, n0.coverage);
+    // Cling to cloud belly undersides (requires both local cloud cover and strong overhead core)
+    float edge_allow = smoothstep(0.14, 0.34, n0.coverage) * (1.0 - 0.55 * smoothstep(0.45, 0.85, n0.coverage));
     if (edge_allow <= 0.05) return 0.0;
 
     // Conservative height-band reject using w1 BEFORE fetching noisetex or colortex7
@@ -735,12 +743,12 @@ float hzd_fractus_density(vec2 world_xz, CloudNdf n0, float h_m, float ray_dist,
     float alt_b1 = bottom0 + 0.09 * max(top1 - bottom0, 1.0);
     if (h_m <= alt_b1 - 1.55 * frac_drop || h_m >= alt_b1 + 0.35 * frac_drop + 40.0) return 0.0;
 
-    float jit = 0.70 * frac_drop * (textureLod(noisetex, world_xz / (28800.0 * size) + vec2(0.13, 0.37), 0.0).r - 0.5);
+    float jit = 0.55 * frac_drop * (textureLod(noisetex, world_xz / (28800.0 * size) + vec2(0.13, 0.37), 0.0).r - 0.5);
 
     CloudNdf n1 = n0;
     n1.coverage = w1.x;
     n1.top_type = w1.y;
-    float F = hzd_belly_probe_band(p1, n1, h_m, -0.18 * frac_drop + jit, frac_drop, layer_span, size) * 0.78 * edge_allow;
+    float F = hzd_belly_probe_band(p1, n1, h_m, -0.12 * frac_drop + jit, frac_drop, layer_span, size) * 0.80 * edge_allow;
     if (F <= 0.02) return 0.0;
 
     // Stretch Curly-Alligator wisps 1.6:1 along the wind
@@ -903,7 +911,8 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
         T = mix(T, 0.94, cb_tower_w * smoothstep(0.10, 0.35, h));
         T = mix(T, 0.06, anvil_band);
         // Never suppress erosion on the anvil rim: let Curly-Alligator fray the ice shelf organically!
-        float edge_e_mul = mix(1.18, 0.88, crisp);
+        // On fair-weather cumulus flanks/undersides, avoid over-carving thin necks into detached shreds.
+        float edge_e_mul = mix(mix(1.00, 1.18, fractus_boost), 0.86, crisp);
         edge_e_mul = mix(edge_e_mul, mix(1.26, 0.95, P), anvil_band);
 
         // Exact b22b8fe Nubis^3 fine surface up-rez (colortex6, ~460 m tile, rotated 37 deg)
