@@ -16,8 +16,8 @@ vec2 air_fog_analytic_airmass(
     // exp2(min((y - falloff_start) / -half_life, 0.0)) along [0, ray_length]
     // so analytic reflection/sky-map fog never spikes above VL near sea level.
 
-    const vec2 mul = -rcp(air_fog_falloff_half_life);
-    const vec2 add = -mul * air_fog_falloff_start;
+    vec2 mul = -rcp(fog_params.falloff_half_life);
+    vec2 add = -mul * fog_params.falloff_start;
 
     float y0 = ray_origin_world.y;
     float dy = ray_length * ray_direction_world.y;
@@ -31,9 +31,9 @@ vec2 air_fog_analytic_airmass(
     } else {
         float rcp_abs_vy = rcp(abs_vy);
         vec2 len_below
-            = clamp(air_fog_falloff_start - y_lo, 0.0, y_hi - y_lo) * rcp_abs_vy;
-        vec2 ya = max(vec2(y_lo), air_fog_falloff_start);
-        vec2 yb = max(vec2(y_hi), air_fog_falloff_start);
+            = clamp(fog_params.falloff_start - y_lo, 0.0, y_hi - y_lo) * rcp_abs_vy;
+        vec2 ya = max(vec2(y_lo), fog_params.falloff_start);
+        vec2 yb = max(vec2(y_hi), fog_params.falloff_start);
         vec2 p_a = exp2(ya * mul + add);
         vec2 p_b = exp2(yb * mul + add);
         vec2 len_above = (p_a - p_b) * rcp(-log(2.0) * mul * abs_vy);
@@ -98,11 +98,11 @@ mat2x3 air_fog_analytic(
     scattering += 2.0 * (rayleigh_scattering + mie_scattering) * isotropic_phase
         * air_fog_ambient_color();
 
-    vec2 sun_am_H = air_fog_falloff_half_life * rcp(log(2.0));
+    vec2 sun_am_H = fog_params.falloff_half_life * rcp(log(2.0));
     float y_mid = 0.5 * (ray_origin_world.y + min(ray_origin_world.y + ray_length * ray_direction_world.y, air_fog_volume_top));
-    vec2 sun_am_below = max0(air_fog_falloff_start - y_mid);
-    vec2 sun_am_above = max0(y_mid - air_fog_falloff_start);
-    vec2 sun_am = (sun_am_below + sun_am_H * exp2(-sun_am_above * rcp(air_fog_falloff_half_life)))
+    vec2 sun_am_below = max0(fog_params.falloff_start - y_mid);
+    vec2 sun_am_above = max0(y_mid - fog_params.falloff_start);
+    vec2 sun_am = (sun_am_below + sun_am_H * exp2(-sun_am_above * rcp(fog_params.falloff_half_life)))
         * (0.5 * OVERWORLD_FOG_INTENSITY) * rcp(max(light_dir.y, 0.04));
     vec3 sun_fog_trans = exp(
         -0.75 * (fog_params.rayleigh_scattering_coeff * sun_am.x
