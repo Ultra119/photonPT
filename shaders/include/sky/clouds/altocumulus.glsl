@@ -23,18 +23,29 @@ float clouds_altocumulus_density(vec2 coord, float ac_amt, float as_amt) {
 
     float density_ac = 0.0;
     if (ac_amt > eps) {
-        float patch_mask = smoothstep(0.32, 0.72, macro.z + 0.35 * (ac_amt - 0.35));
+        float patch_mask = smoothstep(0.28, 0.72, macro.z + 0.30 * (ac_amt - 0.35));
         if (patch_mask > eps) {
-            // Organized wind-normal mackerel wavelets (~600-1200 m cells)
-            vec2 wave_uv = (0.45 * across + 1.35 * along) * 0.000014 + 0.045 * warp;
+            // Distinct mid-altitude mackerel puffs ("barashki", photo B4):
+            // Crisp cellular pufflets (~450-850 m) with clear blue seams between most puffs
+            // while allowing subtle organic clustering in denser wave cores (macro.z > 0.65).
+            vec2 wave_uv = (0.55 * across + 1.25 * along) * 0.000018 + 0.040 * warp;
             vec3 w1 = textureLod(noisetex, wave_uv, 0.0).xyw;
-            vec2 fine_uv = coord * 0.000048 + 0.03 * (w1.xy - vec2(0.5, 0.43));
-            float w2 = textureLod(noisetex, fine_uv, 0.0).w;
+            vec2 cell_uv = (0.85 * across + 1.15 * along) * 0.000058 + 0.024 * (w1.xy - vec2(0.5, 0.43));
+            vec3 w2 = textureLod(noisetex, cell_uv, 0.0).xyw;
+            const mat2 rot41 = mat2(0.7547, -0.6561, 0.6561, 0.7547);
+            vec2 fine_uv = (rot41 * coord) * 0.000095 + 0.018 * (w2.xy - vec2(0.5, 0.43));
+            float w3 = textureLod(noisetex, fine_uv, 0.0).w;
 
-            float cells = 0.62 * w1.z + 0.38 * w2 - 0.12 * abs(w1.x - 0.5);
-            float thresh = mix(0.62, 0.36, ac_amt);
-            density_ac = smoothstep(thresh, thresh + 0.28, cells)
-                * patch_mask * (0.45 + 0.55 * ac_amt);
+            // Cellular puff ridges: emphasize medium+fine mackerel globules over broad solid slabs
+            float puffs = 0.48 * w2.z + 0.32 * w3 + 0.20 * w1.z;
+            // Carve crisp blue sky seams between adjacent globules, relaxing slightly in dense cores
+            float core_cluster = smoothstep(0.62, 0.90, macro.z) * ac_amt;
+            float seam = abs(w2.x - 0.5) * 0.26 + abs(w2.y - 0.43) * 0.18;
+            float cells = puffs - seam * mix(1.0, 0.42, core_cluster);
+
+            float thresh = mix(0.64, 0.47, ac_amt) - 0.04 * core_cluster;
+            density_ac = smoothstep(thresh, thresh + 0.22, cells)
+                * patch_mask * (0.50 + 0.50 * ac_amt);
         }
     }
 

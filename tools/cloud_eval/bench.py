@@ -48,6 +48,17 @@ SCENES = {
     "Day20_MultiZ_Sun": {"time": 492250, "weather": "clear",   "camera": [0, 96, 0,  90, -10], "fov": 88, "exposure": 0.28},
     "Day20_MultiZ_Hz":  {"time": 492550, "weather": "clear",   "camera": [0, 96, 0,  90,  -6], "fov": 90, "exposure": 0.34},
     "Day24_Night":      {"time": 594000, "weather": "clear",   "camera": [0, 96, 0, 180, -18], "fov": 88, "exposure": 6.00},
+    # Expanded meteorological cloud catalog anchors (Day 21..30)
+    "Day21_Cirrostratus":  {"time": 508800, "weather": "clear",   "camera": [0, 96, 0,  90, -26], "fov": 88, "exposure": 0.18},
+    "Day22_Altocumulus":   {"time": 532800, "weather": "clear",   "camera": [0, 96, 0, 100, -64], "fov": 86, "exposure": 0.18},
+    "Day23_Altostratus":   {"time": 556800, "weather": "clear",   "camera": [0, 96, 0,  90, -20], "fov": 88, "exposure": 0.20},
+    "Day24_Fractocumulus": {"time": 580800, "weather": "clear",   "camera": [0, 96, 0, 115, -16], "fov": 88, "exposure": 0.18},
+    "Day25_Stratus":       {"time": 604800, "weather": "clear",   "camera": [0, 96, 0, 100, -18], "fov": 88, "exposure": 0.22},
+    "Day26_Asperitas":     {"time": 636250, "weather": "clear",   "camera": [0, 96, 0,  90, -22], "fov": 90, "exposure": 0.34},
+    "Day27_IsolatedCb":    {"time": 660250, "weather": "clear",   "camera": [0, 96, 0,  90, -14], "fov": 86, "exposure": 0.28},
+    "Day28_Cumulonimbus":  {"time": 676800, "weather": "clear",   "camera": [0, 96, 0,  90, -14], "fov": 86, "exposure": 0.20},
+    "Day29_Showers":       {"time": 700800, "weather": "rain",    "camera": [0, 96, 0,  95, -16], "fov": 88, "exposure": 0.22},
+    "Day30_Supercell":     {"time": 724800, "weather": "thunder", "camera": [0, 96, 0,  90, -14], "fov": 86, "exposure": 0.24},
 }
 
 DEFAULT_GPU_SCENES = [
@@ -350,7 +361,7 @@ def cmd_audit(args):
         print(f"  tau p10/p50/p90/p99 = {np.percentile(tau[occ], [10, 50, 90, 99]).round(1)}")
 
 
-def find_nearest_cb(time_ticks):
+def find_nearest_cb(time_ticks, max_r=0.72):
     def cf_hash_u(px, py, salt):
         h = ((px & 0xffffffff) * 374761393 + (py & 0xffffffff) * 668265263 + (salt & 0xffffffff) * 2246822519) & 0xffffffff
         h = ((h ^ (h >> 13)) * 1274126177) & 0xffffffff
@@ -360,7 +371,7 @@ def find_nearest_cb(time_ticks):
     ang = math.radians(30.0)
     wd = (math.cos(ang), math.sin(ang))
     adv0 = (-0.5 * wd[0] * 25.0 * world_age, -0.5 * wd[1] * 25.0 * world_age)
-    PITCH = 34000.0
+    PITCH = 68000.0
     c29, s29 = 0.8746197, 0.4848096
     gpx = (c29 * adv0[0] + s29 * adv0[1]) / PITCH
     gpy = (-s29 * adv0[0] + c29 * adv0[1]) / PITCH
@@ -371,7 +382,7 @@ def find_nearest_cb(time_ticks):
             cx, cy = bx + dx, by + dy
             h0 = cf_hash_u(cx, cy, 8231)
             r_sp = (h0 & 65535) / 65535.0
-            if r_sp < 0.48:
+            if r_sp < max_r:
                 h1 = cf_hash_u(cx, cy, 8243)
                 jx = 0.25 + 0.50 * ((h1 & 65535) / 65535.0)
                 jy = 0.25 + 0.50 * ((h1 >> 16) / 65535.0)
@@ -429,6 +440,52 @@ def cmd_render(args):
             ({"time": 388800, "weather": "thunder", "camera": [tx_d - 19000 * sdx, 96.0,          tz_d - 19000 * sdz, yaw_toward(tx_d - 19000 * sdx, tz_d - 19000 * sdz, tx_d, tz_d), -16.0], "fov": 86, "exposure": 0.22}, "2. Cb Ground View"),
             ({"time": 396250, "weather": "thunder", "camera": [tx_s - 18000 * sdx, base_y + 2200, tz_s - 18000 * sdz, yaw_toward(tx_s - 18000 * sdx, tz_s - 18000 * sdz, tx_s, tz_s), -5.0], "fov": 82, "exposure": 0.30}, "3. Cb Sunset Side"),
             ({"time": 388800, "weather": "thunder", "camera": [tx_d - 22000 * sdx, base_y + 5800, tz_d - 22000 * sdz, yaw_toward(tx_d - 22000 * sdx, tz_d - 22000 * sdz, tx_d, tz_d), +10.0], "fov": 84, "exposure": 0.18}, "4. Cb Above Deck Aerial"),
+        ]
+    elif args.preset == "catalog_high":
+        specs = [
+            (SCENES["Day21_Cirrostratus"], "1. Day21 Cirrostratus (22-deg Halo)"),
+            (SCENES["Day22_Altocumulus"],  "2. Day22 Altocumulus Zenith (B4)"),
+            ({"time": 532800, "weather": "clear", "camera": [0, 96, 0, 130, -48], "fov": 86, "exposure": 0.18}, "3. Day22 Altocumulus Mid-Sky (B4)"),
+            (SCENES["Day23_Altostratus"],  "4. Day23 Altostratus"),
+        ]
+    elif args.preset == "catalog_dry":
+        specs = [
+            (SCENES["Day24_Fractocumulus"], "1. Day24 Fractocumulus"),
+            (SCENES["Day25_Stratus"],       "2. Day25 Stratus (C3 Ground)"),
+            ({"time": 604800, "weather": "clear", "camera": [0, 2900, 0, 100, +10], "fov": 88, "exposure": 0.18}, "3. Day25 Stratus Sea of Clouds (C3 Above)"),
+            (SCENES["Day26_Asperitas"],     "4. Day26 Asperitas (Sunset)"),
+        ]
+    elif args.preset == "catalog_front":
+        wdx, wdz = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+        sdx, sdz = wdz, -wdx
+        _, cx27, cz27, _ = find_nearest_cb(660250, max_r=0.58)
+        _, cx28, cz28, _ = find_nearest_cb(676800, max_r=0.34)
+        tx27, tz27 = cx27 + 4500 * wdx, cz27 + 4500 * wdz
+        # Aim directly at center of the 2x-wider colossal D2 cloud massif from ~36 km side view!
+        tx28, tz28 = cx28 + 10500 * wdx, cz28 + 10500 * wdz
+        cam27_x, cam27_z = tx27 - 30000 * sdx, tz27 - 30000 * sdz
+        cam28_x, cam28_z = tx28 - 38000 * sdx, tz28 - 38000 * sdz
+        cam28_x2, cam28_z2 = tx28 + 38000 * sdx, tz28 + 38000 * sdz
+        specs = [
+            ({"time": 660250, "weather": "clear", "camera": [cam27_x, 96.0, cam27_z, yaw_toward(cam27_x, cam27_z, tx27, tz27), -12.0], "fov": 86, "exposure": 0.28}, "1. Day27 Isolated Cb Anvil 2x (D1 Sunset)"),
+            ({"time": 676800, "weather": "clear", "camera": [cam28_x, 96.0, cam28_z, yaw_toward(cam28_x, cam28_z, tx28, tz28), -11.0], "fov": 90, "exposure": 0.20}, "2. Day28 Massive Cb 2x (D2 Side A)"),
+            ({"time": 676800, "weather": "clear", "camera": [cam28_x2, 96.0, cam28_z2, yaw_toward(cam28_x2, cam28_z2, tx28, tz28), -11.0], "fov": 90, "exposure": 0.20}, "3. Day28 Massive Cb 2x (D2 Side B)"),
+            (SCENES["Day29_Showers"], "4. Day29 Convective Showers (E4)"),
+        ]
+    elif args.preset == "catalog_storm":
+        wdx, wdz = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+        sdx, sdz = wdz, -wdx
+        _, cx30, cz30, _ = find_nearest_cb(724800, max_r=0.40)
+        _, cx30s, cz30s, _ = find_nearest_cb(732200, max_r=0.40)
+        tx30, tz30 = cx30 + 2000 * wdx, cz30 + 2000 * wdz
+        tx30s, tz30s = cx30s + 2000 * wdx, cz30s + 2000 * wdz
+        cam30_x, cam30_z = tx30 - 30000 * sdx, tz30 - 30000 * sdz
+        cam30s_x, cam30s_z = tx30s - 30000 * sdx, tz30s - 30000 * sdz
+        specs = [
+            ({"time": 724800, "weather": "thunder", "camera": [cam30_x, 96.0, cam30_z, yaw_toward(cam30_x, cam30_z, tx30, tz30), -11.0], "fov": 88, "exposure": 0.24}, "1. Day30 Supercell 2x Day 30km (D5)"),
+            ({"time": 732200, "weather": "thunder", "camera": [cam30s_x, 96.0, cam30s_z, yaw_toward(cam30s_x, cam30s_z, tx30s, tz30s), -11.0], "fov": 88, "exposure": 0.34}, "2. Day30 Supercell 2x Sunset 30km (D5)"),
+            ({"time": 724800, "weather": "thunder", "camera": [cx30, 96.0, cz30, yaw_toward(cx30, cz30, cx30 + wdx * 1000, cz30 + wdz * 1000), -26.0], "fov": 96, "exposure": 0.26}, "3. Day30 Directly Under Center (Downwind)"),
+            ({"time": 732200, "weather": "thunder", "camera": [cx30s, 96.0, cz30s, yaw_toward(cx30s, cz30s, cx30s + sdx * 1000, cz30s + sdz * 1000), -26.0], "fov": 96, "exposure": 0.36}, "4. Day30 Directly Under Center (Side Sunset)"),
         ]
     else:
         raise ValueError(f"Unknown preset: {args.preset}")
@@ -567,7 +624,7 @@ def main():
     p_au.add_argument("--scene", default="Day16_Storm", choices=sorted(SCENES.keys()))
 
     p_rn = sub.add_parser("render", help="Render 2x2 contact sheet")
-    p_rn.add_argument("preset", choices=["cb_showcase", "sunset_360"])
+    p_rn.add_argument("preset", choices=["cb_showcase", "sunset_360", "catalog_high", "catalog_dry", "catalog_front", "catalog_storm"])
     p_rn.add_argument("--out", required=True)
     p_rn.add_argument("--spp", type=int, default=4)
     p_rn.add_argument("--size", default="800x450")

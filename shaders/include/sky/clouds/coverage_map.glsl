@@ -79,14 +79,14 @@ float cf_worley2(vec2 p, uint salt) {
     return sqrt(best);
 }
 
-// Sparse isolated Cumulonimbus supercell lookup (34 km rotated jittered macro grid, 2x2 exact).
-// Guarantees at most 1 isolated Cb per ~34x34 km cell (1-3 monumental storms across a 100 km sky),
-// zero packed canyon walls, and exact continuous wind-aligned (along, across) coordinates.
+// Sparse isolated Cumulonimbus / Supercell lookup (68 km rotated jittered macro grid, 2x2 exact).
+// Guarantees at most 1 colossal storm per ~68x68 km cell (1-2 monumental storms across a 100 km sky),
+// zero packed canyon walls, zero 2x2 boundary clipping for 2x-wide storms, and exact wind coordinates.
 // extra_pad_m expands the bounding box for ray/sun-ray hoisting (0.0 for exact evaluation).
 // Returns vec4(along_m, across_m, core_radius_m, cell_act):
 //   cell_act == 0.0 when outside every active Cb bounding envelope.
 vec4 clouds_storm_cell_padded(vec2 world_xz, float anvil, float size, float extra_pad_m) {
-    const float CB_CELL_PITCH = 34000.0;
+    const float CB_CELL_PITCH = 68000.0;
     const mat2 cb_rot = mat2(0.8746197, -0.4848096, 0.4848096, 0.8746197);
     vec2 adv = world_xz - 0.5 * clouds_wind * world_age;
     float pitch = CB_CELL_PITCH * size;
@@ -95,8 +95,19 @@ vec4 clouds_storm_cell_padded(vec2 world_xz, float anvil, float size, float extr
 
     vec2 wd_r = cb_rot * clouds_wind_dir;
     vec2 sd_r = cb_rot * vec2(clouds_wind_dir.y, -clouds_wind_dir.x);
-    float max_r = mix(0.24, 0.54, clamp01(anvil));
-    float warp_pad = 2400.0 * size + extra_pad_m;
+    vec4 morph_3d = clouds_unpack_morph_3d(clouds_params);
+    float cb_massive = morph_3d.y;
+    float supercell = morph_3d.z;
+    float max_r = mix(0.45, 0.78, clamp01(anvil));
+    if (supercell > 0.01) {
+        max_r = mix(max_r, 0.42, supercell);
+    } else if (cb_massive > 0.01) {
+        max_r = mix(max_r, 0.48, cb_massive);
+    }
+    float warp_pad = 3800.0 * size + extra_pad_m;
+    float along_lo_k = mix(1.85, 2.25, max(supercell, cb_massive));
+    float along_hi_k = mix(mix(3.65, 2.95, supercell), 4.25, cb_massive);
+    float across_hi_k = mix(mix(2.15, 2.45, supercell), 2.75, cb_massive);
 
     vec4 best = vec4(0.0);
     float best_d2 = 1e9;
@@ -110,12 +121,19 @@ vec4 clouds_storm_cell_padded(vec2 world_xz, float anvil, float size, float extr
         uint h1 = cf_hash_u(c, 8243u);
         vec2 j = 0.25 + 0.50 * (vec2(float(h1 & 65535u), float(h1 >> 16u)) * (1.0 / 65535.0));
         vec2 dr = (gp - (vec2(c) + j)) * pitch;
-        float rad = mix(3400.0, 4800.0, float(h0 >> 16u) * (1.0 / 65535.0)) * size;
+        float r_u = float(h0 >> 16u) * (1.0 / 65535.0);
+        // 2x wider horizontal storm cells (~14-20 km core diameter, ~30-45 km anvil/plume span)
+        float rad = mix(6800.0, 9600.0, r_u) * size;
+        if (supercell > 0.01) {
+            rad = mix(rad, mix(7600.0, 9400.0, r_u) * size, supercell);
+        } else if (cb_massive > 0.01) {
+            rad = mix(rad, mix(9000.0, 11200.0, r_u) * size, cb_massive);
+        }
 
         float along = dot(dr, wd_r);
         float across = dot(dr, sd_r);
-        if (along < -(1.85 * rad + warp_pad) || along > (3.65 * rad + warp_pad)
-            || abs(across) > (2.15 * rad + warp_pad)) {
+        if (along < -(along_lo_k * rad + warp_pad) || along > (along_hi_k * rad + warp_pad)
+            || abs(across) > (across_hi_k * rad + warp_pad)) {
             continue;
         }
         vec2 q = vec2((along - 0.85 * rad) / (2.75 * rad), across / (1.85 * rad));
@@ -150,9 +168,15 @@ vec4 clouds_storm_cell_from_cache(vec2 world_xz, vec4 cb_cache, float size) {
     float along = dot(world_xz, wd) - cb_cache.x;
     float across = dot(world_xz, sd) - cb_cache.y;
     float rad = cb_cache.z;
-    float warp_pad = 2400.0 * size;
-    if (along < -(1.85 * rad + warp_pad) || along > (3.65 * rad + warp_pad)
-        || abs(across) > (2.15 * rad + warp_pad)) {
+    vec4 morph_3d = clouds_unpack_morph_3d(clouds_params);
+    float cb_massive = morph_3d.y;
+    float supercell = morph_3d.z;
+    float warp_pad = 3800.0 * size;
+    float along_lo_k = mix(1.85, 2.25, max(supercell, cb_massive));
+    float along_hi_k = mix(mix(3.65, 2.95, supercell), 4.25, cb_massive);
+    float across_hi_k = mix(mix(2.15, 2.45, supercell), 2.75, cb_massive);
+    if (along < -(along_lo_k * rad + warp_pad) || along > (along_hi_k * rad + warp_pad)
+        || abs(across) > (across_hi_k * rad + warp_pad)) {
         return vec4(0.0);
     }
     return vec4(along, across, rad, cb_cache.w);
@@ -194,16 +218,18 @@ vec4 cloud_zone_cell_weights(vec2 adv, float size, out ivec2 c00) {
 // Corner archetype selector for mesoscale ~24 km spatial weather cells:
 //   0 = clear-sky window, 1 = day's dominant regime, 2 = gathered cumulus banks,
 //   3 = towering massifs, 4 = A3 cloud streets, 5 = B2/B3 stratocumulus undulatus,
-//   6 = scattered cellular cumulus.
+//   6 = scattered cellular cumulus, 7 = fractocumulus shreds, 8 = C3 flat stratus deck.
 int cloud_zone_corner_id(ivec2 cell) {
     float r = float(cf_hash_u(cell, 1543u)) * (1.0 / 4294967295.0);
-    if (r < 0.22) return 0;
-    if (r < 0.50) return 1;
-    if (r < 0.60) return 2;
-    if (r < 0.70) return 3;
-    if (r < 0.80) return 4;
-    if (r < 0.90) return 5;
-    return 6;
+    if (r < 0.21) return 0;
+    if (r < 0.48) return 1;
+    if (r < 0.58) return 2;
+    if (r < 0.67) return 3;
+    if (r < 0.75) return 4;
+    if (r < 0.83) return 5;
+    if (r < 0.90) return 6;
+    if (r < 0.96) return 7;
+    return 8;
 }
 
 // Corner vertical-shape tuple (max_h, h_from_cov, table_cu) for a mesoscale cell corner.
@@ -214,7 +240,9 @@ vec3 cloud_zone_corner_shape(ivec2 cell, vec3 base_hft) {
     if (id == 3) return vec3(1.00, 0.45, 0.72); // towering convection
     if (id == 4) return vec3(0.62, 0.45, 0.50); // A3 cloud streets
     if (id == 5) return vec3(0.46, 0.40, 0.40); // B2/B3 stratocumulus undulatus
-    return vec3(0.68, 0.80, 0.52);              // scattered cellular cumulus
+    if (id == 6) return vec3(0.68, 0.80, 0.52); // scattered cellular cumulus
+    if (id == 7) return vec3(0.42, 0.58, 0.40); // ragged fractocumulus shreds
+    return vec3(0.48, 0.26, 0.40);              // C3 low flat stratus sheet
 }
 
 // Lightweight 4-corner mesoscale vertical shape lookup for density.glsl (0 texture fetches).
@@ -371,16 +399,17 @@ vec2 clouds_world_weather_field(vec2 pos) {
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
 
     vec4 hzd_ndf = clouds_unpack_hzd_ndf(clouds_params);
-    vec2 bank_ctrl = clouds_unpack_org_ice(clouds_params).xy;
     vec2 custom_ctrl = clouds_unpack_mid_wave(clouds_params).zw;
+    float rain_open = clouds_unpack_optics_detail(clouds_params).w;
+    vec4 morph_3d = clouds_unpack_morph_3d(clouds_params);
+    float asperitas = morph_3d.x;
+    float supercell = morph_3d.z;
     float cov_slider_bias = (CLOUDS_VOLUMETRIC_COVERAGE - 1.0) * 0.45;
 
     float footprint = hzd_ndf.x;
     float cov_bias = hzd_ndf.y;
     float type_bias = hzd_ndf.z;
     float scattered = hzd_ndf.w;
-    float base_stretch = mix(1.0, 2.35, bank_ctrl.x);
-    float base_scale = 1.0 + 1.2 * bank_ctrl.y;
     float base_streets = custom_ctrl.x;
     float base_undul = custom_ctrl.y;
 
@@ -409,35 +438,28 @@ vec2 clouds_world_weather_field(vec2 pos) {
     float w_a3    = 0.0;
     float w_b2    = 0.0;
     float w_scat  = 0.0;
+    float w_frac  = 0.0;
+    float w_st    = 0.0;
 
     if (spatial_mix > 0.005) {
         ivec2 c00;
         vec4 cw = cloud_zone_cell_weights(adv, size, c00);
         w_base = 1.0 - spatial_mix;
 
-        int id0 = cloud_zone_corner_id(c00);
-        float w0 = cw.x * spatial_mix;
-        if (id0 == 0) w_clear += w0; else if (id0 == 1) w_base += w0;
-        else if (id0 == 2) w_cu += w0; else if (id0 == 3) w_tow += w0;
-        else if (id0 == 4) w_a3 += w0; else if (id0 == 5) w_b2 += w0; else w_scat += w0;
-
-        int id1 = cloud_zone_corner_id(c00 + ivec2(1, 0));
-        float w1 = cw.y * spatial_mix;
-        if (id1 == 0) w_clear += w1; else if (id1 == 1) w_base += w1;
-        else if (id1 == 2) w_cu += w1; else if (id1 == 3) w_tow += w1;
-        else if (id1 == 4) w_a3 += w1; else if (id1 == 5) w_b2 += w1; else w_scat += w1;
-
-        int id2 = cloud_zone_corner_id(c00 + ivec2(0, 1));
-        float w2 = cw.z * spatial_mix;
-        if (id2 == 0) w_clear += w2; else if (id2 == 1) w_base += w2;
-        else if (id2 == 2) w_cu += w2; else if (id2 == 3) w_tow += w2;
-        else if (id2 == 4) w_a3 += w2; else if (id2 == 5) w_b2 += w2; else w_scat += w2;
-
-        int id3 = cloud_zone_corner_id(c00 + ivec2(1, 1));
-        float w3 = cw.w * spatial_mix;
-        if (id3 == 0) w_clear += w3; else if (id3 == 1) w_base += w3;
-        else if (id3 == 2) w_cu += w3; else if (id3 == 3) w_tow += w3;
-        else if (id3 == 4) w_a3 += w3; else if (id3 == 5) w_b2 += w3; else w_scat += w3;
+        for (int ci = 0; ci < 4; ++ci) {
+            ivec2 cc = c00 + ivec2(ci & 1, ci >> 1);
+            int id = cloud_zone_corner_id(cc);
+            float w = cw[ci] * spatial_mix;
+            if (id == 0) w_clear += w;
+            else if (id == 1) w_base += w;
+            else if (id == 2) w_cu += w;
+            else if (id == 3) w_tow += w;
+            else if (id == 4) w_a3 += w;
+            else if (id == 5) w_b2 += w;
+            else if (id == 6) w_scat += w;
+            else if (id == 7) w_frac += w;
+            else w_st += w;
+        }
     }
 
     // Early-out inside pure clear-sky mesoscale windows
@@ -505,15 +527,53 @@ vec2 clouds_world_weather_field(vec2 pos) {
         );
         active_w += w_scat;
     }
+    if (w_frac > 0.005) {
+        acc += w_frac * clouds_eval_n17_const(
+            adv, drift, wd, side, size, cell_n,
+            mix(1.0, 2.35, 0.56), 1.05, 0.92, clamp(cov_slider_bias, -0.60, 0.60), -0.22, 0.75
+        );
+        active_w += w_frac;
+    }
+    if (w_st > 0.005) {
+        acc += w_st * clouds_eval_n17_const(
+            adv, drift, wd, side, size, cell_n,
+            mix(1.0, 2.35, 0.35), 1.65, 0.0, clamp(0.60 + cov_slider_bias, -0.60, 0.60), -0.50, 0.0
+        );
+        active_w += w_st;
+    }
 
     vec2 res = active_w > 1e-4 ? (acc / active_w) : vec2(0.0);
     float coverage = clamp01(res.x * clear_cut * mix(low_active, 1.0, spatial_mix));
     float top_type = clamp01(res.y);
 
-    // Solid gap-free nimbostratus floor under active rain while preserving organic belly relief [0.78..0.98]
+    // Solid gap-free blanket for Stratus only (Asperitas keeps rolling thin glowing crests
+    // so low sunset light physically illuminates wave faces!).
+    float solid_deck = smoothstep(0.94, 0.98, clouds_params.low_shape.z) * smoothstep(0.55, 0.60, cov_bias);
+    if (solid_deck > 0.01) {
+        coverage = mix(coverage, 0.90 + 0.08 * coverage, solid_deck);
+    }
+    if (asperitas > 0.01) {
+        // Dramatic rolling wave bands: thick dark troughs (0.96) alternating with thin glowing crests (0.46)
+        vec2 u_dir = normalize(wd * 0.85 + side * 0.52);
+        vec2 u_perp = vec2(u_dir.y, -u_dir.x);
+        float wa = dot(adv, u_dir);
+        float wc = dot(adv, u_perp);
+        float w_warp = 1800.0 * size * cf_pfbm(vec2(wa / (12000.0 * size), wc / (16000.0 * size)), 2, 1709u);
+        float roll = smoothstep(-0.24, 0.24, cf_pfbm(vec2((wa + w_warp) / (2600.0 * size), wc / (8800.0 * size)), 3, 1723u));
+        float asp_cov = mix(0.46, 0.98, roll);
+        coverage = mix(coverage, asp_cov, asperitas);
+        top_type = mix(top_type, mix(0.18, 0.48, roll), asperitas);
+    }
+
+    // Solid gap-free nimbostratus floor under active rain (preserved for overcast/storm),
+    // while broken convective showers (rain_open > 0) keep dramatic sunlit gaps (E4)
+    // and Supercell preserves a bright dry inflow horizon around the giant mesocyclone (D5).
     if (rainStrength > 0.01) {
         float rain_w = smoothstep(0.15, 0.85, rainStrength);
-        coverage = mix(coverage, 0.78 + 0.20 * coverage, rain_w);
+        float solid_cov = 0.78 + 0.20 * coverage;
+        float shower_cov = clamp01(0.16 + 0.88 * coverage);
+        float open_cov = mix(shower_cov, clamp01(0.08 + 0.55 * coverage), supercell);
+        coverage = mix(coverage, mix(solid_cov, open_cov, rain_open), rain_w);
     }
 
     // Convective storm cores in storm weather (surrounding sky keeps its normal regime)
