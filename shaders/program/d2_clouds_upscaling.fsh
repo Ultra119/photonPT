@@ -455,17 +455,13 @@ void main() {
         history_weight = 1.0 - rcp(base_samples + samples + 1.0);
     }
 
-    // Gentle edge-preserving prefilter only on disocclusion or initial refill
-    // (removed permanent low-sun 3x3 blur now that 1-spp noise is suppressed).
-    float early_blur = disocclusion
-        ? 0.45
-        : (0.25 * (1.0 - smoothstep(
-               0.0,
-               float(checkerboard_area * 2),
-               moving_age
-           )));
-    if (fresh && grazing > 0.0) {
-        raw_fresh.rgb = mix(raw_fresh.rgb, clamp(raw_fresh.rgb, box_min.rgb, box_max.rgb), 0.5 * grazing);
+    // Gentle edge-preserving prefilter on disocclusion, initial refill, or camera motion
+    // (fades cleanly to 0.0 when stationary so still-frame PT accumulation stays 100% crisp).
+    float young_w = 1.0 - smoothstep(0.0, float(checkerboard_area * 3), moving_age);
+    float early_blur = disocclusion ? 0.58 : (0.34 * young_w);
+    if (fresh && (!still || young_w > 0.0 || grazing > 0.0)) {
+        float clamp_w = max(0.50 * grazing, 0.45 * max(young_w, float(!still) * 0.65));
+        raw_fresh.rgb = mix(raw_fresh.rgb, clamp(raw_fresh.rgb, box_min.rgb, box_max.rgb), clamp_w);
     }
     vec4 fresh_sample = mix(raw_fresh, spatial_smooth, early_blur);
     if (!disocclusion && !still) {
@@ -475,7 +471,7 @@ void main() {
         vec4 clamped_history = clamp(history, box_min, box_max);
         history = mix(history, clamped_history, clamp_strength);
 
-        float turn_blur = 0.15 * smoothstep(2.0, 12.0, pixel_shift);
+        float turn_blur = 0.36 * smoothstep(1.5, 10.0, pixel_shift);
         fresh_sample = mix(raw_fresh, spatial_smooth, max(early_blur, turn_blur));
 
         if (fresh) {
