@@ -1,151 +1,131 @@
-# Real-Time 2-Bounce Cached Volumetric Cloud PT, Upper Layers & Cohesion — Handoff
+# Real-Time Multi-Bounce Cached Volumetric Cloud PT — Handoff (Ready for Stage 4: RDNA2/ACO Optimization)
 
 **Date:** 2026-12-26  
 **Branch:** `copy-arena`  
-**HEAD Commit:** `dd96c85` (*Add experimental cached cloud path tracing*)  
 **Commit Chain This Session:**
-- `27fa520` — *Calibrate volumetric cloud optical depth, scattering, and curved-Earth lighting*
-- `96f116f` — *Reduce detached cloud shreds and tighten fractus wisps to cloud bodies*
-- `01847a4` — *Unify upper-cloud density and lighting*
-- `dd96c85` — *Add experimental cached cloud path tracing* (v1 prototype)
-- **Uncommitted Working Tree (RT-PT v2 + Skill update):**
-  - `shaders/include/sky/clouds/troposphere.glsl` (RT-PT v2 enabled via `#define CLOUDS_PT_EXPERIMENTAL`, `VGPR=128 / MaxWaves=4`, antithetic 2-vertex Bounce 0, Dual-Lobe Delta-M1 Bounce 1)
-  - `shaders/program/d2_clouds_upscaling.fsh` (zero-cost motion-only / young-history PT prefilter; `0.0` when stationary)
-  - `.agents/skills/photon-pt/SKILL.md` (repo-local `./venv/bin/python` + script/bench hygiene rule)
-  - Untracked: `tools/cloud_eval/HANDOFF.md`, `config.db`, `settings.json`
+- `be8f0ad` — *clouds: checkpoint RT-PT v2 baseline and handoff*
+- `10ae136` — *clouds: replace legacy RT with multi-bounce cached PT and 3-lobe radiance cache*
+- `HEAD` (next commit) — *clouds: deterministic Delta-M + antithetic Bounce-1 split, fractus hole fix, still_samples=128*
+- Untracked workspace files (leave untouched): `config.db`, `settings.json`
 
 **Environment / Tools:**
 - AMD Radeon RX 6800 XT (Mesa RADV/radeonsi ACO)
-- Unified repo-local Python venv: **`./venv/bin/python`** (`moderngl`, `glcontext`, `pypng`, `numpy`, `scipy`, `pillow`, `matplotlib`, `pytest`); `tools/offline/run.sh` now auto-prefers `./venv/bin/python`.
-- New named subcommands in `tools/cloud_eval/bench.py`:
-  - `bench.py pt_cmp [--with-upper] [--ref <sha>] [--out <png>]`
-  - `bench.py diag_zones [--terminator]`
-  - `bench.py aco [--scene Day10_Cumulus]`
-  - `bench.py render upper_showcase --out <png>` (+ `Day6_BrokenOv`, `Day6_BrokenOv_Sun`, `Day21_Halo_Sun`, `Twilight_NLC`, `Day10_SunAw_10d`, `Day10_Sun_Face`)
+- Unified repo-local Python venv: **`./venv/bin/python`** (`moderngl`, `glcontext`, `pypng`, `numpy`, `scipy`, `pillow`, `matplotlib`, `pytest`)
+- Extended `tools/cloud_eval/bench.py` flags:
+  - `--defines CLOUDS_PT_BOUNCES=2` / `3` on `gpu`, `aco`, `pt_cmp`, `diag_zones`
+  - `--pt-cache tools/cloud_eval/cache_pt/bench_51de00526bbb_320x180_s256` on `pt_cmp` and `diag_zones` (reuses baked 256–512 SPP PT references in seconds)
 
 ---
 
-## 1. Major Breakthrough: Real-Time 2-Bounce Cached Volumetric PT Is 20–33% FASTER Than Old RT
+## 1. Completed Stages (0, 1, 2, 3)
 
-### What `draw_troposphere_clouds_pt` (`CLOUDS_PT_EXPERIMENTAL`) Actually Uses vs What Can Be Deleted
+### Stage 0–2: Clean Multi-Bounce Cached PT Engine + 3-Lobe 3D Radiance Cache (`10ae136`)
+- **Legacy RT completely deleted** from `shaders/include/sky/clouds/troposphere.glsl` (`cloud_source_weights`, `local_ms`, `oct2_fwd`, `thin_gate`, `sun_l1` hacks, `CloudIntegral`/`integrate_cloud_step`).
+- **Compact noise-free `PROGRAM_DEFERRED0` (`d0_sky_map`) evaluator:** 5–6× faster (`0.28–0.52 ms → 0.06–0.09 ms`, `VGPR=112, MaxWaves=4`).
+- **Progressive Wiscombe Delta-M Multi-Bounce PT (`CLOUDS_PT_BOUNCES`):**
+  - New slider `CLOUDS_PT_BOUNCES` (`[1 2 3 4 6 8]`) wired across `settings.glsl`, `shaders.properties`, `shaders/lang/en_US.lang`.
+  - Profile layout:
+    - `low`: `TU=4`, `CLOUDS_PT_BOUNCES=1`
+    - `medium`: `TU=3`, `CLOUDS_PT_BOUNCES=2`
+    - `high`: `TU=2`, `CLOUDS_PT_BOUNCES=2`
+    - `ultra`: `TU=2`, `CLOUDS_PT_BOUNCES=3`
+    - `screenshot`: `TU=1`, `CLOUDS_PT_BOUNCES=6` (`still_samples=256`)
+  - Exact `atmosphere_scattering(w)` on escaping sky rays + lower-troposphere Rayleigh airlight on ground bounce + 6-tap reduced-extinction `cloud_sun_depth` (eliminated backlit Jensen overshoot).
+- **Upgraded 3D World-Space Radiance Cache (`cloud_scatter.csh` + `scatter_clipmap.glsl`):**
+  - Real 3-lobe sky transport `(sky_zen, sky_fwd, sky_back)` stored in `128×128×72` (`cloud_light_a/b_img`) + `coarse_sky_h[65536]` in `bufferObject.5 = 1400000` (Fine `96×96×24` @ 10 km, Coarse `64×64×16` @ 40 km).
+  - Exact curved-Earth horizon occlusion in `compute_beam_world` + strict **P1 realizability clamp** (`|m.xyz| <= 0.95 * E0`, `|m.w| <= 0.95 * sky_sum`) + symmetric zero-mean L1 coupling (`0.72`).
+  - **Fixed square storm seam:** replaced buggy `f_edge <= 0.46` early-return fade with smooth **circular** `Fine → Coarse` (`f_rad ∈ [0.36, 0.47]`) and `Coarse → Fallback` (`c_rad ∈ [0.36, 0.48]`) transitions + upward cloud-base voxel probe. Confirmed gone in live Minecraft.
 
-**ACTUALLY USED by RT-PT v2 (KEEP — zero RT hacks here!):**
-1. **`density.glsl` + `coverage_map.glsl`**: 3D cloud shape, `cloud_column_is_empty_cb` empty-space skip, hoisted 2 km `cb_cache` / `zone_hft`.
-2. **`cloud_scatter.csh` (`prepare1_a..m`) + `scatter_clipmap.glsl`**: **This is our World-Space Cloud Radiance Cache for `bounce >= 2`** (`0.35–0.45 ms`). Because clouds have `albedo = 0.9999` (20–80 bounces average), closing `bounce >= 2` into this 3D radiance cache is what makes 2-bounce PT match 256-bounce offline PT in ~1 ms!
-3. **`cloud_sun_depth`**: Used ONLY 2–3 times per hit pixel (`p0a`, `p0b`, `p1`) instead of 15–30 times inside the primary loop!
-4. **`cloud_horizon_incident_fallback`**: Used ONLY as the `bounce >= 2` cache fallback beyond `±20 km` (`lv_w == 0`).
-5. **Unified upper layers (`upper_density.glsl`, `upper_common.glsl`, `altocumulus.glsl`, `cirrus.glsl`, `noctilucent.glsl`)**: Top-down `upper_cloud_sun_transmittance` (1 call per hit pixel + `cloud_scatter.csh` beam + `cloud_shadows.glsl` terrain shadows).
-6. **`cloud_ground_radiance` + 3-lobe `cloud_sky_zenith/fwd/back` + `clouds_aerial_perspective` + `d2_clouds_upscaling.fsh`**: Exact physical sky/ground escape (`cloud_pt_eval_sky_dir` uses the exact partition-of-unity lobes of `atmosphere_cloud_sky_lobes`) + wind-reprojected temporal accumulation.
-7. **`PROGRAM_DEFERRED0` (`d0_sky_map`, 192×108 single-frame reflection/ambient sky map)**: Currently still calls the old analytic path because `d0_sky_map` has no temporal accumulation. Can be replaced with a tiny ~30-line noise-free macro/cache evaluator so ALL legacy RT hacks are deleted!
-
-**COMPLETELY DEAD / CAN BE DELETED WHEN REMOVING LEGACY RT (~280–300 lines in `troposphere.glsl`!):**
-- `cloud_source_weights()` (~150 lines)
-- `local_ms` (fake back/side sunlit-wall reflection hack)
-- `oct2_fwd` (fake Order-2 HG(0.76) backlit aureole hack)
-- `sun_l1` smoothstep/core-bleed hack & `sun_tau_dir` / `far_dir_atten` distant contrast hacks
-- `thin_gate` hack
-- `CloudIntegral` + `integrate_cloud_step()` per-step weight accumulation
-- Old primary-view loop in `draw_troposphere_clouds()`
-- **Bonus win:** deleting the dead RT code from `troposphere.glsl` will drop `d1_clouds` ACO `Code Size` from `163.8 KB → ~95 KB` (cleaner I-cache!).
-
----
-
-## 2. Verified Baseline Numbers (Current Working Tree — RT-PT v2 + Unified Upper Layers + Cohesion)
-
-### A. RX 6800 XT Wave32 GPU Performance (`bench.py gpu`) — **20–33% Faster Than Old RT**
-```
-Old RT (after upper-layer rewrite) -> RT-PT v2 (current working tree):
-Scene            |   p0 | p1Sh |   d0 |  scW | d1_TU2        | d1_TU3        | GameTU2       | GameTU3       | TDP
-----------------------------------------------------------------------------------------------------------------------
-Day10_Cumulus    | 0.04 | 0.14 | 0.28 | 0.39 | 2.18 -> 1.74m | 1.22 -> 0.93m | 2.09 -> 1.80m | 1.56 -> 1.36m | 241W
-Day10_Sunset     | 0.04 | 0.24 | 0.26 | 0.42 | 2.19 -> 1.67m | 1.20 -> 0.90m | 2.26 -> 1.88m | 1.72 -> 1.45m | 241W
-Day10_Sunset_Aw  | 0.04 | 0.24 | 0.25 | 0.42 |         1.44m |         0.78m |         1.74m |         1.38m | 238W
-Day15_Rain       | 0.05 | 0.16 | 0.25 | 0.35 | 2.38 -> 1.91m | 1.33 -> 1.01m | 2.17 -> 1.86m | 1.59 -> 1.37m | 242W
-Day16_Storm      | 0.06 | 0.34 | 0.52 | 0.82 | 3.85 -> 3.08m | 2.08 -> 1.40m | 3.50 -> 3.44m | 2.53 -> 2.51m | 203W
-Day21_Cirrostr.  | 0.01 | 0.02 | 0.01 | 0.06 |         0.21m |         0.11m |         0.22m |         0.16m | 202W
-Day22_Altocum.   | 0.01 | 0.02 | 0.01 | 0.08 |         0.12m |         0.06m |         0.18m |         0.15m | 169W
-Day23_Altostr.   | 0.01 | 0.02 | 0.02 | 0.08 |         0.19m |         0.10m |         0.23m |         0.18m | 145W
-```
-- **ACO (`bench.py aco`):** `d1_clouds` W32 `[21]` = **`VGPR=128`, `SGPR=108`, `MaxWaves=4`, `Scratch=0`, `Spill=0/0`**, `Code=163820` (improved from v1 `VGPR=144 / MaxWaves=3`).
-
-### B. RT-PT v2 vs Geometry-Matched Clean Offline PT (`256–512 SPP`, `320×180`, `op > 0.70`)
-Cached PT dir: `tools/cloud_eval/cache_pt/bench_bae5f66cf9d2_320x180_s256`  
-Comparison PNG: `/home/ultra119/.gemini/antigravity/brain/75384415-de43-448c-b220-86eb064e960f/scratch/rt_pt_v2_vs_clean_pt.png`
-
-```
-=== RT-PT v2 (16 SPP, converged gameplay) ===
-  Day10_SunAw_10d   : l1=0.142 p50=0.94 miss= 2.6% phan= 7.0% B/R=0.98(0.94) chr=0.025 | SH30=1.02 B/R=1.12(1.21)
-  Day10_Sun_Face    : l1=0.300 p50=0.94 miss=10.1% phan=15.2% B/R=0.57(0.58) chr=0.029 | SH30=0.99 B/R=0.83(0.88)
-  Day10_Cumulus     : l1=0.136 p50=0.99 miss= 5.5% phan= 4.6% B/R=1.05(1.06) chr=0.021 | SH30=1.03 B/R=1.26(1.38)
-  Day15_Rain        : l1=0.195 p50=0.83 miss= 0.1% phan=21.8% B/R=1.01(0.97) chr=0.012 | SH30=0.89 B/R=1.20(1.19)
-  Day16_Storm       : l1=0.187 p50=0.96 miss= 6.5% phan=12.1% B/R=1.00(1.05) chr=0.018 | SH30=1.00 B/R=1.54(1.53)
-
-=== RT-PT v2 (1 SPP raw, before temporal/spatial denoising) ===
-  Day10_SunAw_10d   : l1=0.209 p50=0.93 miss= 5.5% phan=18.2% B/R=0.99(0.94) chr=0.036 | SH30=1.00 B/R=1.15(1.21)
-  Day10_Sun_Face    : l1=0.464 p50=0.90 miss=12.1% phan=29.9% B/R=0.62(0.58) chr=0.043 | SH30=0.99 B/R=0.87(0.88)
-  Day10_Cumulus     : l1=0.224 p50=1.00 miss=10.3% phan=15.1% B/R=1.04(1.06) chr=0.036 | SH30=1.01 B/R=1.28(1.38)
-  Day15_Rain        : l1=0.286 p50=0.88 miss= 4.7% phan=30.7% B/R=1.01(0.97) chr=0.026 | SH30=0.96 B/R=1.27(1.19)
-  Day16_Storm       : l1=0.358 p50=0.98 miss=16.1% phan=25.8% B/R=1.02(1.05) chr=0.031 | SH30=1.00 B/R=1.62(1.53)
-```
-
-### C. Unified Upper Layers + Top-Down Shadowing (`01847a4`)
-- 6-panel showcase PNG: `/home/ultra119/.gemini/antigravity/brain/75384415-de43-448c-b220-86eb064e960f/scratch/upper_showcase_v1.png`
-- Combined PT vs RT PNG (`--with-upper`): `/home/ultra119/.gemini/antigravity/brain/75384415-de43-448c-b220-86eb064e960f/scratch/upper_pt_vs_rt.png`
-- `Day21_Halo_Sun` & `Day23_Altostratus`: `l1 = 0.000`, `p50 = 1.00` (exact match between RT and PT because `clouds_pt.comp` composites the same upper layers & applies `upper_cloud_sun_transmittance` to NEE).
-- `Day6_BrokenOv_Sun`: `FAR p50 = 0.99`, `SH30 = 0.97`, `B/R = 1.58 (pt 1.55)`.
-
-### D. Cloud Cohesion & Shred Cleanup (`96f116f`)
-- A/B PNG vs `27fa520`: `/home/ultra119/.gemini/antigravity/brain/75384415-de43-448c-b220-86eb064e960f/scratch/cohesion_ab_vs_27fa520.png`
-- 3D audit (`clip% = 0.00%` everywhere): `Day10_Cumulus` `p50 = 8.4`, `Shred<1.5 = 14.3%`; `Day13_Towering` `Occ = 23.0%`; `Day15_Rain` `p50 = 20.8`; `Day16_Storm` `p50 = 59.7`.
-
-### E. Static Checks & Live Verification
-- `check.py`: `deferred2.fsh`, `deferred2_c.csh` (default + `!CLOUDS_CIRRUS !CLOUDS_NOCTILUCENT`), `prepare1.fsh`, `prepare1_a.csh`, `deferred.fsh`, `deferred1.fsh` — all **`rc=0`**.
-- Live Iris reload: `Shaders reloaded` (`256 programs`, `0 errors`).
+### Stage 3: Bounce-1 Variance Reduction & Temporal Convergence (Current `HEAD`)
+- **Root-cause ablation** proved `primary dither` and `sun_depth jitter` contributed `0.0%` of near-cloud grain; ~100% of near-cloud (`2–5 km`) 1-SPP noise (`CV 25–122%`) came from the `65.4% / 34.6%` Delta-M forward-vs-scatter coin flip + UP/DOWN sky-vs-ground bounce variance + unclamped Bounce-1 Mie fireflies.
+- **Deterministic 3-branch Delta-M + Antithetic Bounce-1 Split (`troposphere.glsl`):**
+  - `br == 0` (`f_tot ≈ 65.4%`, 7 steps / 3 km): forward continuation along `dir` (continues into explicit `b = 2 .. CLOUDS_PT_BOUNCES - 1` on `ultra`/`screenshot`).
+  - `br == 1, 2` (`0.5 * rem ≈ 17.3%` each, 5 steps): antithetic `(+phi, +cos)` and `(phi + 0.5, 1 - cos)` wide `mie_p_dm` pair (cancels sky-vs-ground UP/DOWN noise on frame 1) with soft `phase_b` cap `6.0`.
+- **Fixed fractus-edge sky-hole bug:** removed `+180 m` upward bounce-origin teleport on fractus wisps (cache lookup already probes upward) and prevented `br == 0` (`w == dir`) from falsely escaping into clear blue sky when the primary ray hit an opaque background cloud (`transmission < 0.05`).
+- **Raised `still_samples` in `d2_clouds_upscaling.fsh`:** `34 → 128` gameplay (`192 → 256` screenshot), keeping instantaneous turn responsiveness untouched.
 
 ---
 
-## 3. Next Session Roadmap (Ordered)
+## 2. Verified Baseline Numbers (Current `HEAD`)
 
-1. **Remove Legacy RT Cloud Path Completely & Make Cached PT the Main Engine (`troposphere.glsl`):**
-   - Delete `cloud_source_weights`, `local_ms`, `oct2_fwd`, `thin_gate`, `sun_l1` core-bleed hacks, `CloudIntegral`/`integrate_cloud_step`, and the old primary-view `draw_troposphere_clouds` loop (~280–300 lines).
-   - Keep a compact (~30-line), noise-free cache-only evaluator exclusively for `#ifdef PROGRAM_DEFERRED0` (`d0_sky_map` 192×108 single-frame sky map).
-   - Verify ACO `Code Size` shrinks (`163 KB → ~95 KB`) and `VGPR <= 128` (`MaxWaves >= 4`, `Scratch = 0`, `Spill = 0`).
+### A. Live Minecraft Camera Noise Reduction (`colortex9` & `colortex11`, RX 6800 XT)
+- Live reload: `wall = 8.39 ms (119.2 FPS)`, `sc = 0.46 ms`, **`NaN check: Scanned 25 texture(s); no NaN/Inf found`**.
+- Converged `colortex11` local 3×3 CV on user's live scene (`10ae136` → current `HEAD`):
+  - `2.0–3.6 km`: **`6.5% → 3.1%`** (`p90: 13.8% → 9.1%`, **-52%**)
+  - `3.6–5.0 km`: **`5.1% → 1.8%`** (`p90: 12.3% → 9.5%`, **-65%**)
+  - `5.0–10.0 km`: **`3.9% → 1.6%`** (`p90: 12.3% → 8.2%`, **-59%**)
+- Single-frame raw `colortex9` CV (`3.6–5.0 km`): **`25.2% → 14.6%`** (`-42%`).
 
-2. **Fix Remaining `Day15_Rain` Darkening (`p50 = 0.83 → 1.00`) & Fine-Tune `Day10_SunAw` (`0.94 → 1.00`):**
-   - Root cause on `Day15_Rain`: on thick overcast decks (`overcast = 1.0`), when the 26% wide bounce lobe (`HG(0.12)`) points downward (`w1.y < 0`), `T1` escapes out the bottom of the cloud into dark rainy `ground_col` (`Y ≈ 0.05`) instead of reflecting from the sunlit upper cloud deck, AND `scat1` only takes 6 bounce steps (`~1.4 km` inside a 2.5 km deck).
-   - Inspect `p0`/`p1` bounce energy & `cloud_pt_sample_cache` on `Day15_Rain` + `Day10_SunAw_10d` + `Day6_BrokenOv_Sun` (`bench.py pt_cmp --with-upper`) and bring all 6 scenes to `p50 ≈ 0.97–1.02`.
+### B. PT Parity vs 256–512 SPP Clean Offline PT (`bench.py pt_cmp`, `CLOUDS_PT_BOUNCES=2`, 16 SPP)
+Cached PT dir: `tools/cloud_eval/cache_pt/bench_51de00526bbb_320x180_s256`
+```
+Day10_SunAw_10d : l1=0.129 p50=0.97 miss= 0.7% phan= 7.8% B/R=1.00(0.94) chr=0.025 | SH30=1.04 | FAR p50=1.00 hf= 2.7%( 5.0%)
+Day10_Sun_Face  : l1=0.264 p50=1.06 miss=16.3% phan= 1.8% B/R=0.55(0.58) chr=0.023 | SH30=1.17 | FAR p50=1.00 hf=19.8%(21.7%)
+Day10_Cumulus   : l1=0.132 p50=1.04 miss= 5.6% phan= 1.9% B/R=1.07(1.06) chr=0.017 | SH30=1.04 | FAR p50=1.00 hf= 2.8%( 4.4%)
+Day15_Rain      : l1=0.138 p50=0.90 miss= 0.3% phan= 6.6% B/R=1.02(0.97) chr=0.013 | SH30=1.00 | FAR p50=1.01 hf= 1.1%( 4.6%)
+Day16_Storm     : l1=0.200 p50=1.09 miss=14.6% phan= 2.3% B/R=1.03(1.05) chr=0.016 | SH30=1.09 | FAR p50=1.03 hf= 1.4%( 4.8%)
+```
 
-3. **Polish Real-Time Cloud Denoising (Post-FX / `d2_clouds_upscaling.fsh`):**
-   - User noted: *"шума меньше, есть все равно но тут даже на постфкс можно выкрутить и будет хорошо."*
-   - Add a clean, lightweight **edge-stopping spatial denoise** (variance/luma + `apparent_distance` + `transmittance`-guided 3×3 or 5×5 a-trous tap inside `d2_clouds_upscaling.fsh`, or a dedicated tiny post-filter pass if needed) that:
-     - Eliminates remaining `1–4 SPP` grain during camera motion & disocclusion (especially backlit sunset),
-     - Preserves 100% sharp silhouettes & zero edge bleed across `apparent_distance` / `transmittance` discontinuities,
-     - Automatically ramps down to `0.0` during stationary `still_samples` accumulation so still frames / `screenshot` mode converge to raw unbiased PT!
-   - Also test **2-bounce sky/ground MIS or 2nd bounce direction reuse** if single-frame noise can be dropped further within the `<= 1.5 ms` `d1_TU3` budget.
+### C. RX 6800 XT Wave32 GPU Performance (`bench.py gpu`) & Mesa ACO (`bench.py aco`) — **Stage 4 Targets!**
+```
+CLOUDS_PT_BOUNCES=2 (high):
+  Day10_Cumulus : p0=0.04 p1Sh=0.14 d0=0.08 scW=0.45 | d1_TU2=2.69 d1_TU3=1.39 | GameTU2=2.18m GameTU3=1.47m (242W)
+  Day10_Sunset  : p0=0.04 p1Sh=0.24 d0=0.08 scW=0.48 | d1_TU2=2.57 d1_TU3=1.31 | GameTU2=2.24m GameTU3=1.55m (242W)
+  Day15_Rain    : p0=0.05 p1Sh=0.16 d0=0.07 scW=0.41 | d1_TU2=2.85 d1_TU3=1.48 | GameTU2=2.25m GameTU3=1.50m (242W)
+  Day16_Storm   : p0=0.05 p1Sh=0.30 d0=0.09 scW=0.64 | d1_TU2=4.15 d1_TU3=2.13 | GameTU2=3.36m GameTU3=2.25m (245W)
 
-4. **RDNA2 / Mesa ACO Optimization & Profile Polish:**
-   - Bring `d1_clouds` from `VGPR=144 / MaxWaves=3` back down to `VGPR<=128 / MaxWaves=4` (zero spills, 100% lossless) and trim remaining cache/march overhead.
-   - Full profile matrix verification (`low`–`screenshot`, `TAAU`, `DH`/`VOXY`), `run_checks.sh`, and live `bench.py live --reload --nan`.
+CLOUDS_PT_BOUNCES=3 (ultra):
+  Day10_Cumulus : p0=0.04 p1Sh=0.14 d0=0.07 scW=0.45 | d1_TU2=3.50 d1_TU3=1.75 | GameTU2=2.62m GameTU3=1.66m (238W)
+  Day10_Sunset  : p0=0.04 p1Sh=0.24 d0=0.08 scW=0.48 | d1_TU2=3.30 d1_TU3=1.67 | GameTU2=2.64m GameTU3=1.75m (236W)
+  Day15_Rain    : p0=0.05 p1Sh=0.16 d0=0.07 scW=0.40 | d1_TU2=3.66 d1_TU3=1.86 | GameTU2=2.69m GameTU3=1.70m (237W)
+  Day16_Storm   : p0=0.05 p1Sh=0.30 d0=0.09 scW=0.63 | d1_TU2=5.40 d1_TU3=2.71 | GameTU2=4.04m GameTU3=2.56m (239W)
 
-5. **Draft — Unified Volumetric Fog (Replacing Analytic / Border / Cave-Transition Fog):**
-   - Replace/unify analytic overworld air fog, bright beige lower-horizon border fog wall (Factor 3), and harsh cave-opening fog cutoffs (`shaders/include/fog/overworld/`, `d4_deferred_shading.fsh`) with a unified volumetric fog model (e.g., froxel/raymarched VL integrated with cloud shadows, sky-visibility/cave skylight, and aerial perspective). Scope & design to be fleshed out in a dedicated `/grill-me` after clouds are signed off.
+Mesa ACO (d1_clouds [21]):
+  high  (BOUNCES=2): CS W32 VGPR=160 SGPR=108 MaxWaves=3 Scratch=0 Spill=0/0 Code=171012
+  ultra (BOUNCES=3): CS W32 VGPR=192 SGPR=108 MaxWaves=2 Scratch=0 Spill=0/0 Code=220152  <-- HUGE STAGE 4 WIN!
+```
+
+### D. Static Validation Status
+- `matrix_compute.py`: **1395/1395 pass**, `matrix.py`: **1014/1014 pass**, `image_budget.py`: OK, `bench.py audit`: `max_drift=0, max_cache_drift=0.0, clip=0.00%, NaN=0`.
+- Note pre-existing repo lint items outside our edits: `CLOUDS_CIRRUS_LIGHTING_STEPS` unused in `properties_lint.py` (from `01847a4`) and `I14` in `stage_contracts_test.py`.
 
 ---
 
-## 4. Quick-Start Commands for Next Session
+## 3. Next Session Roadmap
+
+### Stage 4 (Next Session): RDNA2 / Mesa ACO Lossless Optimization & Profile Polish
+Follow `.agents/skills/gpu-shader-profiling/SKILL.md` strictly (100% lossless, verified via HDR A/B diff + `pt_cmp` + `aco` + `gpu`):
+1. **Eliminate duplicate `cloud_pt_close_cache` + `cloud_sun_depth` inlining on `ultra` (`CLOUDS_PT_BOUNCES >= 3`):**
+   - Currently `ultra` compiles to **`VGPR=192, MaxWaves=2, Code=220 KB`** vs `high` `VGPR=160, MaxWaves=3, Code=171 KB`, causing `d1_TU2` to jump from `2.69 → 3.50 ms` (`+0.81 ms`!) and Storm to `5.40 ms`.
+   - Unify the Bounce-1 `br` loop and `b >= 2` bounce loop (or defer all cache closures to a single shared loop/call site after bouncing) so ACO compiles `cloud_pt_close_cache` and `cloud_sun_depth` **once**!
+   - Target: **`VGPR <= 128, MaxWaves = 4`** on `high` AND **`VGPR <= 128–144, MaxWaves = 3–4`** on `ultra`, bringing `ultra` `GameTU2` under `~2.1–2.3 ms` (`Storm <= 3.0 ms`) with **0% visual regression**!
+2. **Optimize `br = 0..2` bounce loop & `cloud_sun_depth` losslessly:**
+   - Profile via `bench.py ablate` where the `+0.7 ms` from the 3-branch Bounce-1 split actually goes (`sample_cloud_sun_density_cached` steps vs `cloud_sun_depth` × 3 vs `cloud_pt_close_cache` × 3 vs `atmosphere_scattering` on sky escape).
+   - Check if `br = 1, 2` (which only carry `17.3%` energy each!) can share 1 cheap cache lookup or use `4` steps / `4`-tap `cloud_sun_depth` with identical HDR A/B metrics (`p50_rel < 1.5%`, `pt_cmp` unchanged).
+   - Check `cloud_scatter.csh` (`0.45–0.64 ms`, `VGPR=64, MaxWaves=8`): verify whether coarse/fine scatter can be trimmed losslessly too.
+3. **Full Sign-Off across all profiles (`low`–`screenshot`, `TAAU`, `DH`/`VOXY`):**
+   - Run `pt_cmp` (2-bounce + 3-bounce + `--with-upper`), `ab_git` vs current `HEAD`, `gpu`, `aco`, `audit`, `check.py` / `run_checks.sh`, and live `bench.py live --reload --nan`.
+
+### Stage 5 (Draft — Separate `/grill-me` After Clouds Sign-Off): Unified Volumetric Fog
+- Replace/unify analytic overworld air fog, bright beige lower-horizon border fog wall (Factor 3), and harsh cave-opening fog cutoffs (`shaders/include/fog/overworld/`, `c0_vl.fsh`, `d4_deferred_shading.fsh`) with a physically grounded unified volumetric fog pipeline (e.g., froxel/raymarched VL integrated with cloud shadows, cave skylight visibility, and aerial perspective).
+
+---
+
+## 4. Quick-Start Commands for Stage 4
 
 ```bash
-export SHADER_ROOT="$PWD/shaders"
-export NO_INJECT="shadowtex0"
-export GLSLANG="$(which glslangValidator)"
+export SHADER_ROOT="$PWD/shaders" NO_INJECT="shadowtex0" GLSLANG="$(which glslangValidator)"
 PY="./venv/bin/python"
+CACHE="tools/cloud_eval/cache_pt/bench_51de00526bbb_320x180_s256"
 
-# Fast PT parity check (uses cached 256-512 SPP PT in tools/cloud_eval/cache_pt/)
-PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py pt_cmp --scenes Day10_SunAw_10d,Day10_Sun_Face,Day10_Cumulus,Day15_Rain,Day16_Storm --pt-spp 256 --rt-spp 16
-PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py pt_cmp --with-upper --scenes Day6_BrokenOv_Sun,Day21_Halo_Sun,Day22_Altocumulus,Day23_Altostratus,Day10_Cumulus --pt-spp 192 --rt-spp 16
+# Mesa ACO occupancy + Wave32 GPU ms (high & ultra)
+PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py aco --defines CLOUDS_PT_BOUNCES=2 | grep -E "===|\[20\]|\[21\]"
+PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py aco --defines CLOUDS_PT_BOUNCES=3 | grep -E "===|\[20\]|\[21\]"
+PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py gpu --scenes Day10_Cumulus,Day10_Sunset,Day15_Rain,Day16_Storm --defines CLOUDS_PT_BOUNCES=2
+PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py gpu --scenes Day10_Cumulus,Day10_Sunset,Day15_Rain,Day16_Storm --defines CLOUDS_PT_BOUNCES=3
 
-# RX 6800 XT GPU ms + Mesa ACO VGPR/MaxWaves + Live Viewfinder
-PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py gpu --scenes Day10_Cumulus,Day10_Sunset,Day10_Sunset_Aw,Day15_Rain,Day16_Storm
-PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py aco
+# Fast PT parity check (reuses cached 256-512 SPP PT) + Live MC reload/NaN check
+PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py pt_cmp --scenes Day10_SunAw_10d,Day10_Sun_Face,Day10_Cumulus,Day15_Rain,Day16_Storm --pt-spp 256 --rt-spp 16 --pt-cache "$CACHE" --defines CLOUDS_PT_BOUNCES=2
+PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py pt_cmp --scenes Day10_SunAw_10d,Day10_Sun_Face,Day10_Cumulus,Day15_Rain,Day16_Storm --pt-spp 256 --rt-spp 16 --pt-cache "$CACHE" --defines CLOUDS_PT_BOUNCES=3
 PHOTON_GPU=1 "$PY" tools/cloud_eval/bench.py live --reload --nan
 ```
