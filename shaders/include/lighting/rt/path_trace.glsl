@@ -69,24 +69,38 @@ vec3 voxel_environment(
     sampler2D sky_map, vec3 direction, vec3 endpoint, float receiver_skylight
 ) {
     // The sky map models incoming radiance beyond the represented segment.
-    // block false sky leaks below sea level or beneath the shadow-map roof.
+    // Smoothly suppress false underground sky leaks beneath shadow-map roofs
+    // or low-angle exits below sea level without creating a sharp skylight==0
+    // cut line across wide open cave entrances.
+    float env_weight = 1.0;
 #if defined WORLD_OVERWORLD
-    if (receiver_skylight < 0.01) {
+    float cave_mask = 1.0 - smoothstep(0.0, 3.0 / 15.0, receiver_skylight);
+    if (cave_mask > 0.0) {
         vec3 exit_scene = voxel_to_scene_space(endpoint);
         float exit_world_y = exit_scene.y + cameraPosition.y;
-        if (exit_world_y < SEA_LEVEL - 4.0) {
-            return vec3(0.0);
-        }
+        bool shadow_checked = false;
+        bool under_roof = false;
 #ifdef VOXEL_DDA_USE_SHADOWMAP
         vec3 shadow_clip = project_ortho(shadowProjection, transform(shadowModelView, exit_scene));
         if (all(lessThan(abs(shadow_clip), vec3(0.99)))) {
+            shadow_checked = true;
             vec3 screen = distort_shadow_space(shadow_clip) * 0.5 + 0.5;
             float depth_bias = 0.5 * abs(shadowProjection[2].z) * (SHADOW_DEPTH_SCALE * 0.5);
-            if (texture(shadowtex1, vec3(screen.xy, screen.z - depth_bias)) < 0.01) {
-                return vec3(0.0);
-            }
+            under_roof = texture(shadowtex1, vec3(screen.xy, screen.z - depth_bias)) < 0.01;
         }
 #endif
+        if (under_roof) {
+            env_weight *= (1.0 - cave_mask);
+        } else if (exit_world_y < SEA_LEVEL - 4.0) {
+            // Unchecked underground exits or low-angle horizontal exits below
+            // sea level cannot reach open sky, while steep upward rays through
+            // an open cave hole (not under a roof) smoothly retain real sky.
+            float upward_open = shadow_checked ? smoothstep(0.10, 0.40, direction.y) : 0.0;
+            env_weight *= mix(1.0, upward_open, cave_mask);
+        }
+        if (env_weight <= 1e-4) {
+            return vec3(0.0);
+        }
     }
 #endif
     vec3 sky = texture(sky_map, project_sky(direction)).rgb;
@@ -94,7 +108,7 @@ vec3 voxel_environment(
 #if defined WORLD_OVERWORLD
     // Wire SKYLIGHT_I into traced sky GI and share the exact night sky dome
     // calibration with d0_sky_map.fsh so PT and L1 SH fallback stay locked.
-    sky = apply_night_sky_grade(sky, time_midnight) * SKYLIGHT_I;
+    sky = apply_night_sky_grade(sky, time_midnight) * (SKYLIGHT_I * env_weight);
 #endif
     return sky;
 }
@@ -181,11 +195,12 @@ PathTraceSample evaluate_path_trace(
                 } else {
 #if defined WORLD_OVERWORLD
                     if (hit.status == voxel_distance_limit) {
+                        // Bounce-1+ distance-limit exits rely on voxel_environment's
+                        // roof/exit check plus a gentle non-zero skylight floor so
+                        // cave-mouth bounce light does not shear at skylight == 0.
                         float sl = clamp01(receiver_skylight);
-                        environment *= sl * sl * sl * sqrt(sl);
-                    } else if (receiver_skylight < 0.01 && eye_skylight < 0.01
-                               && direction.y < 0.15) {
-                        environment = vec3(0.0);
+                        float sl_curve = sl * sl * sl * sqrt(sl);
+                        environment *= mix(0.25 * smoothstep(0.15, 0.50, direction.y), 1.0, sl_curve);
                     }
 #endif
                     result.indirect_radiance += clamp_bounce_radiance(

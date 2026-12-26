@@ -17,18 +17,35 @@
 #include "/include/lighting/rt/voxel_dda.glsl"
 
 vec3 resolve_cave_shadow(
-    vec3 shadow, vec3 scene_pos, vec3 flat_normal, float skylight
+    vec3 shadow, vec3 scene_pos, vec3 flat_normal, float skylight,
+    float contact_reach
 ) {
-    if (max_of(shadow) <= eps || skylight >= 2.0 / 15.0
-        || dot(scene_pos, scene_pos) >= sqr(0.5 * float(RT_CLIPMAP_SIZE))) {
+    if (max_of(shadow) <= eps) {
+        return shadow;
+    }
+    bool is_cave = skylight < 2.0 / 15.0;
+    if (!is_cave && contact_reach <= 0.0) {
         return shadow;
     }
 
     vec3 origin = scene_to_voxel_space(scene_pos) + flat_normal * voxel_receiver_bias;
-    VoxelHit blocker = trace_voxel_segment(
-        voxel_sampler, origin, light_dir, rt_primary_max_distance, voxel_ray_visibility
+    if (!is_inside_voxel_grid(ivec3(floor(origin)))) {
+        return is_cave ? shadow * get_lightmap_light_leak_prevention(skylight) : shadow;
+    }
+
+    float reach = is_cave ? rt_primary_max_distance : contact_reach;
+    VoxelHit blocker = trace_voxel_visibility_compact(
+        voxel_sampler, origin, light_dir, reach
     );
-    return blocker.status == voxel_hit_surface ? vec3(0.0) : shadow;
+    return (blocker.status == voxel_hit_surface || blocker.status == voxel_inside_solid)
+        ? vec3(0.0)
+        : shadow;
+}
+
+vec3 resolve_cave_shadow(
+    vec3 shadow, vec3 scene_pos, vec3 flat_normal, float skylight
+) {
+    return resolve_cave_shadow(shadow, scene_pos, flat_normal, skylight, 0.0);
 }
 #endif
 
@@ -47,15 +64,27 @@ const ivec2[9] blur_kernel_offsets_3x3 = ivec2[9](
 const int shadow_map_res = int(float(shadowMapResolution) * MC_SHADOW_QUALITY);
 const float shadow_map_pixel_size = rcp(float(shadow_map_res));
 
-vec2 blocker_search(
-    vec3 shadow_clip_pos,
-    vec2 receiver_plane_slope,
-    vec2 floor_plane_slope,
-    vec2 slope_dir,
-    float slope_compress,
-    float max_slope_dz,
-    float concave_slope_coeff,
-    float max_concave_dz,
+void build_shadow_tangent_basis(
+    vec3 flat_normal,
+    out vec3 clip_du,
+    out vec3 clip_dv
+) {
+    vec3 up = abs(flat_normal.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t_u = normalize(cross(up, flat_normal));
+    vec3 t_v = cross(flat_normal, t_u);
+    mat3 world_to_shadow_clip = mat3(shadowProjection) * mat3(shadowModelView);
+    clip_du = world_to_shadow_clip * t_u;
+    clip_dv = world_to_shadow_clip * t_v;
+}
+
+// 3D tangent-plane blocker search: offsetting directly along the receiver's 3D
+// tangent plane supplies exact receiver depth per tap without 2D slope hacks.
+vec2 blocker_search_3d(
+    vec3 base_clip,
+    vec3 clip_du,
+    vec3 clip_dv,
+    float center_depth,
+    bool center_occluded,
     float search_radius_world,
     float sss_radius_world,
     float dither,
@@ -63,54 +92,49 @@ vec2 blocker_search(
     int steps_override
 ) {
 #if INFO <= 1
-    const int base_blocker_steps = 5;
+    const int base_blocker_steps = 3;
 #elif INFO == 2
-    const int base_blocker_steps = 6;
+    const int base_blocker_steps = 4;
 #else
-    const int base_blocker_steps = 8;
+    const int base_blocker_steps = 5;
 #endif
     int step_count = has_sss
         ? (steps_override > 0 ? min(SSS_STEPS, steps_override + 1) : SSS_STEPS)
         : (steps_override > 0 ? steps_override : base_blocker_steps);
 
-    float ref_z = shadow_clip_pos.z * (SHADOW_DEPTH_SCALE * 0.5) + 0.5;
-
-    float radius = (has_sss ? min(search_radius_world, sss_radius_world) : search_radius_world)
-        * shadowProjection[0].x;
+    float ref_z_center = base_clip.z * (SHADOW_DEPTH_SCALE * 0.5) + 0.5;
+    float radius_world = has_sss
+        ? min(search_radius_world, sss_radius_world)
+        : search_radius_world;
 
     float depth_sum = 0.0;
     float weight_sum = 0.0;
     float depth_sum_sss = 0.0;
 
     for (int i = 0; i < step_count; ++i) {
-        vec2 offset = vogel_disc_sample(i, step_count, dither * tau) * radius;
-        // Compress along the receiver's uphill gradient so grazing walls sample
-        // a world-isotropic disc instead of stretching 1/NoL across 1-block roofs.
-        offset -= slope_dir * (dot(offset, slope_dir) * (1.0 - slope_compress));
-        vec2 uv = shadow_clip_pos.xy + offset;
-        uv /= get_distortion_factor(uv);
-        uv = uv * 0.5 + 0.5;
-        if (clamp01(uv) != uv) {
+        vec2 disc = vogel_disc_sample(i, step_count, dither * tau) * radius_world;
+        vec3 tap_clip = base_clip + disc.x * clip_du + disc.y * clip_dv;
+        vec3 tap_screen = distort_shadow_space(tap_clip) * 0.5 + 0.5;
+        if (clamp01(tap_screen.xy) != tap_screen.xy) {
             continue;
         }
 
         ivec2 texel = clamp(
-            ivec2(uv * shadow_map_res),
+            ivec2(tap_screen.xy * shadow_map_res),
             ivec2(0),
             ivec2(shadow_map_res - 1)
         );
         float depth = texelFetch(shadowtex0, texel, 0).x;
-        float plane_dz = dot(receiver_plane_slope, offset);
-        float tap_dz = plane_dz < 0.0
-            ? max(plane_dz, -max_slope_dz)
-            : -min(dot(offset, slope_dir) * concave_slope_coeff, max_concave_dz);
-        float floor_dz = clamp(dot(floor_plane_slope, offset), -max_concave_dz, 0.0);
-        float ref_z_tap = ref_z + min(tap_dz, floor_dz);
-        float weight = step(depth, ref_z_tap);
+        float weight = step(depth, tap_screen.z);
 
         depth_sum += weight * depth;
         weight_sum += weight;
-        depth_sum_sss += max0(ref_z - depth);
+        depth_sum_sss += max0(ref_z_center - depth);
+    }
+
+    if (weight_sum <= 0.0 && center_occluded) {
+        depth_sum = center_depth;
+        weight_sum = 1.0;
     }
 
     float blocker_depth = weight_sum > 0.0 ? depth_sum / weight_sum : 0.0;
@@ -165,7 +189,6 @@ vec3 shadow_basic(
             );
             averageColor += texelFetch(shadowcolor0, neighbor, 0).rgb;
         }
-        // hide sunlight seams between colored shadow and opaque shadows
         float weight = step(eps, max_of(averageColor));
         color = color * weight + (1.0 - weight);
         return shadow * color;
@@ -175,62 +198,27 @@ vec3 shadow_basic(
     return vec3(shadow);
 }
 
-vec3 shadow_pcf(
-    vec3 shadow_screen_pos,
-    vec3 shadow_clip_pos,
+// Tight 3D tangent-plane shadow filter: samples stay strictly on the receiver's
+// 3D plane within a bounded anti-aliasing / micro-penumbra radius while wider
+// penumbras and cloud scatter are smoothed leak-free in screen space (deferred3_f/g).
+vec3 shadow_pcf_3d(
+    vec3 base_clip,
+    vec3 clip_du,
+    vec3 clip_dv,
     vec3 world_pos,
-    vec2 receiver_plane_slope,
-    vec2 floor_plane_slope,
-    vec2 slope_dir,
-    float slope_compress,
-    float max_slope_dz,
-    float concave_slope_coeff,
-    float max_concave_dz,
+    float filter_radius_world,
+    float max_back_dz,
+    float bias_light_dz,
+    bool center_occluded,
     float depth_to_world,
-    float penumbra_size,
     float dither,
     int steps_override,
     float color_caustics_weight
 ) {
-    // Match the shadow distortion Jacobian so the anti-aliasing floor spans
-    // ~1.4 shadow texels in both radial and tangential directions at all
-    // distances without over-blurring distant shadows tangentially.
-    float distortion_factor = get_distortion_factor(shadow_clip_pos.xy);
-    float texel_tan = 2.0 * shadow_map_pixel_size * distortion_factor;
-    float aa_tan = 1.4 * texel_tan;
-    float aa_rad = aa_tan * (distortion_factor * rcp(1.0 - SHADOW_DISTORTION));
-    float r_tan = max(penumbra_size, aa_tan);
-    float r_rad = max(penumbra_size, aa_rad);
-
-    float rad_len_sq = dot(shadow_clip_pos.xy, shadow_clip_pos.xy);
-    vec2 rad_dir = rad_len_sq > 1e-12
-        ? shadow_clip_pos.xy * inversesqrt(rad_len_sq)
-        : vec2(1.0, 0.0);
-    mat2 kernel_basis = mat2(r_tan, 0.0, 0.0, r_tan)
-        + (r_rad - r_tan) * outerProduct(rad_dir, rad_dir);
-
-    // Only compress wide penumbras (e.g. overcast cloud scatter) when their
-    // projection onto a grazing receiver would exceed 0.75 blocks; never crush
-    // the shadow-map anti-aliasing kernel below the local texel floor.
-    if (dot(slope_dir, slope_dir) > 0.5) {
-        float r_along_slope = length(kernel_basis * slope_dir);
-        float s_rad_sq = sqr(dot(slope_dir, rad_dir));
-        float aa_along_slope = sqrt(mix(sqr(aa_tan), sqr(aa_rad), s_rad_sq));
-        float max_slope_clip = (0.75 * slope_compress) * shadowProjection[0].x;
-        float slope_target
-            = min(r_along_slope, max(aa_along_slope, max_slope_clip));
-        float pcf_slope_compress = slope_target * rcp(max(r_along_slope, eps));
-        if (pcf_slope_compress < 1.0 - eps) {
-            mat2 compress_mat = mat2(1.0)
-                - (1.0 - pcf_slope_compress) * outerProduct(slope_dir, slope_dir);
-            kernel_basis = compress_mat * kernel_basis;
-        }
-    }
-
 #if INFO >= 3
-    const int default_pcf_steps = 6;
-#else
     const int default_pcf_steps = 4;
+#else
+    const int default_pcf_steps = 3;
 #endif
     int step_count = steps_override > 0 ? steps_override : default_pcf_steps;
 
@@ -242,31 +230,37 @@ vec3 shadow_pcf(
     int color_pick = min(int(dither * float(step_count)), step_count - 1);
 #endif
 
-    // Keep the PCF inner loop purely on hardware-compared shadowtex1; cap
-    // uphill slope bias strictly below 1-block roof/wall thickness.
     for (int i = 0; i < step_count; ++i) {
-        vec2 offset
-            = kernel_basis * vogel_disc_sample(i, step_count, dither * tau);
+        vec2 disc = vogel_disc_sample(i, step_count, dither * tau) * filter_radius_world;
+        vec3 tap_clip = base_clip + disc.x * clip_du + disc.y * clip_dv;
+        vec3 tap_screen = distort_shadow_space(tap_clip) * 0.5 + 0.5;
+        bool in_bounds = clamp01(tap_screen.xy) == tap_screen.xy;
+        float vis = in_bounds ? texture(shadowtex1, tap_screen) : 1.0;
 
-        vec2 uv = shadow_clip_pos.xy + offset;
-        uv /= get_distortion_factor(uv);
-        uv = uv * 0.5 + 0.5;
+        // When the receiver center is occluded, reject 2x2 bilinear texels that
+        // stepped past a concave block corner onto deeper background geometry.
+        if (center_occluded && vis > eps && in_bounds) {
+            float expected_z = tap_screen.z + bias_light_dz;
+            vec4 g = textureGather(shadowtex0, tap_screen.xy, 0);
+            vec4 is_leak = vec4(greaterThanEqual(g, vec4(tap_screen.z)))
+                * vec4(greaterThan(abs(g - vec4(expected_z)), vec4(max_back_dz)));
+            vec2 f = fract(tap_screen.xy * float(shadow_map_res) - 0.5);
+            vec4 bw = vec4(
+                (1.0 - f.x) * f.y,
+                f.x * f.y,
+                f.x * (1.0 - f.y),
+                (1.0 - f.x) * (1.0 - f.y)
+            );
+            vis = max0(vis - dot(is_leak, bw));
+        }
 
-        bool in_bounds = clamp01(uv) == uv;
-        float plane_dz = dot(receiver_plane_slope, offset);
-        float tap_dz = plane_dz < 0.0
-            ? max(plane_dz, -max_slope_dz)
-            : -min(dot(offset, slope_dir) * concave_slope_coeff, max_concave_dz);
-        float floor_dz = clamp(dot(floor_plane_slope, offset), -max_concave_dz, 0.0);
-        float tap_z = shadow_screen_pos.z + min(tap_dz, floor_dz);
-        float vis = in_bounds ? texture(shadowtex1, vec3(uv, tap_z)) : 1.0;
         opaque_sum += vis;
 
 #if defined SHADOW_COLOR || defined WATER_CAUSTICS
         if (color_caustics_weight > eps && vis > eps && in_bounds
             && (!has_color_tap || i == color_pick)) {
-            color_uv = uv;
-            color_tap_z = tap_z;
+            color_uv = tap_screen.xy;
+            color_tap_z = tap_screen.z;
             has_color_tap = true;
         }
 #endif
@@ -280,8 +274,6 @@ vec3 shadow_pcf(
     vec3 avg_shadow = vec3(avg_opaque);
 
 #if defined SHADOW_COLOR || defined WATER_CAUSTICS
-    // Single STBN-selected translucent/water check per lit pixel (guaranteed
-    // non-opaque tap), avoiding 4..6x shadowtex0 fetches on dry opaque terrain.
     if (color_caustics_weight > eps && has_color_tap) {
         ivec2 texel = clamp(
             ivec2(color_uv * shadow_map_res),
@@ -346,8 +338,7 @@ vec3 get_filtered_shadows_core(
         * (sqr(bias_distortion) * rcp(1.0 - SHADOW_DISTORTION));
     vec3 bias = get_shadow_bias(flat_normal, NoL, shadow_texel_world);
 
-    vec3 shadow_view_pos
-        = transform(shadowModelView, scene_pos + bias);
+    vec3 shadow_view_pos = transform(shadowModelView, scene_pos + bias);
     vec3 shadow_clip_pos = project_ortho(shadowProjection, shadow_view_pos);
     vec3 shadow_screen_pos = distort_shadow_space(shadow_clip_pos) * 0.5 + 0.5;
 
@@ -360,9 +351,6 @@ vec3 get_filtered_shadows_core(
     float scene_dist_sq = dot(scene_pos, scene_pos);
 
     // Far shadow-map tier (>= 144 blocks): single hardware 2x2 PCF tap.
-    // Distorted outer texels are already ~0.65..1.65 blocks wide, so hardware
-    // bilinear filtering naturally softens far shadows with zero stochastic
-    // noise (allowing shadow_filter.csh to early-out with 0 neighbor reads).
     if (scene_dist_sq >= sqr(144.0)) {
         bool in_bounds = clamp01(shadow_screen_pos.xy) == shadow_screen_pos.xy;
         if (sss_amount > eps && in_bounds) {
@@ -389,50 +377,23 @@ vec3 get_filtered_shadows_core(
     float color_caustics_weight
         = 1.0 - smoothstep(sqr(80.0), sqr(128.0), scene_dist_sq);
 
-    // Exact shadow-screen depth slope dz/d(shadow_clip_xy) along the receiver
-    // plane so uphill PCF / blocker taps never self-shadow grazing walls.
-    vec3 shadow_normal = mat3(shadowModelView) * flat_normal;
-    float nz_safe = shadow_normal.z >= 0.0
-        ? max(shadow_normal.z, 0.05)
-        : min(shadow_normal.z, -0.05);
-    vec2 receiver_plane_slope
-        = -(shadowProjection[2].z * (SHADOW_DEPTH_SCALE * 0.5) / nz_safe)
-        * vec2(shadow_normal.x / shadowProjection[0].x,
-               shadow_normal.y / shadowProjection[1].y);
-    float slope_len_sq = dot(receiver_plane_slope, receiver_plane_slope);
-    vec2 slope_dir = slope_len_sq > 1e-12
-        ? receiver_plane_slope * inversesqrt(slope_len_sq)
-        : vec2(0.0);
-    // Pre-compress PCF/blocker discs along the uphill gradient by |shadow_normal.z|
-    // so grazing walls project a world-isotropic disc instead of stretching by 1/NoL.
-    float slope_compress = clamp(abs(shadow_normal.z), 0.15, 1.0);
-    // Hard world-space cap on uphill depth bias (< 0.85 blocks along receiver
-    // plane) so wide cloud penumbras never push PCF tap_z past a 1-block-thick
-    // roof or wall, while covering the full receiver slope for clear-sky taps.
     float depth_to_world
         = 2.0 * abs(shadowProjectionInverse[2].z) * rcp(SHADOW_DEPTH_SCALE);
-    float sin_theta = sqrt(max0(1.0 - sqr(clamp01(NoL))));
-    float pcf_max_slope_dz = (0.85 * sin_theta) / max(depth_to_world, 1.0);
-    // On sunlit concave 90-degree corners (wall-floor seams), downhill taps
-    // cross onto the perpendicular sunlit face rising toward the sun at slope
-    // NoL / sin_theta. Following this orthogonal slope on downhill taps stops
-    // concave-crease self-shadowing while keeping shadowed faces occluded.
-    float concave_slope_coeff
-        = abs(shadowProjectionInverse[0].x)
-        * (clamp01(NoL) / max(sin_theta, 0.2))
-        / max(depth_to_world, 1.0);
-    float max_concave_dz = 0.35 / max(depth_to_world, 1.0);
-    // For vertical walls, downward taps crossing onto a sunlit horizontal floor
-    // follow the floor's 3D shadow-depth slope (never upward toward roofs).
-    vec2 floor_plane_slope = vec2(0.0);
-    if (abs(flat_normal.y) < 0.5 && light_dir.y > 0.05) {
-        vec3 shadow_up = mat3(shadowModelView) * vec3(0.0, 1.0, 0.0);
-        float up_z = max(shadow_up.z, 0.1);
-        floor_plane_slope
-            = -(shadowProjection[2].z * (SHADOW_DEPTH_SCALE * 0.5) / up_z)
-            * vec2(shadow_up.x / shadowProjection[0].x,
-                   shadow_up.y / shadowProjection[1].y);
+
+    float center_depth = 1.0;
+    bool center_occluded = false;
+    if (clamp01(shadow_screen_pos.xy) == shadow_screen_pos.xy) {
+        ivec2 center_texel = clamp(
+            ivec2(shadow_screen_pos.xy * shadow_map_res),
+            ivec2(0),
+            ivec2(shadow_map_res - 1)
+        );
+        center_depth = texelFetch(shadowtex0, center_texel, 0).x;
+        center_occluded = center_depth < shadow_screen_pos.z;
     }
+
+    vec3 clip_du, clip_dv;
+    build_shadow_tangent_basis(flat_normal, clip_du, clip_dv);
 
     float cloud_scatter = clamp01(1.0 - cloud_shadows);
 
@@ -449,27 +410,15 @@ vec3 get_filtered_shadows_core(
         = SHADOW_BLOCKER_SEARCH_RADIUS * mix(1.0, cloud_search_mult, cloud_scatter);
     float search_radius_world = max_penumbra_world * elevation_scale;
     float sss_radius_world = SHADOW_BLOCKER_SEARCH_RADIUS * 1.5 * elevation_scale;
-    // Allow blocker_search to follow the receiver plane across its full disc
-    // so open sunlit floors and walls never self-occlude under wide searches.
-    float blocker_slope_ratio = slope_compress * rcp(abs(nz_safe));
-    float blocker_max_slope_dz
-        = (max(search_radius_world, 0.85) * 1.15 * blocker_slope_ratio * sin_theta)
-        / max(depth_to_world, 1.0);
 
-    // Bias blocker search so grazing walls do not self-occlude into penumbra
-    // strings along narrow skylight beams. Skip blocker search in the mid tier
-    // (64..144 blocks) unless nearby foliage needs SSS depth.
     float penumbra_world;
     if (!is_mid_tier || (sss_amount > eps && scene_dist_sq < sqr(96.0))) {
-        vec2 blocker_search_result = blocker_search(
+        vec2 blocker_search_result = blocker_search_3d(
             shadow_clip_pos,
-            receiver_plane_slope,
-            floor_plane_slope,
-            slope_dir,
-            slope_compress,
-            blocker_max_slope_dz,
-            concave_slope_coeff,
-            max_concave_dz,
+            clip_du,
+            clip_dv,
+            center_depth,
+            center_occluded,
             search_radius_world,
             sss_radius_world,
             dither_pair.x,
@@ -480,14 +429,15 @@ vec3 get_filtered_shadows_core(
         sss_depth = blocker_search_result.y;
 
         if (NoL < 1e-3) {
-            return vec3(0.0); // now we can exit early for SSS blocks
+            return vec3(0.0);
         }
         if (blocker_search_result.x < eps) {
-            return vec3(1.0); // blocker search empty handed => no occluders
+            // Keep a modest scatter penumbra hint on blocker-miss frames so
+            // screen-space filtering smoothly feathers wide cloud-scattered beams.
+            penumbra_world_out = max_penumbra_world * (0.20 * cloud_scatter);
+            return vec3(1.0);
         }
 
-        // Exact orthographic world-space blocker distance and physical sun/moon
-        // angular penumbra, widened by forward scattering through cloud droplets.
         float blocker_distance
             = max0(shadow_screen_pos.z - blocker_search_result.x) * depth_to_world;
 #if defined WORLD_OVERWORLD
@@ -519,37 +469,43 @@ vec3 get_filtered_shadows_core(
         );
     }
     penumbra_world_out = penumbra_world;
-    float penumbra_size = penumbra_world * shadowProjection[0].x;
 #else
     if (NoL < 1e-3) {
         return vec3(0.0);
     }
-    float penumbra_size
-        = sqrt(0.5) * shadow_map_pixel_size * SHADOW_PENUMBRA_SCALE;
-    penumbra_size *= 1.0 + 3.0 * sqr(cloud_scatter);
-
-    // Increase blur radius to approximate subsurface scattering
-    penumbra_size *= 1.0 + 7.0 * sss_amount;
-    penumbra_world_out = penumbra_size * abs(shadowProjectionInverse[0].x);
+    float penumbra_world
+        = clamp(shadow_texel_world * 1.4 * SHADOW_PENUMBRA_SCALE * (1.0 + 3.0 * sqr(cloud_scatter)),
+                0.03, 0.85);
+    penumbra_world_out = penumbra_world;
 #endif
 
     vec3 world_pos = scene_pos + cameraPosition;
 
 #ifdef SHADOW_PCF
+    // Keep 3D shadow-map PCF tight (anti-aliasing + local micro-penumbra);
+    // wider penumbras are smoothed leak-free in screen space (deferred3_f/g).
+    float aa_world = clamp(1.10 * shadow_texel_world, 0.02, 0.22);
+#ifdef csh
+    float filter_radius_world = clamp(penumbra_world, aa_world, 0.26);
+#else
+    // Forward translucent callers (water/glass) do not run deferred3_f/g, so
+    // allow a slightly wider tangent-plane radius directly.
+    float filter_radius_world = clamp(penumbra_world, aa_world, 0.55);
+#endif
+    float bias_light_dz = (length(bias) * clamp01(NoL)) / max(depth_to_world, 1.0);
+    float max_back_world = clamp(0.16 + 0.45 * shadow_texel_world, 0.18, 0.50);
+    float max_back_dz = max_back_world / max(depth_to_world, 1.0);
     int effective_pcf_steps = is_mid_tier ? 2 : pcf_steps_override;
-    vec3 shadow = shadow_pcf(
-        shadow_screen_pos,
+    vec3 shadow = shadow_pcf_3d(
         shadow_clip_pos,
+        clip_du,
+        clip_dv,
         world_pos,
-        receiver_plane_slope,
-        floor_plane_slope,
-        slope_dir,
-        slope_compress,
-        pcf_max_slope_dz,
-        concave_slope_coeff,
-        max_concave_dz,
+        filter_radius_world,
+        max_back_dz,
+        bias_light_dz,
+        center_occluded,
         depth_to_world,
-        penumbra_size,
         dither_pair.y,
         effective_pcf_steps,
         color_caustics_weight

@@ -28,11 +28,11 @@ vec3 undistort_shadow_space(vec3 shadow_clip_pos) {
     return shadow_clip_pos;
 }
 
-// Normal bias scaled to distorted shadow texel width so 2x2 hardware bilinear
-// shadow filtering avoids self-shadowing across flat faces and concave corners.
+// Normal bias scaled to local distorted shadow texel width so 2x2 hardware
+// bilinear filtering avoids self-shadowing without detaching contact shadows.
 vec3 get_shadow_bias(vec3 normal, float NoL, float texel_world) {
     float sin_theta = sqrt(max0(1.0 - sqr(clamp01(NoL))));
-    float bias_world = clamp(texel_world * (0.25 + 1.25 * sin_theta), 0.01, 0.45);
+    float bias_world = clamp(texel_world * (0.18 + 0.90 * sin_theta), 0.01, 0.35);
     return normal * bias_world;
 }
 

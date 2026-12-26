@@ -295,25 +295,26 @@ float get_screen_space_shadows(
 }
 #endif
 
-// Short-range screen-space contact shadow to close sub-texel shadow-map gaps
-// and PCF corner rounding at close-up block corners without disturbing soft
-// PCSS penumbras from distant occluders.
+// Short-range screen-space contact shadow to close sub-texel shadow-map gaps,
+// backface-culled staircase creases, and PCF corner rounding across the full
+// shadow distance without disturbing soft PCSS penumbras from distant occluders.
 float get_contact_shadow_dithered(
     vec3 position_view,
     vec3 flat_normal_view,
     float dither
 ) {
     float z0 = -position_view.z;
-    if (z0 > 18.0 || z0 <= near) {
+    float max_range = min(shadowDistance, far);
+    if (z0 > max_range || z0 <= near) {
         return 1.0;
     }
 
     const int step_count = 4;
-    const float max_dist = 0.48;
+    float max_dist = clamp(0.48 + 0.008 * max0(z0 - 12.0), 0.48, 1.35);
 
     // Small normal offset prevents self-intersection on flat grazing faces
-    // while keeping millimeter-tight contact at 90-degree corners.
-    vec3 ray_origin = position_view + flat_normal_view * (0.004 + 0.0012 * z0);
+    // while keeping tight contact at 90-degree corners.
+    vec3 ray_origin = position_view + flat_normal_view * (0.004 + 0.0014 * z0);
     float effective_max_dist = max_dist;
     if (view_light_dir.z > eps) {
         float t_clip = max0((-ray_origin.z - near * 1.05) * rcp(view_light_dir.z));
@@ -327,7 +328,8 @@ float get_contact_shadow_dithered(
     vec2 p0 = view_to_screen_space(gbufferProjection, ray_origin, true).xy;
     vec2 p1 = view_to_screen_space(gbufferProjection, ray_end, true).xy;
     vec2 dp = p1 - p0;
-    if (length(dp * view_res) < 1.0) {
+    float dp_px = length(dp * view_res);
+    if (dp_px < 1.0) {
         return 1.0;
     }
 
@@ -342,11 +344,13 @@ float get_contact_shadow_dithered(
         depth_size
     ) - 1;
 
-    float dist_fade = 1.0 - linear_step(12.0, 18.0, z0);
+    float dist_fade = 1.0 - linear_step(max(max_range - 16.0, 12.0), max_range, z0);
+    float t_min = min(1.25 * rcp(dp_px), 0.25);
 
     for (int i = 0; i < step_count; ++i) {
-        // Quadratic spacing concentrates taps in the first 0..10 cm from corners.
-        float t = sqr((float(i) + dither) * rcp(float(step_count)));
+        // Quadratic spacing concentrates taps near corners while skipping pixel 0.
+        float u = (float(i) + dither) * rcp(float(step_count));
+        float t = mix(t_min, 1.0, u * u);
         vec2 sample_xy = p0 + dp * t;
         if (clamp01(sample_xy) != sample_xy) {
             break;
@@ -371,12 +375,12 @@ float get_contact_shadow_dithered(
         float z_sample
             = screen_to_view_space_depth(gbufferProjectionInverse, depth);
         float dz = z_ray - z_sample;
-        float z_bias = 0.005 + 0.0018 * z_ray;
-        float z_tol = 0.14 + 0.02 * z_ray;
+        float z_bias = 0.005 + 0.0022 * z_ray;
+        float z_tol = 0.14 + 0.03 * z_ray;
 
         if (dz > z_bias && dz < z_tol) {
             float hit_dist = (t * z_ray * inv_z1) * effective_max_dist;
-            float hit_fade = 1.0 - smoothstep(0.22, max_dist, hit_dist);
+            float hit_fade = 1.0 - smoothstep(0.45 * max_dist, max_dist, hit_dist);
             return 1.0 - hit_fade * dist_fade;
         }
     }
