@@ -114,7 +114,7 @@ void main() {
     tbn = get_tbn_matrix();
 
 #if defined PROGRAM_GBUFFERS_TERRAIN || defined PROGRAM_GBUFFERS_BLOCK
-    update_rt_voxel_grid(material_mask, tint.rgb, at_midBlock, light_levels, mc_midTexCoord, uv);
+    update_rt_voxel_grid(material_mask, tint.rgb, at_midBlock, light_levels, mc_midTexCoord, uv, at_tangent);
 #endif
 
 

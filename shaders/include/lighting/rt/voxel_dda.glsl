@@ -77,7 +77,7 @@ vec3 voxel_entry_normal(bvec3 axes, vec3 step_dir) {
 
 bool voxel_box_hit(
     VoxelRay ray, vec3 lo, vec3 hi, float segment_start, float segment_end,
-    out float distance, out vec3 normal
+    vec3 entry_normal, out float distance, out vec3 normal
 ) {
     vec3 entry;
     float leave;
@@ -89,17 +89,31 @@ bool voxel_box_hit(
     if (min(leave, segment_end) <= distance) {
         return false;
     }
-    // A start inside an opaque shape blocks the ray without creating an
-    // emissive or reflective entry event.
-    normal = enter >= segment_start
-        ? voxel_entry_normal(equal(entry, vec3(enter)), sign(ray.direction))
-        : vec3(0.0);
+    // When a sub-voxel face (stair, slab, ladder, emitter AABB) is flush with
+    // the DDA cell boundary plane, accumulated `segment_start` can exceed
+    // recomputed `enter` by a few ULPs. Treat boundary-flush entries as true
+    // surface hits rather than false `voxel_inside_solid` black leaks.
+    float boundary_eps = max(1e-4, 1e-4 * segment_start);
+    if (enter >= segment_start - boundary_eps) {
+        normal = voxel_entry_normal(equal(entry, vec3(enter)), sign(ray.direction));
+    } else if (entry_normal != vec3(0.0)) {
+        normal = entry_normal;
+    } else {
+        normal = vec3(0.0);
+    }
     return true;
+}
+
+bool voxel_box_hit(
+    VoxelRay ray, vec3 lo, vec3 hi, float segment_start, float segment_end,
+    out float distance, out vec3 normal
+) {
+    return voxel_box_hit(ray, lo, hi, segment_start, segment_end, vec3(0.0), distance, normal);
 }
 
 bool voxel_stair_hit(
     VoxelRay ray, vec3 cell, uint shape, float start, float end,
-    out float distance, out vec3 normal
+    vec3 entry_normal, out float distance, out vec3 normal
 ) {
     bool top = shape == VOXEL_SHAPE_STAIRS_T_N || shape >= VOXEL_SHAPE_STAIRS_T_E;
     vec3 slab_lo = vec3(0.0, top ? 0.5 : 0.0, 0.0);
@@ -116,10 +130,10 @@ bool voxel_stair_hit(
         arm_hi.x = 0.5;
     }
 
-    bool slab_hit = voxel_box_hit(ray, cell + slab_lo, cell + slab_hi, start, end, distance, normal);
+    bool slab_hit = voxel_box_hit(ray, cell + slab_lo, cell + slab_hi, start, end, entry_normal, distance, normal);
     float arm_distance;
     vec3 arm_normal;
-    bool arm_hit = voxel_box_hit(ray, cell + arm_lo, cell + arm_hi, start, end, arm_distance, arm_normal);
+    bool arm_hit = voxel_box_hit(ray, cell + arm_lo, cell + arm_hi, start, end, entry_normal, arm_distance, arm_normal);
     if (arm_hit && (!slab_hit || arm_distance < distance)) {
         distance = arm_distance;
         normal = arm_normal;
@@ -154,7 +168,7 @@ bool voxel_shape_hit(
             normal = entry_normal;
             return true;
         }
-        return voxel_box_hit(ray, base + box.lo, base + box.hi, start, end, distance, normal);
+        return voxel_box_hit(ray, base + box.lo, base + box.hi, start, end, entry_normal, distance, normal);
     }
     EmitterBox box = EmitterBox(vec3(0.0), vec3(1.0));
     if (shape == VOXEL_SHAPE_CUBE) {
@@ -179,9 +193,9 @@ bool voxel_shape_hit(
     } else if (shape == VOXEL_SHAPE_COVER) {
         box.hi.y = 0.0625;
     } else if (shape == VOXEL_SHAPE_STAIRS_B_N || shape >= VOXEL_SHAPE_STAIRS_B_E) {
-        return voxel_stair_hit(ray, base, shape, start, end, distance, normal);
+        return voxel_stair_hit(ray, base, shape, start, end, entry_normal, distance, normal);
     }
-    return voxel_box_hit(ray, base + box.lo, base + box.hi, start, end, distance, normal);
+    return voxel_box_hit(ray, base + box.lo, base + box.hi, start, end, entry_normal, distance, normal);
 }
 
 vec3 voxel_boundary_times(VoxelRay ray, ivec3 cell) {

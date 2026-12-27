@@ -1,4 +1,4 @@
-#version 420 compatibility
+#version 430 compatibility
 #extension GL_ARB_shader_image_load_store : enable
 #define WORLD_NETHER
 #define PROGRAM_GBUFFERS_TERRAIN

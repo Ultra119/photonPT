@@ -1,4 +1,3 @@
 #version 430 compatibility
 #define WORLD_END
-#define EMITTER_BUILD_LEVEL 0
-#include "/program/rtgi/rtgi_emitter_index.csh"
+#include "/program/rtgi/voxel_face_reinject.csh"

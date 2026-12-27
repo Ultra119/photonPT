@@ -41,7 +41,7 @@ def main() -> int:
         "include/lighting/ao/ssao.glsl", "include/lighting/ao/gtao.glsl",
         "include/lighting/directional_lightmaps.glsl",
         "include/utility/spherical_harmonics.glsl",
-        "program/d4a_generate_sky_sh.csh", "world0/deferred4_a.csh",
+        "program/d4a_generate_sky_sh.csh",
     ):
         if (SHADERS / rel).exists():
             failures.append(f"removed legacy path still exists: {rel}")
@@ -84,7 +84,7 @@ def main() -> int:
     for world in ("world0", "world-1", "world1"):
         if not re.search(rf"program\.{re.escape(world)}/deferred3\.enabled\s*=\s*true", props):
             failures.append(f"RT AO pass not enabled in {world}")
-    if "deferred4_a" in props:
+    if "d4a_generate_sky_sh" in props:
         failures.append("disabled sky-SH pass remains scheduled")
     for profile in ("low", "medium", "high", "ultra", "screenshot"):
         line = next((l for l in props.splitlines() if l.startswith(f"profile.{profile} ")), "")

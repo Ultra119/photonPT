@@ -15,7 +15,7 @@ from properties_lint import preprocess_properties
 
 GRIDS = (64, 96, 128, 192, 256, 384, 512)
 WORLDS = ("world0", "world-1", "world1")
-PASSES = "abcdefg"
+PASSES = "bcdefgh"
 
 
 def layout(side):
@@ -78,7 +78,7 @@ def check_dispatch():
     assert not any(key.startswith("image.rtgi_emitter_") for key in disabled)
     assert "bufferObject.4" not in disabled
     for world in WORLDS:
-        assert disabled[f"program.{world}/deferred_a.enabled"] == "false"
+        assert disabled[f"program.{world}/deferred_b.enabled"] == "false"
     return checked
 
 

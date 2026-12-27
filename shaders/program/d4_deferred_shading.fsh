@@ -164,6 +164,10 @@ const bool colortex11MipmapEnabled = true;
 #include "/include/lighting/shadows/ssrt.glsl"
 #endif
 #include "/include/lighting/specular_lighting.glsl"
+#ifdef PT_REFLECTIONS
+#define PT_REFL_STORAGE_READONLY
+#include "/include/lighting/rt/pt_refl_storage.glsl"
+#endif
 #include "/include/misc/lod_mod_support.glsl"
 #include "/include/misc/purkinje_shift.glsl"
 #include "/include/sky/sky.glsl"
@@ -181,6 +185,27 @@ const bool colortex11MipmapEnabled = true;
 
 #if defined CLOUD_SHADOWS
 #include "/include/lighting/cloud_shadows.glsl"
+#endif
+
+#ifdef PT_REFLECTIONS
+vec3 sample_pt_reflections(
+    ivec2 pixel,
+    ivec2 full_size,
+    bool is_hand,
+    out bool valid
+) {
+    valid = false;
+    ivec2 active_dims = pt_refl_active_dims(full_size);
+    if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, active_dims))) {
+        return vec3(0.0);
+    }
+    PtReflSample s = pt_refl_load(0, pixel, full_size);
+    if (s.hit_dist <= 0.0 || s.is_hand != is_hand) {
+        return vec3(0.0);
+    }
+    valid = true;
+    return s.radiance;
+}
 #endif
 
 #if RTGI_RESOLUTION != 1
@@ -625,23 +650,59 @@ void main() {
 
         // Specular reflections
 
-#if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
+#if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS || defined PT_REFLECTIONS
         if (material.ssr_multiplier > eps) {
-            mat3 tbn = get_tbn_matrix(normal);
+            float refl_view_dist = max(-position_view.z, 1e-4);
+            bool used_pt_refl = false;
+#ifdef PT_REFLECTIONS
+            bool pt_refl_eligible = is_hand
+                || (refl_view_dist <= pt_refl_max_distance
+#ifdef LOD_MOD_ACTIVE
+                    && !is_lod
+#endif
+                );
+            if (pt_refl_eligible && material.roughness <= pt_refl_max_roughness) {
+                bool pt_valid = false;
+                vec3 pt_in = sample_pt_reflections(texel, full_size, is_hand, pt_valid);
+                if (pt_valid) {
+                    vec3 pt_spec = pt_in * pt_refl_demodulated_weight(material, NoV);
+                    float far_blend = is_hand
+                        ? 0.0
+                        : smoothstep(pt_refl_max_distance - 8.0, pt_refl_max_distance, refl_view_dist);
+                    if (far_blend > 1e-3) {
+                        mat3 tbn = get_tbn_matrix(normal);
+                        vec3 ssr_spec = get_specular_reflections(
+                            material, tbn, vec3(uv, depth), position_view,
+                            position_scene + cameraPosition, normal, flat_normal,
+                            direction_world, direction_world * tbn, light_levels.y, false
+                        );
+                        fragment_color += mix(pt_spec, ssr_spec, far_blend);
+                    } else {
+                        fragment_color += pt_spec;
+                    }
+                    used_pt_refl = true;
+                }
+            }
+#endif
+            if (!used_pt_refl) {
+#if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
+                mat3 tbn = get_tbn_matrix(normal);
 
-            fragment_color += get_specular_reflections(
-                material,
-                tbn,
-                vec3(uv, depth),
-                position_view,
-                position_scene + cameraPosition,
-                normal,
-                flat_normal,
-                direction_world,
-                direction_world * tbn,
-                light_levels.y,
-                false
-            );
+                fragment_color += get_specular_reflections(
+                    material,
+                    tbn,
+                    vec3(uv, depth),
+                    position_view,
+                    position_scene + cameraPosition,
+                    normal,
+                    flat_normal,
+                    direction_world,
+                    direction_world * tbn,
+                    light_levels.y,
+                    false
+                );
+#endif
+            }
         }
 #endif
 

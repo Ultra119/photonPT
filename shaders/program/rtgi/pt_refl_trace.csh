@@ -1,0 +1,256 @@
+// Full-Res Wave32 Path-Traced Specular Reflection Trace (deferred4_a).
+//
+// - Native 1.0x1.0 resolution (TAAU active region): pixel-exact textures.
+// - Matte pixels (ssr_multiplier <= eps or roughness > 0.85), sky, and distant
+//   pixels (> rt_primary_max_distance) early-out at 0 rays.
+// - Pure 2-bounce Textured PT inside rt_primary_max_distance + held items
+//   (is_hand) using block_atlas, WorldCache, emitter octree NEE, and shadowtex1.
+
+#include "/include/global.glsl"
+
+#if defined PT_REFLECTIONS
+
+const vec2 workGroupsRender = vec2(1.0, 1.0);
+layout(local_size_x = 8, local_size_y = 4) in;
+
+uniform sampler2D noisetex;
+uniform sampler2D block_atlas;
+uniform sampler2D colortex1;  // gbuffer 0
+uniform sampler2D colortex2;  // gbuffer 1 (normal + specular map)
+uniform sampler2D colortex4;  // sky map & light/ambient colors
+#if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
+uniform sampler2D colortex8;  // cloud shadow map
+#endif
+uniform sampler2D depthtex1;
+
+#ifndef WORLD_NETHER
+uniform sampler2DShadow shadowtex1;
+#ifdef SHADOW_COLOR
+uniform sampler2D shadowtex0;
+uniform sampler2D shadowcolor0;
+#endif
+#endif
+
+#include "/include/lighting/rt/voxel_samplers.glsl"
+
+uniform mat4 gbufferModelViewInverse;
+uniform mat4 gbufferProjection;
+uniform mat4 gbufferProjectionInverse;
+uniform mat4 shadowModelView;
+uniform mat4 shadowProjection;
+
+#include "/include/utility/camera_motion.glsl"
+
+uniform float near;
+uniform float far;
+uniform float eyeAltitude;
+uniform float wetness;
+uniform float biome_may_rain;
+uniform float eye_skylight;
+uniform int frameCounter;
+uniform vec2 taa_offset;
+uniform vec3 light_dir;
+
+#define VOXEL_DDA_AIR_PREFETCH 4
+
+#if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
+#include "/include/lighting/cloud_shadows.glsl"
+#endif
+
+#include "/include/utility/fast_math.glsl"
+#include "/include/utility/stbn.glsl"
+#include "/include/utility/space_conversion.glsl"
+#include "/include/surface/material.glsl"
+#include "/include/surface/rain_puddles.glsl"
+#include "/include/lighting/rt/rtgi_opaque_depth.glsl"
+#include "/include/lighting/rt/pt_refl_storage.glsl"
+#define VOXEL_FACE_CACHE_READONLY
+#include "/include/lighting/rt/pt_reflections.glsl"
+
+// Sample GGX VNDF microfacet normal (Heitz 2018 exact routine).
+vec3 pt_refl_sample_ggx_vndf(vec3 viewer_dir, vec2 alpha, vec2 hash) {
+    viewer_dir.z = max(viewer_dir.z, 1e-4);
+    vec3 v = normalize(vec3(alpha * viewer_dir.xy, viewer_dir.z));
+    vec3 t1 = (v.z < 0.9999)
+        ? normalize(cross(v, vec3(0.0, 0.0, 1.0)))
+        : vec3(1.0, 0.0, 0.0);
+    vec3 t2 = cross(t1, v);
+    float a = 1.0 / (1.0 + v.z);
+    float rd = sqrt(clamp01(hash.x));
+    float phi = (hash.y < a) ? hash.y / a * pi : pi + (hash.y - a) / (1.0 - a) * pi;
+    float p1 = rd * cos(phi);
+    float p2 = rd * sin(phi) * ((hash.y < a) ? 1.0 : v.z);
+    vec3 h = p1 * t1 + p2 * t2 + sqrt(max0(1.0 - p1 * p1 - p2 * p2)) * v;
+    return normalize(vec3(alpha * h.xy, max0(h.z)));
+}
+
+void main() {
+    ivec2 full_size = textureSize(depthtex1, 0);
+    ivec2 active_dims = pt_refl_active_dims(full_size);
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(texel, full_size))) {
+        return;
+    }
+    if (any(greaterThanEqual(texel, active_dims))) {
+        pt_refl_store(0, texel, full_size, pt_refl_pack(
+            vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, false
+        ));
+        return;
+    }
+
+    RtgiOpaqueDepth surface = rtgi_opaque_depth(texel);
+    bool is_hand = surface.kind == rtgi_hand;
+#ifdef LOD_MOD_ACTIVE
+    bool skip_surface = (surface.kind == rtgi_sky || surface.kind == rtgi_lod);
+#else
+    bool skip_surface = (surface.kind == rtgi_sky);
+#endif
+    if (skip_surface) {
+        pt_refl_store(0, texel, full_size, pt_refl_pack(
+            vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, false
+        ));
+        return;
+    }
+
+    vec2 jitter = rtgi_raster_jitter(taa_offset, full_size);
+    vec3 position_view = rtgi_opaque_view_pos(surface, vec2(texel) + 0.5, full_size, jitter);
+    float view_dist = max(-position_view.z, 1e-4);
+
+    if (!is_hand && view_dist > pt_refl_max_distance) {
+        pt_refl_store(0, texel, full_size, pt_refl_pack(
+            vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, view_dist, false
+        ));
+        return;
+    }
+
+    vec4 gbuf0 = texelFetch(colortex1, texel, 0);
+    mat4x2 data = mat4x2(
+        unpack_unorm_2x8(gbuf0.x),
+        unpack_unorm_2x8(gbuf0.y),
+        unpack_unorm_2x8(gbuf0.z),
+        unpack_unorm_2x8(gbuf0.w)
+    );
+    vec3 albedo = vec3(data[0], data[1].x);
+    uint material_mask = uint(round(255.0 * data[1].y));
+    vec3 flat_normal = decode_unit_vector(data[2]);
+    vec2 light_levels = data[3];
+
+    vec3 position_scene = view_to_scene_space(position_view);
+    vec3 world_pos = position_scene + cameraPosition;
+
+    Material material = material_from(
+        albedo, material_mask, world_pos, flat_normal, light_levels
+    );
+
+    vec3 normal = flat_normal;
+    bool parallax_shadow = false;
+#if defined NORMAL_MAPPING || defined SPECULAR_MAPPING
+    vec4 gbuf1 = texelFetch(colortex2, texel, 0);
+#endif
+#ifdef NORMAL_MAPPING
+    normal = decode_unit_vector(gbuf1.xy);
+#endif
+#ifdef SPECULAR_MAPPING
+    vec4 spec_map = vec4(unpack_unorm_2x8(gbuf1.z), unpack_unorm_2x8(gbuf1.w));
+    decode_specular_map(spec_map, material, parallax_shadow);
+#endif
+
+#if defined WORLD_OVERWORLD && defined RAIN_PUDDLES
+    if (!is_hand && wetness > eps && biome_may_rain > eps) {
+        get_rain_puddles(
+            world_pos, flat_normal, light_levels, material.porosity, material_mask,
+            normal, material.albedo, material.f0, material.roughness, material.ssr_multiplier
+        );
+    }
+#endif
+
+    // Matte early-out: 0 rays on stone, dirt, grass, wood, concrete.
+    if (material.ssr_multiplier <= eps || material.roughness > pt_refl_max_roughness) {
+        pt_refl_store(0, texel, full_size, pt_refl_pack(
+            vec3(0.0), pt_refl_invalid, normal, material.roughness, 0.0, view_dist, is_hand
+        ));
+        return;
+    }
+
+    vec3 eye_scene = gbufferModelViewInverse[3].xyz;
+    vec3 world_dir = normalize(position_scene - eye_scene);
+
+    // Smooth mirrors & polished metals (<= 0.09) trace deterministic full-res
+    // rays; rougher surfaces (0.09..0.85) ramp up into truncated GGX VNDF.
+    vec3 ray_dir;
+    float g_weight = 1.0;
+    if (material.roughness <= pt_refl_smooth_cutoff) {
+        ray_dir = reflect(world_dir, normal);
+        if (dot(flat_normal, ray_dir) <= 0.0) {
+            ray_dir = reflect(world_dir, flat_normal);
+        }
+    } else {
+        float eff_rough = material.roughness * smoothstep(0.08, 0.18, material.roughness);
+        vec4 stbn = sample_stbn(texel, frameCounter + 17);
+        vec2 hash = vec2(stbn.x * 0.80, stbn.y);
+
+        mat3 tbn = get_tbn_matrix(normal);
+        vec3 tangent_dir = world_dir * tbn;
+        vec3 micro_n = tbn * pt_refl_sample_ggx_vndf(-tangent_dir, vec2(eff_rough), hash);
+        ray_dir = reflect(world_dir, micro_n);
+
+        if (dot(flat_normal, ray_dir) <= 0.02) {
+            ray_dir = normalize(ray_dir - flat_normal * (dot(flat_normal, ray_dir) - 0.04));
+        }
+
+        float NoL = max(dot(normal, ray_dir), 1e-3);
+        float NoV = max(dot(normal, -world_dir), 1e-2);
+        float alpha_sq = sqr(material.roughness);
+        float v1 = v1_smith_ggx(NoV, alpha_sq);
+        float v2 = v2_smith_ggx(NoL, NoV, alpha_sq);
+        g_weight = clamp(2.0 * NoL * v2 / max(v1, 1e-4), 0.0, 1.5);
+    }
+
+    vec3 direct_sun_col = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
+    direct_sun_col = (!any(isnan(direct_sun_col)) && !any(isinf(direct_sun_col)))
+        ? max0(direct_sun_col) : vec3(0.0);
+    vec3 fallback_amb = texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi;
+    fallback_amb = (!any(isnan(fallback_amb)) && !any(isinf(fallback_amb)))
+        ? max0(fallback_amb) : vec3(0.0);
+
+    uint seed = lowbias32(uint(texel.x) | (uint(texel.y) << 16u))
+        ^ lowbias32(uint(frameCounter) * 0x9e3779b9u + 0xc2b2ae35u);
+
+    vec3 origin_voxel = is_hand
+        ? scene_to_voxel_space(eye_scene + world_dir * 0.15)
+        : (scene_to_voxel_space(position_scene) + flat_normal * 0.04);
+    float trace_skylight = is_hand ? max(light_levels.y, eye_skylight) : light_levels.y;
+
+    vec3 final_rad;
+    float final_hit_dist = pt_refl_sky_distance;
+    if (all(greaterThanEqual(origin_voxel, vec3(0.0)))
+        && all(lessThan(origin_voxel, rt_voxel_size_f))) {
+        final_rad = pt_refl_trace(
+            origin_voxel, ray_dir, pt_refl_max_distance, material.roughness,
+            direct_sun_col, light_dir, fallback_amb, trace_skylight,
+            seed, final_hit_dist
+        );
+    } else {
+        final_rad = pt_refl_sky_fallback(ray_dir, trace_skylight);
+    }
+
+    final_rad *= g_weight;
+
+    // Soft-compress extreme single-sample specular fireflies (> 14.0).
+    float lum = dot(final_rad, luminance_weights);
+    if (lum > 14.0) {
+        final_rad *= (14.0 + 4.0 * log2(1.0 + (lum - 14.0) * 0.25)) / lum;
+    }
+
+    pt_refl_store(0, texel, full_size, pt_refl_pack(
+        final_rad, final_hit_dist, normal, material.roughness, 1.0, view_dist, is_hand
+    ));
+}
+
+#else
+
+const ivec3 workGroups = ivec3(1, 1, 1);
+layout(local_size_x = 1) in;
+void main() {}
+
+#endif
