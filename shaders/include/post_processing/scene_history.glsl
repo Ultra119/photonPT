@@ -248,7 +248,8 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
         }
     }
 
-    bool surface_confirmed = history.support >= 0.25;
+    bool bilinear_confirmed = history.support >= 0.25;
+    bool surface_confirmed = bilinear_confirmed;
     if (!surface_confirmed) {
         // Sub-pixel TAA jitter straddles geometric edges, silhouettes, and
         // thin foliage so the center guide alternates between foreground and
@@ -279,6 +280,56 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
         if (surface_confirmed) {
             matched_age = history.support > 0.0 ? (matched_age / history.support) : best_age;
             history.support = 1.0;
+        } else {
+            // Symmetric pinhole check: when sub-pixel jitter enters an isolated
+            // 1-pixel gap in near foliage, all 3x3 previous neighbors held the
+            // foreground leaf (none held the gap). If the surface that occupied
+            // center_tap on the previous frame still surrounds this pixel in
+            // current depthtex0, preserve history instead of hard-resetting TAA.
+            ivec2 prev_c = clamp(center_tap, ivec2(0), size - 1);
+            uint prev_guide = floatBitsToUint(texelFetch(colortex15, prev_c, 0).g);
+            uint prev_kind = prev_guide & 7u;
+            if (prev_kind == taa_opaque) {
+                float prev_z = uintBitsToFloat(prev_guide & ~7u);
+                if (prev_z > 0.0 && !isinf(prev_z)) {
+                    float prev_fp = rtgi_view_footprint(prev_z, size, projection);
+                    float prev_tol = max(0.08 + 0.025 * prev_z, 1.5 * prev_fp);
+                    ivec2 cur_px = ivec2(gl_FragCoord.xy * taau_render_scale);
+                    ivec2 active_lim = max(rtgi_active_size(size) - 1, ivec2(0));
+                    bool m_l = false, m_r = false, m_d = false, m_u = false;
+                    for (int dir = 0; dir < 4; ++dir) {
+                        ivec2 off = dir == 0 ? ivec2(-1, 0)
+                                  : dir == 1 ? ivec2(1, 0)
+                                  : dir == 2 ? ivec2(0, -1)
+                                             : ivec2(0, 1);
+                        ivec2 nb_px = clamp(cur_px + off, ivec2(0), active_lim);
+                        float d = texelFetch(depthtex0, nb_px, 0).x;
+                        if (d > 0.0 && d < 1.0) {
+                            vec2 zw = (2.0 * d - 1.0) * gbufferProjectionInverse[2].zw
+                                + gbufferProjectionInverse[3].zw;
+                            float nb_z = -zw.x / zw.y;
+                            if (abs(nb_z - prev_z) <= prev_tol) {
+                                if (dir == 0) m_l = true;
+                                else if (dir == 1) m_r = true;
+                                else if (dir == 2) m_d = true;
+                                else m_u = true;
+                            }
+                        }
+                    }
+                    bool pinhole = stationary_camera
+                        ? (m_l || m_r || m_d || m_u)
+                        : ((m_l && m_r) || (m_d && m_u));
+                    if (pinhole) {
+                        vec4 prev_val = texelFetch(colortex5, prev_c, 0);
+                        float prev_age = prev_c == ivec2(0) ? 1.0 : prev_val.a;
+                        if (rtgi_finite(prev_val) && prev_age >= 1.0) {
+                            surface_confirmed = true;
+                            matched_age = prev_age;
+                            history.support = 1.0;
+                        }
+                    }
+                }
+            }
         }
     } else {
         matched_age /= history.support;
@@ -288,9 +339,17 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
 
     if (surface_confirmed) {
         // Resample confirmed history with Catmull-Rom bicubic (mip 0) so
-        // moving ground and textures stay crisp without bilinear smearing.
+        // moving foliage and textures stay smooth without bilinear smearing.
         // Skip the 5-tap filter when previous_uv already lands on a texel center.
-        if (history.support >= 1.0 && all(lessThan(abs(fraction), vec2(1e-3)))) {
+        if (all(lessThan(abs(fraction), vec2(1e-3)))) {
+            if (!bilinear_confirmed) {
+                vec4 center_val = texelFetch(colortex5, clamp(base, ivec2(0), size - 1), 0);
+                if (!rtgi_finite(center_val)) {
+                    history.support = 0.0;
+                    return history;
+                }
+                history.color = max0(center_val.rgb);
+            }
             history.age = matched_age;
             return history;
         }
@@ -301,7 +360,7 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
             : textureLod(colortex5, previous_uv, 0.0).rgb;
         if (rtgi_finite(vec4(resampled, 0.0))) {
             history.color = max0(resampled);
-        } else if (history.support <= 0.0) {
+        } else if (!bilinear_confirmed) {
             history.support = 0.0;
             return history;
         }
