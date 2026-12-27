@@ -333,13 +333,22 @@ void main() {
 #ifdef RTGI_SPATIAL_DO_WC
     // Pack surface_voxel + emitter_changed flag into one uint so voxel_pos and
     // guide do not stay live across the spatial visibility DDA loop.
+    // Close surfaces use phase-rotating uniform spatial striding so every part
+    // of a 1x1 block face is sampled evenly without warp-scheduling bias or
+    // excessive L2 atomic contention.
     uint wc_cell_packed = 0u;
     {
         ivec3 sv = ivec3(floor(voxel_pos - 0.02 * world_normal));
-        if (is_inside_voxel_grid(sv)) {
+        bool em_chg = (guide.w & rtgi_guide_emitter_changed) != 0u;
+        float wc_depth = -center_view.z;
+        int wc_mask = wc_depth < 1.5 ? 3 : (wc_depth < 3.5 ? 1 : 0);
+        bool wc_take = em_chg
+            || ((((texel.x + frameCounter) & wc_mask) == 0)
+                && (((texel.y + (frameCounter >> 2)) & wc_mask) == 0));
+        if (wc_take && is_inside_voxel_grid(sv)) {
             wc_cell_packed = (uint(sv.x) & 1023u) | ((uint(sv.y) & 255u) << 10u)
                 | ((uint(sv.z) & 1023u) << 18u) | (1u << 30u)
-                | (((guide.w & rtgi_guide_emitter_changed) != 0u) ? (1u << 31u) : 0u);
+                | (em_chg ? (1u << 31u) : 0u);
         }
     }
 #endif
