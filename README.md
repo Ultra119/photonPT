@@ -1,54 +1,53 @@
 <h1 align="center">Photon PT</h1>
 
-<p align="center">A voxel path-traced fork of Photon Shaders for Minecraft (Iris) by <a href="https://github.com/Ultra119">@Ultra119</a></p>
+<p align="center">A path-traced fork of Photon Shaders for Minecraft (Iris) by <a href="https://github.com/Ultra119">@Ultra119</a></p>
 
 ![Screenshot](docs/images/image.png)
 
 > Based on [Photon Shaders](https://github.com/sixthsurge/photon) by [SixthSurge](https://github.com/sixthsurge).  
-> This fork brings real-time voxel path-traced global illumination and ray-traced contact occlusion to Photon while preserving its sky, clouds, water, shadows, and post-processing.
+> Brings real-time path-traced lighting, shadows, reflections, and clouds to Photon while keeping its signature atmosphere and smooth gameplay.
 
-## Features (Over stock Photon)
+## Features
 
-- Real-time voxel path-traced global illumination with multi-bounce color bleeding and skylight propagation
-- Physically based colored block lighting and indirect shadows (replaces LPV floodfill)
-- Ray-traced contact ambient occlusion (replaces GTAO/SSAO)
-- Two-sided translucent foliage light transmission and refined subsurface scattering
-- Improved specular energy conservation on rough surfaces
-- Reworked TAA for cleaner image stability and less ground jitter
-- Rebalanced quality presets (`Low`, `Medium`, `High`, `Ultra`, and a dedicated `Screenshot` mode)
+- **Path-Traced Lighting:** Realistic bounce lighting, colored block lights, and natural skylight in caves and interiors
+- **Path-Traced Shadows:** Soft sun & moon shadows, colored light through stained glass, and dynamic cloud shadows
+- **Path-Traced Reflections:** Crisp, textured reflections on water, mirrors, metals, and polished blocks
+- **Path-Traced Clouds & Volumetric Fog:** Realistic multi-layered clouds, sunbeams, and glowing fog around torches and lanterns
+- **Vulkan & Instant Settings:** Runs significantly faster on **Iris 26.4+ Vulkan** with instant slider changes (no shader reload), while still supporting **Iris 1.8+ OpenGL**
+- **No RTX Required:** Works on any modern NVIDIA, AMD, or Intel GPU
 
 ## Quality Presets
 
-| Preset | Description |
+| Preset | Best For |
 |---|---|
-| **Low** | Lightweight quarter-resolution path tracing for maximum performance |
-| **Medium** | Balanced half-resolution multi-bounce GI with volumetric fog and RT contact AO |
-| **High** | Default gameplay preset with wider GI range, colored shadows, and reflections |
-| **Ultra** | Full indirect resampling, water caustics, and colored light shafts |
-| **Screenshot** | Native-resolution multi-ray still-frame convergence mode (not intended for gameplay) |
+| **Low** | Maximum FPS / weaker GPUs |
+| **Medium** | Balanced visuals and performance |
+| **High** | Recommended for everyday gameplay |
+| **Ultra** | Maximum visual quality for gameplay |
+| **Screenshot** | Ultra-clean still shots (not meant for gameplay) |
 
-## Installation & Downloads
+## Installation
 
-1. Install [Iris Shaders](https://irisshaders.dev/download).
-2. Download the latest archive from the [repository](https://github.com/Ultra119/photon) (or clone it directly into `.minecraft/shaderpacks`).
-3. Place the shader pack in `.minecraft/shaderpacks` and select it in Video Settings → Shader Packs.
+1. Install [Iris Shaders](https://irisshaders.dev/download) (**Iris 26.4+ with Vulkan** recommended for best FPS; **Iris 1.8+ OpenGL** also works).
+2. Download the latest archive from [GitHub](https://github.com/Ultra119/photon) and place it in `.minecraft/shaderpacks`.
+3. Select **Photon PT** in `Video Settings → Shader Packs`.
 
-## Requirements & Compatibility
+## Requirements
 
-### Shader Loaders
-- **Iris** with `CUSTOM_IMAGES`, `COMPUTE_SHADERS`, and `SSBO` support (**required**)
-- **OptiFine is not supported**
+- **Loader:** **Iris** only (**OptiFine is not supported**)
+- **Mods supported:** [Distant Horizons](https://modrinth.com/mod/distanthorizons), [Voxy](https://modrinth.com/mod/voxy)
+- **macOS:** Not supported on OpenGL; Vulkan (Iris 26.4+) is untested
 
-#### Minimum GPU (Medium preset, 1080p @ 60 FPS)
-- **NVIDIA:** RTX 2060
-- **AMD:** RX 5600 XT
-- **Intel:** Arc A580
-- **_NOT_** macOS / Apple Metal (unsupported due to OpenGL compute, SSBO, and custom image limitations)
-- *Tip: Enable **TAAU** (TAA Upscaling) or use the **Low** preset on weaker GPUs or higher resolutions.*
+| Target | Recommended GPU | VRAM |
+|---|---|---|
+| **1080p 60 FPS** (`Low` / `Medium`) | GTX 1660 / RTX 2060 · RX 5600 XT / Radeon 780M+ · Intel Arc A580 | 6 GB+ |
+| **1080p–1440p 60–120+ FPS** (`High` / `Ultra`, Vulkan) | RTX 3060 Ti / 4060 Ti · RX 6700 XT / 6800 XT · Intel Arc B580 | 8 GB+ |
+| **4K / `Screenshot` mode** | RTX 4070 Ti+ · RX 7900 XT+ | 12 GB+ |
 
-### Mod Support
-- [Distant Horizons](https://modrinth.com/mod/distanthorizons)
-- [Voxy](https://modrinth.com/mod/voxy)
+*Tips:*
+- *Use **Iris 26.4+ Vulkan** if available — it's notably faster and smoother than OpenGL on most GPUs.*
+- *On older GPUs (GTX 10-series, RX 400/500), switch to **OpenGL** if you run into Vulkan driver issues.*
+- *Turn on **TAAU** (upscaling) or drop to the **Low** preset for extra FPS on weaker GPUs or higher resolutions.*
 
 ## Credits & Acknowledgments
 

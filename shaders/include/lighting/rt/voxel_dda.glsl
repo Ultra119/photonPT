@@ -299,17 +299,20 @@ VoxelHit trace_voxel_segment(
         return result;
     }
 
-    vec3 step_dir = sign(direction);
-    ivec3 istep = ivec3(step_dir);
+    ivec3 istep = ivec3(sign(direction));
+#ifdef VOXEL_DDA_USE_OCCUPANCY
     ivec3 pos_step = ivec3(greaterThan(direction, vec3(0.0)));
     ivec3 neg_step = ivec3(lessThan(direction, vec3(0.0)));
+#else
+    ivec3 neg_step = ivec3(lessThan(direction, vec3(0.0)));
+#endif
     vec3 delta_t = mix(abs(ray.inverse), vec3(0.0), parallel);
     vec3 first = origin + start * direction;
     vec3 cell_corner = floor(first);
     ivec3 negative_boundary = neg_step * ivec3(equal(first, cell_corner));
     ivec3 cell = clamp_to_voxel_grid(ivec3(cell_corner) - negative_boundary);
-    vec3 entry_normal = enter >= 0.0
-        ? voxel_entry_normal(equal(volume_entry, vec3(enter)), step_dir) : vec3(0.0);
+    f16vec3 entry_normal = f16vec3(enter >= 0.0
+        ? voxel_entry_normal(equal(volume_entry, vec3(enter)), vec3(istep)) : vec3(0.0));
     vec3 boundary = voxel_boundary_times(ray, cell);
     result.status = volume_exit <= max_distance ? voxel_volume_exit : voxel_distance_limit;
     result.distance = end;
@@ -320,6 +323,9 @@ VoxelHit trace_voxel_segment(
                      int(ceil((end - start) * dot(abs(direction), vec3(1.0)))) + 4);
     float t = start;
     bool leaf_tinted = false;
+    bool finished = false;
+    f16vec3 tr = f16vec3(1.0);
+    f16vec3 em = f16vec3(0.0);
 #ifdef VOXEL_DDA_USE_OCCUPANCY
     ivec3 cached_sub = ivec3(-1);
     ivec3 cached_brick = ivec3(-1);
@@ -346,7 +352,8 @@ VoxelHit trace_voxel_segment(
                 vec3 c_exit = mix((c_plane - ray.origin) * ray.inverse, vec3(voxel_infinity), ray.parallel);
                 float c_cross = min_of(c_exit);
                 if (c_cross >= end) {
-                    return result;
+                    finished = true;
+                    break;
                 }
                 bvec3 c_axes = equal(c_exit, vec3(c_cross));
                 t = max(t, c_cross);
@@ -364,9 +371,10 @@ VoxelHit trace_voxel_segment(
                 if (!is_inside_voxel_grid(cell)) {
                     result.status = voxel_volume_exit;
                     result.distance = t;
-                    return result;
+                    finished = true;
+                    break;
                 }
-                entry_normal = voxel_entry_normal(c_axes, step_dir);
+                entry_normal = f16vec3(voxel_entry_normal(c_axes, vec3(istep)));
                 boundary = voxel_boundary_times(ray, cell);
                 continue;
             }
@@ -408,16 +416,18 @@ VoxelHit trace_voxel_segment(
                                 uint payload3 = (cell_end3 > t3) ? texelFetch(voxel_grid, cell3, 0).r : 0u;
                                 if ((payload | payload1 | payload2 | payload3) == 0u) {
                                     if (crossing3 >= end) {
-                                        return result;
+                                        finished = true;
+                                        break;
                                     }
                                     bvec3 axes3 = equal(boundary3, vec3(crossing3));
                                     cell = cell3 + ivec3(axes3) * istep;
                                     if (!all(lessThan(uvec3(cell), uvec3(rt_voxel_size)))) {
                                         result.status = voxel_volume_exit;
                                         result.distance = max(t3, crossing3);
-                                        return result;
+                                        finished = true;
+                                        break;
                                     }
-                                    entry_normal = voxel_entry_normal(axes3, step_dir);
+                                    entry_normal = f16vec3(voxel_entry_normal(axes3, vec3(istep)));
                                     boundary = boundary3 + vec3(axes3) * delta_t;
                                     t = max(t3, crossing3);
                                     step += 3;
@@ -430,16 +440,18 @@ VoxelHit trace_voxel_segment(
 #endif
                 if ((payload | payload1) == 0u) {
                     if (crossing1 >= end) {
-                        return result;
+                        finished = true;
+                        break;
                     }
                     bvec3 axes1 = equal(boundary1, vec3(crossing1));
                     cell = cell1 + ivec3(axes1) * istep;
                     if (!all(lessThan(uvec3(cell), uvec3(rt_voxel_size)))) {
                         result.status = voxel_volume_exit;
                         result.distance = max(t1, crossing1);
-                        return result;
+                        finished = true;
+                        break;
                     }
-                    entry_normal = voxel_entry_normal(axes1, step_dir);
+                    entry_normal = f16vec3(voxel_entry_normal(axes1, vec3(istep)));
                     boundary = boundary1 + vec3(axes1) * delta_t;
                     t = max(t1, crossing1);
                     ++step;
@@ -454,10 +466,10 @@ VoxelHit trace_voxel_segment(
                 if (!voxel_empty_for_transport(block_id)) {
                     bool glass = 81u <= block_id && block_id <= 96u;
                     bool leaf = block_id == 5u && mode != voxel_ray_ao
-                        && max_of(result.transmittance) > 0.20;
+                        && max_of(vec3(tr)) > 0.20;
                     bool porous = (block_id == 31u || block_id == 126u)
                         && mode != voxel_ray_ao
-                        && max_of(result.transmittance) > 0.15;
+                        && max_of(vec3(tr)) > 0.15;
                     if (glass) {
                         if (mode != voxel_ray_ao) {
                             uint gshape = (payload >> 19u) & 15u;
@@ -473,7 +485,7 @@ VoxelHit trace_voxel_segment(
                                 }
                             }
                             if (hits_glass) {
-                                result.transmittance *= max0(voxel_tint_color(block_id - 81u) * rec709_to_rec2020);
+                                tr *= f16vec3(clamp01(voxel_tint_color(block_id - 81u) * rec709_to_rec2020));
                             }
                         }
                     } else if (leaf) {
@@ -485,13 +497,13 @@ VoxelHit trace_voxel_segment(
                             vec3 leaf_hue = leaf_peak > 0.01
                                 ? mix(vec3(1.0), leaf_albedo / leaf_peak, 0.14)
                                 : vec3(0.92, 1.0, 0.90);
-                            result.transmittance *= max0((0.76 * leaf_hue) * rec709_to_rec2020);
+                            tr *= f16vec3(clamp01((0.76 * leaf_hue) * rec709_to_rec2020));
                             leaf_tinted = true;
                         } else {
-                            result.transmittance *= 0.76;
+                            tr *= f16(0.76);
                         }
                     } else if (porous) {
-                        result.transmittance *= (block_id == 31u) ? 0.50 : 0.40;
+                        tr *= f16((block_id == 31u) ? 0.50 : 0.40);
                     } else if (mode != voxel_ray_ao
                         || ((payload >> 31u) == 0u
                             ? (payload & (1u << 23u)) == 0u
@@ -500,10 +512,10 @@ VoxelHit trace_voxel_segment(
                         bool thin = voxel_thin_plant_emitter(block_id);
                         if (thin && mode != voxel_ray_ao) {
                             if (mode == voxel_ray_path) {
-                                result.passed_emission += result.transmittance * get_voxel_emission(payload);
+                                em += f16vec3(min(vec3(tr) * get_voxel_emission(payload), vec3(65000.0)));
                             }
                         } else {
-                            vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, entry_normal);
+                            vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal));
                             if (hit_nd.w >= 0.0) {
                                 float hit_distance = hit_nd.w;
                                 vec3 normal = hit_nd.xyz;
@@ -535,7 +547,8 @@ VoxelHit trace_voxel_segment(
                                                     result.cell = cell;
                                                     result.payload = payload;
                                                     result.normal = vec3(0.0, 1.0, 0.0);
-                                                    return result;
+                                                    finished = true;
+                                                    break;
                                                 }
                                             }
                                         } else if (ray.direction.y < 0.0 && boundary.y <= crossing && crossing <= end) {
@@ -544,7 +557,8 @@ VoxelHit trace_voxel_segment(
                                             result.cell = cell;
                                             result.payload = payload;
                                             result.normal = vec3(0.0);
-                                            return result;
+                                            finished = true;
+                                            break;
                                         }
                                     }
                                     // Step out of the starting cell instead of dropping the ray as inside-solid.
@@ -554,7 +568,8 @@ VoxelHit trace_voxel_segment(
                                     result.cell = cell;
                                     result.payload = payload;
                                     result.normal = normal;
-                                    return result;
+                                    finished = true;
+                                    break;
                                 }
                             }
                         }
@@ -563,7 +578,8 @@ VoxelHit trace_voxel_segment(
             }
         }
         if (crossing >= end) {
-            return result;
+            finished = true;
+            break;
         }
 
         // Step all tied axes at once. Zero-length corner contacts never
@@ -573,15 +589,20 @@ VoxelHit trace_voxel_segment(
         if (!is_inside_voxel_grid(cell)) {
             result.status = voxel_volume_exit;
             result.distance = max(t, crossing);
-            return result;
+            finished = true;
+            break;
         }
-        entry_normal = voxel_entry_normal(axes, step_dir);
+        entry_normal = f16vec3(voxel_entry_normal(axes, vec3(istep)));
         boundary += vec3(axes) * delta_t;
         t = max(t, crossing);
     }
 
-    result.status = voxel_step_limit;
-    result.distance = t;
+    if (!finished) {
+        result.status = voxel_step_limit;
+        result.distance = t;
+    }
+    result.transmittance = vec3(tr);
+    result.passed_emission = vec3(em);
     return result;
 }
 
@@ -614,16 +635,15 @@ VoxelHit trace_voxel_visibility_compact(
         return result;
     }
 
-    vec3 step_dir = sign(direction);
-    ivec3 istep = ivec3(step_dir);
+    ivec3 istep = ivec3(sign(direction));
     ivec3 neg_step = ivec3(lessThan(direction, vec3(0.0)));
     vec3 delta_t = mix(abs(ray.inverse), vec3(0.0), parallel);
     vec3 first = origin + start * direction;
     vec3 cell_corner = floor(first);
     ivec3 negative_boundary = neg_step * ivec3(equal(first, cell_corner));
     ivec3 cell = clamp_to_voxel_grid(ivec3(cell_corner) - negative_boundary);
-    vec3 entry_normal = enter >= 0.0
-        ? voxel_entry_normal(equal(volume_entry, vec3(enter)), step_dir) : vec3(0.0);
+    f16vec3 entry_normal = f16vec3(enter >= 0.0
+        ? voxel_entry_normal(equal(volume_entry, vec3(enter)), vec3(istep)) : vec3(0.0));
     vec3 boundary = voxel_boundary_times(ray, cell);
     result.status = volume_exit <= max_distance ? voxel_volume_exit : voxel_distance_limit;
     result.distance = end;
@@ -632,6 +652,8 @@ VoxelHit trace_voxel_visibility_compact(
                      int(ceil((end - start) * dot(abs(direction), vec3(1.0)))) + 4);
     float t = start;
     bool leaf_tinted = false;
+    bool finished = false;
+    f16vec3 tr = f16vec3(1.0);
     for (int step = 0; step < budget; ++step) {
         float crossing = min_of(boundary);
         float cell_end = min(crossing, end);
@@ -654,25 +676,25 @@ VoxelHit trace_voxel_visibility_compact(
                             }
                         }
                         if (hits_glass) {
-                            result.transmittance *= max0(voxel_tint_color(block_id - 81u) * rec709_to_rec2020);
+                            tr *= f16vec3(clamp01(voxel_tint_color(block_id - 81u) * rec709_to_rec2020));
                         }
-                    } else if (block_id == 5u && max_of(result.transmittance) > 0.20) {
+                    } else if (block_id == 5u && max_of(vec3(tr)) > 0.20) {
                         if (!leaf_tinted) {
                             vec3 leaf_albedo = unpack_unorm_rgb555(payload & 0x7FFFu);
                             float leaf_peak = max_of(leaf_albedo);
                             vec3 leaf_hue = leaf_peak > 0.01
                                 ? mix(vec3(1.0), leaf_albedo / leaf_peak, 0.14)
                                 : vec3(0.92, 1.0, 0.90);
-                            result.transmittance *= max0((0.76 * leaf_hue) * rec709_to_rec2020);
+                            tr *= f16vec3(clamp01((0.76 * leaf_hue) * rec709_to_rec2020));
                             leaf_tinted = true;
                         } else {
-                            result.transmittance *= 0.76;
+                            tr *= f16(0.76);
                         }
-                    } else if ((block_id == 31u || block_id == 126u) && max_of(result.transmittance) > 0.15) {
-                        result.transmittance *= (block_id == 31u) ? 0.50 : 0.40;
+                    } else if ((block_id == 31u || block_id == 126u) && max_of(vec3(tr)) > 0.15) {
+                        tr *= f16((block_id == 31u) ? 0.50 : 0.40);
                     } else if (!voxel_thin_plant_emitter(block_id)) {
                         uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
-                        vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, entry_normal);
+                        vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal));
                         if (hit_nd.w >= 0.0) {
                             float hit_distance = hit_nd.w;
                             vec3 normal = hit_nd.xyz;
@@ -692,7 +714,8 @@ VoxelHit trace_voxel_visibility_compact(
                                         && ray.direction.y < 0.0 && boundary.y <= crossing && crossing <= end) {
                                         result.status = voxel_inside_solid;
                                         result.distance = hit_distance;
-                                        return result;
+                                        finished = true;
+                                        break;
                                     }
                                 } else {
                                     result.status = normal != vec3(0.0) ? voxel_hit_surface : voxel_inside_solid;
@@ -700,7 +723,8 @@ VoxelHit trace_voxel_visibility_compact(
                                     result.cell = cell;
                                     result.payload = payload;
                                     result.normal = normal;
-                                    return result;
+                                    finished = true;
+                                    break;
                                 }
                             }
                         }
@@ -709,22 +733,27 @@ VoxelHit trace_voxel_visibility_compact(
             }
         }
         if (crossing >= end) {
-            return result;
+            finished = true;
+            break;
         }
         bvec3 axes = equal(boundary, vec3(crossing));
         cell += ivec3(axes) * istep;
         if (!is_inside_voxel_grid(cell)) {
             result.status = voxel_volume_exit;
             result.distance = max(t, crossing);
-            return result;
+            finished = true;
+            break;
         }
-        entry_normal = voxel_entry_normal(axes, step_dir);
+        entry_normal = f16vec3(voxel_entry_normal(axes, vec3(istep)));
         boundary += vec3(axes) * delta_t;
         t = max(t, crossing);
     }
 
-    result.status = voxel_step_limit;
-    result.distance = t;
+    if (!finished) {
+        result.status = voxel_step_limit;
+        result.distance = t;
+    }
+    result.transmittance = vec3(tr);
     return result;
 }
 

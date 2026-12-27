@@ -253,6 +253,9 @@ void update_rt_voxel_grid(
 #endif
 #ifdef VOXEL_FACE_CACHE_ACTIVE
         if ((gl_VertexID & 3) == 0 && final_data != 0u
+#ifdef PROGRAM_SHADOW
+            && (((cell.x + cell.y + cell.z + frameCounter) & 3) == 0)
+#endif
             && max_of(abs(cell - (rt_voxel_size >> 1))) <= voxel_face_cache_radius) {
             uint face = voxel_face_from_normal(world_normal);
             vec2 uv_half = abs(tex_coord - mid_tex_coord);
@@ -392,6 +395,9 @@ void update_rt_voxel_grid(
 
 #ifdef VOXEL_FACE_CACHE_ACTIVE
     if ((gl_VertexID & 3) == 0 && voxel_for_face != 0u
+#ifdef PROGRAM_SHADOW
+        && (((cell.x + cell.y + cell.z + frameCounter) & 3) == 0)
+#endif
         && max_of(abs(cell - (rt_voxel_size >> 1))) <= voxel_face_cache_radius) {
         uint face = voxel_face_from_normal(world_normal);
         vec2 uv_half = abs(tex_coord - mid_tex_coord);

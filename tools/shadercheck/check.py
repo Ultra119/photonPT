@@ -171,6 +171,8 @@ COMMON_UNIFORMS = {
  'mc_midTexCoord':'in vec2 mc_midTexCoord;',
  'gl_ModelViewMatrix':'uniform mat4 gl_ModelViewMatrix;',
  'gl_ProjectionMatrix':'uniform mat4 gl_ProjectionMatrix;',
+ 'gl_ModelViewProjectionMatrix':'uniform mat4 gl_ModelViewProjectionMatrix;',
+ 'gl_NormalMatrix':'uniform mat3 gl_NormalMatrix;',
  'gl_Vertex':'in vec4 gl_Vertex;',
  'gl_Normal':'in vec3 gl_Normal;',
  'gl_Color':'in vec4 gl_Color;',
@@ -270,13 +272,76 @@ def parse_def(tok):
         return n, v
     return tok, '1'
 
-def build(src_path, stage, defs=()):
+VULKAN_PREAMBLE_DEFS = r'''
+#define IRIS_VULKAN
+#define MC_GL_EXT_shader_explicit_arithmetic_types_float16
+#define MC_GL_KHR_shader_subgroup_basic
+#define MC_GL_KHR_shader_subgroup_vote
+#define MC_GL_KHR_shader_subgroup_ballot
+#define MC_GL_KHR_shader_subgroup_arithmetic
+#define MC_GL_KHR_shader_subgroup_shuffle
+'''
+
+OPAQUE_TYPE_RE = re.compile(r'^(?:[iu]?(?:sampler|image)\w*|atomic_uint)$')
+
+def patch_for_vulkan(src, stage):
+    # Emulate Iris 26.4 VulkanShaderPatcher:
+    # 1. Strip GL_ARB_shader_image_load_store (core in 450, rejected/warned in Vulkan GLSL).
+    # 2. Rewrite gl_VertexID/gl_InstanceID -> gl_VertexIndex/gl_InstanceIndex.
+    # 3. Collect bare non-opaque uniforms into a single std140 UBO block so glslang -V validates SPIR-V 1.5.
+    src = re.sub(r'^\s*#extension\s+GL_ARB_shader_image_load_store\s*:.*$', '', src, flags=re.M)
+    if stage == 'vert':
+        src = re.sub(r'\bgl_VertexID\b', 'gl_VertexIndex', src)
+        src = re.sub(r'\bgl_InstanceID\b', 'gl_InstanceIndex', src)
+        for gl_sym in (
+            'gl_Vertex', 'gl_Normal', 'gl_Color', 'gl_MultiTexCoord0',
+            'gl_MultiTexCoord1', 'gl_MultiTexCoord2', 'gl_ModelViewMatrix',
+            'gl_ProjectionMatrix', 'gl_TextureMatrix', 'gl_ModelViewProjectionMatrix',
+            'gl_NormalMatrix',
+        ):
+            src = re.sub(r'\b' + gl_sym + r'\b', 'iris_' + gl_sym[3:], src)
+    ubo_members = []
+    seen_ubo = set()
+    bare_uni_re = re.compile(
+        r'^(\s*)uniform\s+([A-Za-z_]\w*)\s+([A-Za-z_]\w*(?:\s*\[[^\]]*\])?(?:\s*,\s*[A-Za-z_]\w*(?:\s*\[[^\]]*\])?)*)\s*;\s*(?://.*)?$'
+    )
+    out_lines = []
+    for ln in src.splitlines():
+        m = bare_uni_re.match(ln)
+        if m and not OPAQUE_TYPE_RE.match(m.group(2)):
+            ty, decls = m.group(2), m.group(3)
+            kept = []
+            for item in decls.split(','):
+                name = re.match(r'\s*([A-Za-z_]\w*)', item).group(1)
+                if name not in seen_ubo:
+                    seen_ubo.add(name)
+                    kept.append(item.strip())
+            if kept:
+                ubo_members.append(f'    {ty} {", ".join(kept)};')
+            continue
+        out_lines.append(ln)
+    patched = '\n'.join(out_lines) + '\n'
+    if ubo_members:
+        ubo_block = 'layout(std140, set = 0, binding = 200) uniform _CheckVulkanUBO {\n' + '\n'.join(ubo_members) + '\n};\n'
+        # Insert UBO after #version and any leading #extension lines / preamble
+        m_ins = re.search(r'^// BEGIN ', patched, re.M)
+        if m_ins:
+            idx = m_ins.start()
+            patched = patched[:idx] + ubo_block + patched[idx:]
+        else:
+            patched = ubo_block + patched
+    return patched
+
+def build(src_path, stage, defs=(), vulkan=False):
     sp=str(src_path)
     path=(ROOT/sp.lstrip('/')).resolve() if sp.startswith('/') else (ROOT/sp).resolve()
     src=resolve(path)
     src=re.sub(r'^\s*#version\s+.*$','',src,count=1,flags=re.M)
-    version='#version 430 compatibility\n' if stage=='vert' else '#version 430 core\n'
-    pre=PREAMBLE_DEFS+'\n'
+    if vulkan:
+        version='#version 450 core\n'
+    else:
+        version='#version 430 compatibility\n' if stage=='vert' else '#version 430 core\n'
+    pre=PREAMBLE_DEFS+(VULKAN_PREAMBLE_DEFS if vulkan else '')+'\n'
     overrides=[]
     for d in defs:
         if d.startswith('+'):
@@ -302,24 +367,37 @@ def build(src_path, stage, defs=()):
         if name in noinject: continue
         if name in declared: continue
         if stage!='vert' and (name.startswith('gl_') or decl.strip().startswith('in ')): continue
-        if stage=='vert' and name.startswith('gl_'): continue
+        if stage=='vert' and not vulkan and name.startswith('gl_'): continue
         unis.append(decl)
     full=version+pre+'\n'.join(unis)+'\n'+src
+    if vulkan:
+        full = patch_for_vulkan(full, stage)
     return full
 
 if __name__=='__main__':
     import os
-    src=sys.argv[1]; stage=sys.argv[2]; defs=sys.argv[3:]
-    full=build(src,stage,defs)
+    argv = list(sys.argv[1:])
+    vulkan = os.environ.get('VULKAN', '') in ('1', 'true', 'yes')
+    if '--vulkan' in argv:
+        vulkan = True
+        argv.remove('--vulkan')
+    src=argv[0]; stage=argv[1]; defs=argv[2:]
+    full=build(src,stage,defs,vulkan=vulkan)
+    prefix = 'check_vk_' if vulkan else 'check_'
     tag=pathlib.Path(src).stem+'_'+(('_'.join(d.replace('=','-').replace('!','no') for d in defs)) or 'default')
-    out=pathlib.Path('/tmp')/f'check_{tag}.{stage}'
+    out=pathlib.Path('/tmp')/f'{prefix}{tag}.{stage}'
     # Long option profiles can exceed the filesystem's per-name byte limit.
     if len(os.fsencode(out.name)) > os.pathconf(out.parent, "PC_NAME_MAX"):
-        with tempfile.NamedTemporaryFile(dir=out.parent, prefix=f"check_{pathlib.Path(src).stem}_",
+        with tempfile.NamedTemporaryFile(dir=out.parent, prefix=f"{prefix}{pathlib.Path(src).stem}_",
                                          suffix=f".{stage}", delete=False) as temp:
             out = pathlib.Path(temp.name)
     out.write_text(full)
-    p=subprocess.run([GLSLANG,'-S',stage,str(out)],capture_output=True,text=True)
+    if vulkan:
+        spv_out = out.with_suffix(out.suffix + '.spv')
+        cmd = [GLSLANG, '-V', '--target-env', 'vulkan1.2', '--auto-map-bindings', '--auto-map-locations', '-S', stage, '-o', str(spv_out), str(out)]
+    else:
+        cmd = [GLSLANG, '-S', stage, str(out)]
+    p=subprocess.run(cmd,capture_output=True,text=True)
     print(p.stdout+p.stderr)
     print('source:',out,'lines:',len(full.splitlines()),'rc:',p.returncode)
     raise SystemExit(p.returncode)

@@ -10,12 +10,13 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 CHECK = HERE / "check.py"
-GLSLANG = os.environ.get("GLSLANG", "")
+GLSLANG = os.environ.get("GLSLANG") or shutil.which("glslang") or shutil.which("glslangValidator") or ""
 
 TARGETS = [
     ("/world0/deferred3.fsh", "frag"),

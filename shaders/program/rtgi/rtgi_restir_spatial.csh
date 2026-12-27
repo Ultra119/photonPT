@@ -829,6 +829,7 @@ void main() {
         uint last_gi_trans_p = packUnorm4x8(vec4(1.0, 1.0, 1.0, 0.0));
         uint gi_seed = lowbias32(seed ^ 0x3c6ef372u);
 
+        f16vec3 world_normal_h = f16vec3(world_normal);
         {
             float m_c = 0.0;
             uint gi_valid_mask = (gi_st >> 13u) & 15u;
@@ -843,8 +844,7 @@ void main() {
 
                 float p_c_raw = 0.0;
                 float cand_w_i = 0.0;
-                bool vis_ok = false;
-                vec3 trans = vec3(1.0);
+                uint vis_trans_p = 0x00FFFFFFu;
 
                 uint c_kind = gi_st & 3u;
                 uint c_nface = (gi_st >> 2u) & 7u;
@@ -913,28 +913,24 @@ void main() {
                         continue;
                     }
 
+                    vec3 wn = vec3(world_normal_h);
                     if (center_valid) {
                         RestirGiSample cs = RestirGiSample(c_pos, c_nface, vec3(0.0), ivec3(-1), c_kind);
                         float p_i_of_c = 0.0;
-                        float cos_r_dst = 0.0;
-                        float jac_ci = restir_gi_shift_jacobian_ex(
-                            origin, world_normal, nb_origin, nb_normal,
-                            cs, two_sided, cos_r_dst
+                        vec2 jac_ci = restir_gi_shift_jacobian_pair(
+                            origin, wn, nb_origin, nb_normal, cs, two_sided
                         );
-                        if (jac_ci > 0.0) {
-                            float p_i_raw = c_lum * (cos_r_dst * rcp_pi);
+                        if (jac_ci.x > 0.0) {
+                            float p_i_raw = c_lum * (jac_ci.y * rcp_pi);
                             if (p_i_raw > 0.0) {
 #if INFO <= 3
-                                p_i_of_c = p_i_raw * jac_ci;
+                                p_i_of_c = p_i_raw * jac_ci.x;
 #else
                                 if (same_gi_geom) {
-                                    p_i_of_c = p_i_raw * jac_ci;
-                                } else {
-                                    vec3 dummy_trans;
-                                    if (restir_gi_trace_visibility(voxel_sampler, nb_origin,
-                                                                   cs, dummy_trans)) {
-                                        p_i_of_c = p_i_raw * jac_ci;
-                                    }
+                                    p_i_of_c = p_i_raw * jac_ci.x;
+                                } else if ((restir_gi_trace_visibility_packed(
+                                        voxel_sampler, nb_origin, cs.pos_or_dir, cs.kind) >> 31u) != 0u) {
+                                    p_i_of_c = p_i_raw * jac_ci.x;
                                 }
 #endif
                             }
@@ -944,25 +940,22 @@ void main() {
                     }
 
                     if (nr_active) {
-                        float cos_r_dst = 0.0;
-                        float jac_ic = restir_gi_shift_jacobian_ex(
-                            nb_origin, nb_normal, origin, world_normal,
-                            nr.sample_data, two_sided, cos_r_dst
+                        vec2 jac_ic = restir_gi_shift_jacobian_pair(
+                            nb_origin, nb_normal, origin, wn, nr.sample_data, two_sided
                         );
-                        if (jac_ic > 0.0) {
+                        if (jac_ic.x > 0.0) {
                             float nr_lum = dot(nr.sample_data.radiance, luminance_weights);
                             p_c_raw = (nr_lum > 0.0 && rtgi_finite(vec4(nr_lum, 0.0, 0.0, 0.0)))
-                                ? nr_lum * (cos_r_dst * rcp_pi) : 0.0;
+                                ? nr_lum * (jac_ic.y * rcp_pi) : 0.0;
                             if (p_c_raw > 0.0) {
-                                float p_c_of_i = p_c_raw * jac_ic;
+                                float p_c_of_i = p_c_raw * jac_ic.x;
                                 float denom = m_gi_neighbors * nr.target_pdf
                                     + float(c_count) * p_c_of_i;
                                 float m_i = alpha_i * (m_gi_neighbors * nr.target_pdf)
                                     / max(denom, 1e-20);
                                 cand_w_i = m_i * p_c_of_i * nr.weight;
                                 if (same_gi_geom && !c_tinted) {
-                                    vis_ok = true;
-                                    trans = unpackUnorm4x8(c_trans_p).rgb;
+                                    vis_trans_p = (1u << 31u) | (c_trans_p & 0x00FFFFFFu);
                                 } else {
                                     // 1-VGPR exact deduplication against last traced neighbor (L1 cached).
                                     uint last_p1 = (gi_st >> 29u) & 3u;
@@ -977,8 +970,7 @@ void main() {
                                         if (prev_kind == nr.sample_data.kind
                                             && prev_slot.w0.xyz == nb_slot.w0.xyz) {
                                             hit_last = true;
-                                            vis_ok = ((gi_st >> 31u) & 1u) != 0u;
-                                            trans = unpackUnorm4x8(last_gi_trans_p).rgb;
+                                            vis_trans_p = (((gi_st >> 31u) & 1u) << 31u) | (last_gi_trans_p & 0x00FFFFFFu);
                                         }
                                     }
                                     if (!hit_last) {
@@ -994,24 +986,27 @@ void main() {
                 }
 
                 if (do_trace) {
-                    vis_ok = restir_gi_trace_visibility_geom(
-                        voxel_sampler, origin, trace_pos, trace_kind, trans
+                    vis_trans_p = restir_gi_trace_visibility_packed(
+                        voxel_sampler, origin, trace_pos, trace_kind
                     );
                 }
+
+                bool vis_ok = (vis_trans_p >> 31u) != 0u;
+                uint trans_rgb_p = vis_trans_p & 0x00FFFFFFu;
 
                 if (is_center_step) {
                     if (do_trace) {
                         if (!vis_ok) {
                             gi_st &= ~(1u << 28u);
                         }
-                        win_trans_p = packUnorm4x8(vec4(clamp01(trans), 0.0));
+                        win_trans_p = trans_rgb_p;
                     }
                     break;
                 }
 
                 if (update_last) {
                     gi_st = (gi_st & ~(7u << 29u)) | (uint(i + 1) << 29u) | (vis_ok ? (1u << 31u) : 0u);
-                    last_gi_trans_p = packUnorm4x8(vec4(clamp01(trans), 0.0));
+                    last_gi_trans_p = trans_rgb_p;
                 }
 
                 if (vis_ok) {
@@ -1021,7 +1016,7 @@ void main() {
                         if (u_pick * comb_w_sum < cand_w_i) {
                             gi_st = (gi_st & ~(15u << 24u)) | (uint(i + 1) << 24u);
                             win_pdf = p_c_raw;
-                            win_trans_p = packUnorm4x8(vec4(clamp01(trans), 0.0));
+                            win_trans_p = trans_rgb_p;
                         }
                     }
                 }

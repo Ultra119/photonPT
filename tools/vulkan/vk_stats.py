@@ -27,17 +27,29 @@ def ensure_radv_stats() -> Path:
     return bin_path
 
 
-def parse_radv_stats(out: str):
-    res = {}
+def parse_radv_stats(out: str, want_stage_bit: int = 0):
+    blocks = []
+    cur = None
     for line in out.splitlines():
         if "subgroupSize=" in line:
+            cur = {}
             m = re.search(r"subgroupSize=(\d+)", line)
             if m:
-                res["wave"] = int(m.group(1))
-        m = re.match(r"\s+([^:]+?)\s*:\s*(\S+)", line)
-        if m:
-            res[m.group(1).strip()] = m.group(2).strip()
-    return res
+                cur["wave"] = int(m.group(1))
+            ms = re.search(r"stages=0x([0-9a-fA-F]+)", line)
+            if ms:
+                cur["stages"] = int(ms.group(1), 16)
+            blocks.append(cur)
+            continue
+        if cur is not None:
+            m = re.match(r"\s+([^:]+?)\s*:\s*(\S+)", line)
+            if m:
+                cur[m.group(1).strip()] = m.group(2).strip()
+    if want_stage_bit:
+        for b in blocks:
+            if b.get("stages", 0) & want_stage_bit:
+                return b
+    return blocks[0] if blocks else {}
 
 
 def count_spirv_hazards(opt_spv: Path):
@@ -62,20 +74,16 @@ def main():
     args = ap.parse_args()
 
     targets = args.programs or DEFAULT_COMPUTE
-    radv_bin = ensure_radv_stats() if args.stage == "compute" else None
+    radv_bin = ensure_radv_stats()
     vf = Viewfinder()
     tmp_dir = Path(tempfile.gettempdir()) / "photon_vk_spv"
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    if args.stage == "compute":
-        print(
-            f"{'Pass':14s} {'Mode':5s} {'W':>2s} {'VGPR':>4s} {'PreV':>4s} {'SGPR':>4s} "
-            f"{'SpS':>3s} {'SpV':>3s} {'W/S':>3s} {'Scratch':>7s} {'LDS':>5s} {'CodeKB':>6s} {'FArr':>4s} {'UPhi':>4s}"
-        )
-        print("-" * 92)
-    else:
-        print(f"{'Pass':24s} {'Stage':8s} {'Words':>7s} {'FArr':>4s} {'UPhi':>4s}")
-        print("-" * 55)
+    print(
+        f"{'Pass':24s} {'Mode':5s} {'W':>2s} {'VGPR':>4s} {'PreV':>4s} {'SGPR':>4s} "
+        f"{'SpS':>3s} {'SpV':>3s} {'W/S':>3s} {'Scratch':>7s} {'LDS':>5s} {'CodeKB':>6s} {'FArr':>4s} {'UPhi':>4s}"
+    )
+    print("-" * 102)
 
     for name in targets:
         try:
@@ -84,8 +92,24 @@ def main():
             opt_spv = tmp_dir / f"{name}_{args.stage}.opt.spv"
             subprocess.run(["spirv-opt", "-O", str(raw_spv), "-o", str(opt_spv)], check=True, capture_output=True)
             if args.stage != "compute":
+                other_stage = "vertex" if args.stage == "fragment" else "fragment"
+                d2 = vf.tool("dump_program_binary", name=name, stage=other_stage)
+                opt2 = tmp_dir / f"{name}_{other_stage}.opt.spv"
+                subprocess.run(["spirv-opt", "-O", str(d2["path"]), "-o", str(opt2)], check=True, capture_output=True)
+                v_spv, f_spv = (opt2, opt_spv) if args.stage == "fragment" else (opt_spv, opt2)
+                want_bit = 0x10 if args.stage == "fragment" else 0x01
+                r = subprocess.run([str(radv_bin), "--gfx", str(v_spv), str(f_spv)], check=True, capture_output=True, text=True)
+                st = parse_radv_stats(r.stdout, want_stage_bit=want_bit)
                 farr, uphi = count_spirv_hazards(opt_spv)
-                print(f"{name:24s} {args.stage:8s} {int(d['spirv']['wordCount']):7d} {farr:4d} {uphi:4d}")
+                code_kb = int(st.get("Code size", 0)) / 1024.0
+                tag = "FS" if args.stage == "fragment" else "VS"
+                print(
+                    f"{name:24s} {tag:5s} {st.get('wave', 0):2d} "
+                    f"{st.get('VGPRs', '?'):>4s} {st.get('Pre-Sched VGPRs', '?'):>4s} "
+                    f"{st.get('SGPRs', '?'):>4s} {st.get('Spilled SGPRs', '?'):>3s} {st.get('Spilled VGPRs', '?'):>3s} "
+                    f"{st.get('Subgroups per SIMD', '?'):>3s} {st.get('Scratch size', '?'):>7s} "
+                    f"{st.get('LDS size', '?'):>5s} {code_kb:6.1f} {farr:4d} {uphi:4d}"
+                )
                 continue
             modes = [("RAW", raw_spv), ("OPT", opt_spv)] if args.raw else [("OPT", opt_spv)]
             for tag, spv in modes:
@@ -94,14 +118,14 @@ def main():
                 farr, uphi = count_spirv_hazards(spv)
                 code_kb = int(st.get("Code size", 0)) / 1024.0
                 print(
-                    f"{name:14s} {tag:5s} {st.get('wave', 0):2d} "
+                    f"{name:24s} {tag:5s} {st.get('wave', 0):2d} "
                     f"{st.get('VGPRs', '?'):>4s} {st.get('Pre-Sched VGPRs', '?'):>4s} "
                     f"{st.get('SGPRs', '?'):>4s} {st.get('Spilled SGPRs', '?'):>3s} {st.get('Spilled VGPRs', '?'):>3s} "
                     f"{st.get('Subgroups per SIMD', '?'):>3s} {st.get('Scratch size', '?'):>7s} "
                     f"{st.get('LDS size', '?'):>5s} {code_kb:6.1f} {farr:4d} {uphi:4d}"
                 )
         except Exception as e:
-            print(f"{name:14s} ERROR: {e}")
+            print(f"{name:24s} ERROR: {e}")
 
 
 if __name__ == "__main__":

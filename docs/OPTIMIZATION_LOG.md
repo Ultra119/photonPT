@@ -199,3 +199,68 @@ Every candidate below was compiled, audited in Mesa ACO, and measured in live Mi
 - **Live visual parity (`diff_captures` vs. `fc59814` baseline captures):**
   - `ultra`: `PSNR = 34.19 dB`, `RMSE = 0.0195`, `meanLuminanceDelta = -0.0019`
   - `high`: `PSNR = 34.60 dB`, `RMSE = 0.0186`, `meanLuminanceDelta = +0.0020`
+
+---
+
+## 6. Iris 26.4 Vulkan / RADV Bottleneck Isolation & Optimization (`2026-12-27`, `6f7e518 → 4fb965d`)
+
+**Backend:** Vulkan `1.4.363`, AMD Radeon RX 6800 XT (`RADV NAVI21`, Mesa `26.3.2`), Minecraft `26.4.1`, Iris `1.12.5+mc26.4.1`, Sodium `0.9.4+mc26.4`, Viewfinder `2.3.0+26.4.1`.  
+**Measurement Conditions:** `1920×1006`, `INFO=3` (`ultra`), `shadowDistance=192`, `BLOCK_ENTITY_SHADOWS=true`, frozen ticks, `2400 MHz`, `218–239 W`, 2×50-frame windows after 30–40 warmup frames.
+
+### Headline Result
+- **Rain stress scene (Viewfinder locked):** **`14.879 ms` (`67.2 FPS`) → `10.752 ms` (`93.0 FPS`, ±0.011 ms)** — **`-4.127 ms` (`+25.8 FPS`, `+38.4%`)**.
+- **Clear reference scene (same scene as OpenGL `99 FPS` / Vulkan baseline `72 FPS`):** **`72 FPS → 127 FPS`** in-game (`8.398 ms` / `119.1 FPS` unfocused) — **+28% faster than OpenGL**.
+- **Zero scratch & zero VGPR spills** across every compute shader in the pack (`0` Iris errors, `0` NaN/Inf across 24 textures).
+
+### K9. Eliminate SPIR-V `const`-Array Scratch Explosion & `spirv-opt --ssa-rewrite` Cyclic `OpUndef OpPhi` Bloat (`8fae7d9`, **`-3.92 ms`**)
+- **Root Cause 1 (SPIR-V `OpVariable Function` cloning, `-2.91 ms`):** Unlike OpenGL `radeonsi` (which lowers file-scope `const` arrays to zero-cost `rodata`), `shaderc` emits a separate stack-allocated `OpVariable Function` copy at every inlined call site of dynamically indexed `const` arrays. `deferred4_a` executed **576 `scratch_store`/pixel** (`55,296 B` scratch/wave — even on matte/sky early-outs!), `deferred1_a` hit **`84,992 B` scratch (41× OpenGL)** + 237 VGPR spills, `deferred1_c/d` hit `18,432 B` scratch each, and `deferred4.fsh` cloned `rainbow_colors_lab[9]` 8 times.
+  - **Fix:** Replaced `voxel_light_color_table[48]` / `voxel_tint_color_table[16]` / `voxel_light_level_table[48]` in `light_colors.glsl`, `rainbow_colors_lab[9]` in `rainbow.glsl`, and `checkerboard_offsets_*` in `checkerboard.glsl` with bit-exact packed/branchless/`switch` lookups.
+- **Root Cause 2 (`spirv-opt --ssa-rewrite` cyclic `OpUndef OpPhi`s, `-1.02 ms`):** Pass-by-pass bisection of `spirv-opt -O` proved `RAW (-O0)` compiled at OpenGL VGPR counts (`128`/`160`), while `--ssa-rewrite` promoted uninitialized `out` params of `voxel_box_interval` / `voxel_box_hit` / `voxel_stair_hit` / `voxel_shape_hit` / `voxel_sun_box_hit` and the 1-iteration `for (r < RTGI_RAY_COUNT && valid_batch)` loop in `rtgi_trace.csh` into 16–21 cyclic loop-carried `OpUndef OpPhi`s (`+48..+96` VGPRs on RADV).
+  - **Fix:** Converted DDA hit helpers in `voxel_dda.glsl` to return by value (`vec4`/`vec2`), replaced `neighbor_tap_p[4]` with `uvec4` in `rtgi_restir_spatial.csh`, and replaced the 1-iteration loop with `if (valid_batch)` when `RTGI_RAY_COUNT == 1` in `rtgi_trace.csh`.
+
+### K10. Audit Quick Wins: B1 Occupancy Gate & Shadow VS Cache Fast-Path (`f80b08f`)
+- Gated `VOXEL_DDA_USE_OCCUPANCY` in `pt_refl_trace.csh` and unused `rtgi_emitter_marks_img` occupancy bits `8..17` in `voxel_update.glsl`, `voxel_face_reinject.csh`, and `rtgi_emitter_index.csh` to `INFO >= 4`.
+- Hoisted `voxel_face_cache_radius` check ahead of tangent transforms in `voxel_update.glsl` and skipped redundant `w0.y`/`w1.xyz` rewrites in `voxel_face_cache.glsl` when shadow pass hits a matching gbuffer slot (`Shadow Terrain solid 1.937 → 1.874 ms`).
+
+### K11. Iris 26.4 Native Features — Option A Dual-Compat (`fff032b`, `4fb965d`)
+- **`HAS_HW_CUSTOM_LINEAR` (`global.glsl`, `density.glsl`, `troposphere.glsl`, `cloud_scatter.csh`):** Replaced 24-tap manual trilinear `texelFetch` on `cloud_light_a_sampler` and 12-tap manual bilinear on `cloud_profile_lut` with 3 hardware `textureLod` calls on Iris 26.4 Vulkan.
+- **`HAS_F16` (`troposphere.glsl`, `path_trace.glsl`):** Native `GL_EXT_shader_explicit_arithmetic_types_float16` dropped `deferred2_c` from `144 → 128 VGPR` (`7 → 8` subgroups/SIMD, **`1.556 → 1.413 ms`**).
+- **`HAS_SUBGROUP` (`pt_refl_temporal.csh`, `rtgi_emitter_index.csh`):** `subgroupAny` eliminated LDS atomics/barriers on fast matte/mirror tiles (`deferred4_b: 0.056 → 0.040 ms`, `-28.6%`); `subgroupBallot` replaced the 32-step LDS bit-gather loop in `deferred_a`.
+- **`shaders/realtime.properties`:** 57 instant runtime sliders without shader reload (hot `CLOUDS_*` knobs excluded after live verification showed they pushed `deferred2_c` back to `144 VGPR` / `+0.12 ms`).
+
+### Per-Pass Vulkan Delta (`1920×1006`, Rain `INFO=3`, `2400 MHz`)
+
+| Pass | Vulkan Before (`6f7e518`) | Vulkan After (`4fb965d`) | Speedup | RADV ACO Before → After |
+|---|---:|---:|---:|---|
+| `deferred4_a` | `1.938 ms` | **`0.073 ms`** | **26.5×** | `256 VGPR / 4W / 55 KB Scr` → **`128 VGPR / 8W / 0 Scr`** |
+| `deferred1_a` | `1.162 ms` | **`0.577 ms`** | **2.01×** | `256 VGPR / 85 KB Scr / 237 SpV` → **`192 VGPR / 5W / 0 Scr / 0 SpV`** |
+| `deferred1_e` | `0.975 ms` | **`0.480 ms`** | **2.03×** | `256 VGPR / 4W` → **`128 VGPR / 8W`** |
+| `deferred1_c` | `0.831 ms` | **`0.416 ms`** | **2.00×** | `256 VGPR / 4W / 18 KB Scr` → **`96 VGPR / 10W / 0 Scr`** |
+| `deferred1_d` | `0.161 ms` | **`0.012 ms`** | **13.4×** | `256 VGPR / 4W / 18 KB Scr` → **`144 VGPR / 7W / 0 Scr`** |
+| `deferred2_c` | `1.556 ms` | **`1.413 ms`** | **1.10×** | `144 VGPR / 7W` → **`128 VGPR / 8W`** |
+| `deferred1_b` | `0.345 ms` | **`0.272 ms`** | **1.27×** | `176 VGPR / 5W` → **`96 VGPR / 10W`** |
+| `deferred3_e` | `0.453 ms` | **`0.384 ms`** | **1.18×** | `112 VGPR / 9W` → **`96 VGPR / 10W`** |
+| `deferred4_b` | `0.056 ms` | **`0.040 ms`** | **1.40×** | `subgroupAny` fast path (`64 VGPR / 16W`) |
+| `Shadow Terrain solid` | `1.937 ms` | **`1.874 ms`** | `-0.063 ms` | Occupancy gate + early radius/gbuffer skip |
+| `unrec` (frag passes) | `2.937 ms` | **`2.765 ms`** | `-0.172 ms` | Removed `8× vec3[9]` Function arrays in `deferred4.fsh` |
+
+### Measured Deprioritization: Bloom (`composite5..18`) on Vulkan
+- Direct ABA toggle (`BLOOM=true` `8.394 ms` / `unrec 2.479 ms` vs `BLOOM=false` `8.349 ms` / `unrec 2.421 ms`, `2400 MHz`, `218–220 W`): all 14 Bloom FBO passes combined cost only **`0.05–0.06 ms`** on Vulkan (cheaper than OpenGL's `0.15 ms`). Compute Bloom (T7) is deprioritized.
+
+### K12. Vulkan Option A Round 2: Single-Exit FP16 DDA, Safe-Zone Shadow Culling, and Offline SPIR-V 1.5 Tooling (`2026-12-27`)
+- **Single-Exit `voxel_dda.glsl` + Deeper FP16 `PathTraceSample` (`path_trace.glsl`, `rtgi_trace.csh`, `rtgi_restir_gi.glsl`, `rtgi_restir_spatial.csh`):**
+  - Converted `trace_voxel_segment()` and `trace_voxel_visibility_compact()` from 11 mid-loop `return result;` statements to single-exit `break;` loops with `f16vec3` loop-carried `tr`/`em`/`entry_normal` and removed redundant `step_dir`.
+  - Packed `PathTraceSample` radiance/transmittance/normal/distance into `f16*`, packed `bounce_emitter_cell` + deferred NEE state into single `uint`s, and replaced `out`-parameter helpers in `rtgi_restir_gi.glsl` (`restir_gi_shift_jacobian_pair`, `restir_gi_trace_visibility_packed`) with return-by-value to eliminate `spirv-opt --ssa-rewrite` `OpUndef OpPhi`s.
+  - **RADV ACO + Live impact (`1920×1006`, `ultra`, locked `2400 MHz`, `224 W`):**
+    - `deferred1_a`: **`192 → 160 VGPR` (`5 → 6 W/S`, `UPhi 10 → 2`, `0 Scratch`, `0 SpV`), `0.857 → 0.738 ms` (`-0.119 ms`, `-13.9%`)**.
+    - `deferred4_a`: **`128 → 112 VGPR` (`8 → 9 W/S`, `UPhi 10 → 3`), `0.066 → 0.061 ms`**.
+    - `deferred1_e`: `PreV 121 → 114`, `SpS 16 → 14`, `UPhi 3 → 2`, `0.608 → 0.596 ms`.
+- **Safe-Zone Shadow Culling & Shadow Face-Cache Amortization (`shaders.properties`, `settings.glsl`, `shadow.vsh`, `voxel_update.glsl`):**
+  - Switched `shadow.culling = false` → `reversed` (`SafeZoneCullingFrustum` in both Iris 1.8+ GL and Iris 26.4 Vulkan) with clipmap-matched `voxelDistance` (`RT_CLIPMAP_SIZE * 0.5`: `32/48/64/96/128/192/256`): 0 culling inside the full voxel clipmap, advanced shadow frustum culling outside `voxelDistance` (`128..192` blocks on `ultra`).
+  - Amortized `PROGRAM_SHADOW` `voxel_face_cache_deposit()` to 1/4 cells/frame (`(x+y+z+frameCounter)&3 == 0`; `gbuffers_terrain` remains 100%/frame, cache TTL 60–900 frames) and stripped non-solid water/plant animation branches from `PROGRAM_SHADOW_SOLID`.
+  - **Live impact:** `Shadow Terrain solid` **`1.972 → 1.291 ms` (`-0.681 ms`, `-34.5%`)**, `Shadow Terrain translucent` `0.053 → 0.041 ms`, `deferred_a` `0.036 → 0.027 ms`.
+- **Fullscreen Fragment Audit (`radv_stats --gfx` + ABA ablations) & Vulkan GLSL Hygiene:**
+  - Extended `tools/vulkan/radv_stats.c` and `vk_stats.py` to inspect graphics-pipeline fragment RADV ACO stats (`deferred4`: `W64 96 VGPR / 10W / 0 Scr`, `deferred3`: `W64 96 VGPR / 10W / 0 Scr`, `deferred2`/`composite1`/`composite4`: `W64 64 VGPR / 16W / 0 Scr`). Confirmed `RT_AO_STRENGTH` (`deferred3`) costs only `~0.08–0.15 ms` and `ENVIRONMENT_REFLECTIONS` (SSR in `deferred4`) costs `~0.00 ms` under `PT_REFLECTIONS`.
+  - Added `--vulkan` (Vulkan 1.2 / SPIR-V 1.5 with `IRIS_VULKAN`, `HAS_F16`, `HAS_SUBGROUP`) offline compile validation to `tools/shadercheck/check.py`, fixed `ao_dispatch_test.py` `glslangValidator` fallback (B4), removed unused uniforms in `shadow_trace_temporal.csh` (B4), and renamed Vulkan-reserved `sampler` parameter names in `bicubic.glsl` and `final.fsh`.
+- **Session Total (`1920×1006`, `ultra`, locked `2400 MHz`, `223–225 W`, `0` errors, `0` NaN/Inf):** **`9.906 ms (101.0 FPS) → 9.017 ms (110.9 FPS)` (`-0.889 ms`, `+9.9 FPS`)**.
+- **Reverted experiment (do not repeat):** Packing bounce-loop scalars (`close_thru`, `fwd_escape`, `dm1`, `dm2`, `u_rand`) into `f16vec4` inside `troposphere.glsl` increased `deferred2_c` `PreV 127 → 129` (`128 → 144 VGPR / 7W`, `0.921 → 1.035 ms`, `+0.114 ms`) due to overlapping 4-component live ranges and `OpCompositeInsert` pressure — immediately reverted.

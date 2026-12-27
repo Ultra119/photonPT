@@ -113,15 +113,30 @@ vec3 voxel_environment(
     return sky;
 }
 
+uint pt_pack_emitter_cell(ivec3 cell) {
+    if (!is_inside_voxel_grid(cell)) {
+        return 0u;
+    }
+    return (uint(cell.x) & 1023u) | ((uint(cell.y) & 255u) << 10u)
+        | ((uint(cell.z) & 1023u) << 18u) | (1u << 30u);
+}
+
+ivec3 pt_unpack_emitter_cell(uint packed) {
+    if ((packed & (1u << 30u)) == 0u) {
+        return ivec3(-1);
+    }
+    return ivec3(int(packed & 1023u), int((packed >> 10u) & 255u), int((packed >> 18u) & 1023u));
+}
+
 struct PathTraceSample {
-    vec3 direct_rgb;
-    vec3 indirect_radiance;
-    vec3 primary_transmittance;
+    f16vec3 direct_rgb;
+    f16vec3 indirect_radiance;
+    f16vec3 primary_transmittance;
     vec3 first_pos_or_dir;
-    vec3 first_normal;
-    float primary_distance;
+    f16vec3 first_normal;
+    f16 primary_distance;
     int hit_source;
-    ivec3 bounce_emitter_cell;
+    uint bounce_emitter_packed;
 };
 
 vec3 clamp_bounce_radiance(vec3 rad, int bounce) {
@@ -151,16 +166,15 @@ PathTraceSample evaluate_path_trace(
     uint seed, vec2 primary_u, bool sample_emitters, bool receiver_two_sided, int max_bounces
 ) {
     PathTraceSample result = PathTraceSample(
-        vec3(0.0), vec3(0.0), vec3(1.0), vec3(0.0), vec3(0.0), -1.0, rtgi_hit_none, ivec3(-1)
+        f16vec3(0.0), f16vec3(0.0), f16vec3(1.0), vec3(0.0), f16vec3(0.0), f16(-1.0), rtgi_hit_none, 0u
     );
     f16vec3 throughput = f16vec3(1.0);
     f16vec3 safe_sun_h = f16vec3(min(max0(direct_sun_color), vec3(65000.0)));
     vec3 origin = receiver_origin;
     f16vec3 normal = f16vec3(receiver_normal);
 #if defined RTGI_EMITTER_SAMPLING && PT_BOUNCES <= 2
-    bool has_deferred_nee = false;
-    bool deferred_nee_can_witness = false;
-    uvec2 deferred_nee_albedo_p = uvec2(0u);
+    // Bit 31: has_deferred_nee, Bit 30: can_witness, Bits 0..23: RGB8 albedo
+    uint deferred_nee_packed = 0u;
 #endif
 
     for (int b = 0; b < max_bounces; ++b) {
@@ -175,9 +189,9 @@ PathTraceSample evaluate_path_trace(
         float reach = b == 0 ? rt_primary_max_distance : rt_bounce_max_distance;
         VoxelHit hit = trace_voxel_segment(grid, origin, direction, reach, voxel_ray_path);
         if (b == 0) {
-            result.direct_rgb += hit.passed_emission;
+            result.direct_rgb += f16vec3(min(max0(hit.passed_emission), vec3(65000.0)));
         } else {
-            result.indirect_radiance += clamp_bounce_radiance(hit.passed_emission * vec3(throughput), b);
+            result.indirect_radiance += f16vec3(min(max0(clamp_bounce_radiance(hit.passed_emission * vec3(throughput), b)), vec3(65000.0)));
         }
         vec3 endpoint = origin + hit.distance * direction;
 
@@ -188,8 +202,8 @@ PathTraceSample evaluate_path_trace(
             } else if (hit.status != voxel_inside_solid) {
                 vec3 environment = voxel_environment(sky_map, direction, endpoint, receiver_skylight);
                 if (b == 0) {
-                    result.primary_transmittance = hit.transmittance;
-                    result.indirect_radiance = environment;
+                    result.primary_transmittance = f16vec3(clamp01(hit.transmittance));
+                    result.indirect_radiance = f16vec3(min(max0(environment), vec3(65000.0)));
                     result.first_pos_or_dir = direction;
                     result.hit_source = hit.status == voxel_volume_exit
                         ? rtgi_hit_volume_exit : rtgi_hit_distance_limit;
@@ -204,9 +218,9 @@ PathTraceSample evaluate_path_trace(
                         environment *= mix(0.25 * smoothstep(0.15, 0.50, direction.y), 1.0, sl_curve);
                     }
 #endif
-                    result.indirect_radiance += clamp_bounce_radiance(
+                    result.indirect_radiance += f16vec3(min(max0(clamp_bounce_radiance(
                         environment * hit.transmittance * vec3(throughput), b
-                    );
+                    )), vec3(65000.0)));
                 }
             }
             break;
@@ -214,10 +228,10 @@ PathTraceSample evaluate_path_trace(
 
         if (b == 0) {
             result.hit_source = rtgi_hit_voxel;
-            result.primary_distance = length(endpoint - receiver);
-            result.primary_transmittance = hit.transmittance;
+            result.primary_distance = f16(min(length(endpoint - receiver), 65000.0));
+            result.primary_transmittance = f16vec3(clamp01(hit.transmittance));
             result.first_pos_or_dir = endpoint;
-            result.first_normal = hit.normal;
+            result.first_normal = f16vec3(hit.normal);
         }
 
         VoxelSample sample_data = unpack_voxel_data(hit.payload);
@@ -248,8 +262,8 @@ PathTraceSample evaluate_path_trace(
             }
         }
         if ((b >= 1 || !sample_emitters) && max_of(emission) > 0.0 && emitter_index_member(hit.payload)
-            && result.bounce_emitter_cell.x < 0) {
-            result.bounce_emitter_cell = hit.cell;
+            && result.bounce_emitter_packed == 0u) {
+            result.bounce_emitter_packed = pt_pack_emitter_cell(hit.cell);
         }
 #endif
 
@@ -316,12 +330,9 @@ PathTraceSample evaluate_path_trace(
             // On 2-bounce gameplay tiers, b == 0 is the only NEE bounce;
             // running it after the bounce loop avoids overlapping emitter-tree
             // + visibility DDA VGPRs with the main path loop (100% identical math).
-            has_deferred_nee = true;
-            deferred_nee_can_witness = (result.bounce_emitter_cell.x < 0);
-            deferred_nee_albedo_p = uvec2(
-                packHalf2x16(material.albedo.rg),
-                packHalf2x16(vec2(material.albedo.b, 0.0))
-            );
+            deferred_nee_packed = (1u << 31u)
+                | ((result.bounce_emitter_packed == 0u ? 1u : 0u) << 30u)
+                | (packUnorm4x8(vec4(clamp01(material.albedo), 0.0)) & 0x00FFFFFFu);
 #else
             ivec3 b_cell;
             uint nee_seed = lowbias32(seed ^ (0x9e3779b9u + uint(b) * 0x85ebca6bu));
@@ -332,8 +343,8 @@ PathTraceSample evaluate_path_trace(
             );
             if (b_sample.a > 1.5) {
                 bounce_emitter = clamp_bounce_radiance(material.albedo * b_sample.rgb, b);
-                if (result.bounce_emitter_cell.x < 0) {
-                    result.bounce_emitter_cell = b_cell;
+                if (result.bounce_emitter_packed == 0u) {
+                    result.bounce_emitter_packed = pt_pack_emitter_cell(b_cell);
                 }
             }
 #endif
@@ -344,16 +355,16 @@ PathTraceSample evaluate_path_trace(
             if (sample_emitters) {
                 // Keep primary MIS-weighted direct emission out of ReSTIR GI
                 // so ReSTIR DI and ReSTIR GI remain cleanly separated and unbiased.
-                result.direct_rgb += emission * hit.transmittance;
-                result.indirect_radiance += sun + bounce_emitter;
+                result.direct_rgb += f16vec3(min(max0(emission * hit.transmittance), vec3(65000.0)));
+                result.indirect_radiance += f16vec3(min(max0(sun + bounce_emitter), vec3(65000.0)));
             } else {
-                result.indirect_radiance += emission + sun + bounce_emitter;
+                result.indirect_radiance += f16vec3(min(max0(emission + sun + bounce_emitter), vec3(65000.0)));
             }
         } else {
             throughput *= f16vec3(clamp01(hit.transmittance));
-            result.indirect_radiance += clamp_bounce_radiance(
+            result.indirect_radiance += f16vec3(min(max0(clamp_bounce_radiance(
                 (emission + sun + bounce_emitter) * vec3(throughput), b
-            );
+            )), vec3(65000.0)));
         }
         if (b == max_bounces - 1) {
 #ifdef RTGI_WORLD_CACHE
@@ -362,7 +373,7 @@ PathTraceSample evaluate_path_trace(
             vec3 cached_d_gi;
             if (world_cache_query(world_cache_cell_from_voxel(hit.cell), hit.normal, cached_d_gi)) {
                 vec3 safe_albedo = min(material.albedo, vec3(0.88));
-                result.indirect_radiance += safe_albedo * cached_d_gi * vec3(throughput);
+                result.indirect_radiance += f16vec3(min(max0(safe_albedo * cached_d_gi * vec3(throughput)), vec3(65000.0)));
             }
 #endif
             break;
@@ -377,22 +388,20 @@ PathTraceSample evaluate_path_trace(
     }
 
 #if defined RTGI_EMITTER_SAMPLING && PT_BOUNCES <= 2
-    if (has_deferred_nee) {
+    if ((deferred_nee_packed & (1u << 31u)) != 0u) {
         ivec3 b_cell;
         uint nee_seed = lowbias32(seed ^ 0x9e3779b9u);
-        vec3 def_orig = result.first_pos_or_dir + voxel_bounce_bias * result.first_normal;
+        vec3 def_normal = vec3(result.first_normal);
+        vec3 def_orig = result.first_pos_or_dir + voxel_bounce_bias * def_normal;
         vec4 b_sample = sample_direct_emitter_ex(
-            grid, def_orig, result.first_normal,
+            grid, def_orig, def_normal,
             nee_seed, 1.0, rt_bounce_max_distance, b_cell
         );
         if (b_sample.a > 1.5) {
-            vec3 def_albedo = vec3(
-                unpackHalf2x16(deferred_nee_albedo_p.x),
-                unpackHalf2x16(deferred_nee_albedo_p.y).x
-            );
-            result.indirect_radiance += clamp_bounce_radiance(def_albedo * b_sample.rgb, 0);
-            if (deferred_nee_can_witness) {
-                result.bounce_emitter_cell = b_cell;
+            vec3 def_albedo = unpackUnorm4x8(deferred_nee_packed & 0x00FFFFFFu).rgb;
+            result.indirect_radiance += f16vec3(min(max0(clamp_bounce_radiance(def_albedo * b_sample.rgb, 0)), vec3(65000.0)));
+            if ((deferred_nee_packed & (1u << 30u)) != 0u) {
+                result.bounce_emitter_packed = pt_pack_emitter_cell(b_cell);
             }
         }
     }

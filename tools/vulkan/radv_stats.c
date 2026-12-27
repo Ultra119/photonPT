@@ -11,7 +11,7 @@ static void die(const char *msg, VkResult r) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <file1.spv> [file2.spv ...]\n", argv[0]);
+        fprintf(stderr, "usage: %s <comp.spv ...> | --gfx <vert.spv> <frag.spv>\n", argv[0]);
         return 1;
     }
 
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
     r = vkCreateDescriptorSetLayout(dev, &dslci, NULL, &set0);
     if (r != VK_SUCCESS) die("vkCreateDescriptorSetLayout", r);
 
-    VkPushConstantRange pcr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 128 };
+    VkPushConstantRange pcr = { VK_SHADER_STAGE_ALL, 0, 128 };
     VkPipelineLayoutCreateInfo plci = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1,
@@ -136,6 +136,133 @@ int main(int argc, char **argv) {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     r = vkCreatePipelineLayout(dev, &plci, NULL, &layout);
     if (r != VK_SUCCESS) die("vkCreatePipelineLayout", r);
+
+    if (argc >= 4 && strcmp(argv[1], "--gfx") == 0) {
+        const char *vpath = argv[2];
+        const char *fpath = argv[3];
+        VkShaderModule mods[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+        const char *paths[2] = { vpath, fpath };
+        for (int m = 0; m < 2; m++) {
+            FILE *f = fopen(paths[m], "rb");
+            if (!f) { perror(paths[m]); return 1; }
+            fseek(f, 0, SEEK_END);
+            long sz = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            uint32_t *code = malloc(sz);
+            if (fread(code, 1, sz, f) != (size_t)sz) { fclose(f); free(code); return 1; }
+            fclose(f);
+            VkShaderModuleCreateInfo smci = {
+                .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                .codeSize = (size_t)sz,
+                .pCode = code,
+            };
+            r = vkCreateShaderModule(dev, &smci, NULL, &mods[m]);
+            free(code);
+            if (r != VK_SUCCESS) die("vkCreateShaderModule(gfx)", r);
+        }
+
+        VkAttachmentDescription atts[8];
+        VkAttachmentReference refs[8];
+        VkPipelineColorBlendAttachmentState blends[8];
+        for (int i = 0; i < 8; i++) {
+            atts[i] = (VkAttachmentDescription){
+                .format = VK_FORMAT_R16G16B16A16_SFLOAT,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                .initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            };
+            refs[i] = (VkAttachmentReference){ i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+            blends[i] = (VkPipelineColorBlendAttachmentState){
+                .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+            };
+        }
+        VkSubpassDescription subpass = {
+            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .colorAttachmentCount = 8,
+            .pColorAttachments = refs,
+        };
+        VkRenderPassCreateInfo rpci = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = 8,
+            .pAttachments = atts,
+            .subpassCount = 1,
+            .pSubpasses = &subpass,
+        };
+        VkRenderPass rp = VK_NULL_HANDLE;
+        r = vkCreateRenderPass(dev, &rpci, NULL, &rp);
+        if (r != VK_SUCCESS) die("vkCreateRenderPass", r);
+
+        VkPipelineShaderStageCreateInfo stages[2] = {
+            { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = mods[0], .pName = "main" },
+            { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = mods[1], .pName = "main" },
+        };
+        VkPipelineVertexInputStateCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+        VkPipelineInputAssemblyStateCreateInfo ia = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
+        VkViewport vp = { 0, 0, 1920, 1080, 0, 1 };
+        VkRect2D sc = { {0, 0}, {1920, 1080} };
+        VkPipelineViewportStateCreateInfo vps = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .pViewports = &vp, .scissorCount = 1, .pScissors = &sc };
+        VkPipelineRasterizationStateCreateInfo rs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1.0f };
+        VkPipelineMultisampleStateCreateInfo ms = { .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT };
+        VkPipelineColorBlendStateCreateInfo cb = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 8, .pAttachments = blends };
+
+        VkGraphicsPipelineCreateInfo gpci = {
+            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+            .flags = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR,
+            .stageCount = 2,
+            .pStages = stages,
+            .pVertexInputState = &vi,
+            .pInputAssemblyState = &ia,
+            .pViewportState = &vps,
+            .pRasterizationState = &rs,
+            .pMultisampleState = &ms,
+            .pColorBlendState = &cb,
+            .layout = layout,
+            .renderPass = rp,
+            .subpass = 0,
+        };
+        VkPipeline pipe = VK_NULL_HANDLE;
+        r = vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, NULL, &pipe);
+        if (r != VK_SUCCESS) {
+            fprintf(stderr, "gfx pipe fail %s: %d\n", fpath, r);
+        } else {
+            VkPipelineInfoKHR pinfo = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, .pipeline = pipe };
+            uint32_t execCount = 0;
+            pGetProps(dev, &pinfo, &execCount, NULL);
+            VkPipelineExecutablePropertiesKHR props[8];
+            for (uint32_t i = 0; i < execCount && i < 8; i++) props[i] = (VkPipelineExecutablePropertiesKHR){ .sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR };
+            pGetProps(dev, &pinfo, &execCount, props);
+            printf("=== %s ===\n", fpath);
+            for (uint32_t i = 0; i < execCount && i < 8; i++) {
+                printf("  exec[%u]: %s (stages=0x%x subgroupSize=%u)\n", i, props[i].name, props[i].stages, props[i].subgroupSize);
+                VkPipelineExecutableInfoKHR einfo = { .sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, .pipeline = pipe, .executableIndex = i };
+                uint32_t statCount = 0;
+                pGetStats(dev, &einfo, &statCount, NULL);
+                VkPipelineExecutableStatisticKHR stats[32];
+                for (uint32_t s = 0; s < statCount && s < 32; s++) stats[s] = (VkPipelineExecutableStatisticKHR){ .sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR };
+                pGetStats(dev, &einfo, &statCount, stats);
+                for (uint32_t s = 0; s < statCount && s < 32; s++) {
+                    printf("    %-24s: ", stats[s].name);
+                    if (stats[s].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR) printf("%lld\n", (long long)stats[s].value.i64);
+                    else if (stats[s].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR) printf("%llu\n", (unsigned long long)stats[s].value.u64);
+                    else if (stats[s].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR) printf("%.3f\n", stats[s].value.f64);
+                    else printf("%s\n", stats[s].value.b32 ? "true" : "false");
+                }
+            }
+            vkDestroyPipeline(dev, pipe, NULL);
+        }
+        vkDestroyRenderPass(dev, rp, NULL);
+        vkDestroyShaderModule(dev, mods[0], NULL);
+        vkDestroyShaderModule(dev, mods[1], NULL);
+        vkDestroyPipelineLayout(dev, layout, NULL);
+        vkDestroyDescriptorSetLayout(dev, set0, NULL);
+        vkDestroyDevice(dev, NULL);
+        vkDestroyInstance(inst, NULL);
+        return 0;
+    }
 
     for (int a = 1; a < argc; a++) {
         const char *path = argv[a];
