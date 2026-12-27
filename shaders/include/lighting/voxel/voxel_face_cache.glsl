@@ -327,18 +327,22 @@ void voxel_face_cache_deposit(
         }
 
         // Existing matching slot: fast-skip if a higher-or-equal rank quad
-        // already won this frame.
+        // already won this frame, or if shadow pass sees a matching gbuffer slot.
         uint cur_state = voxel_face_slots[idx].w1.w;
-        if (cur_state >= desired_state
-            && voxel_face_slots[idx].w0.z == packed_voxel
-            && (packed_shape == 0u || voxel_face_slots[idx].w0.w == packed_shape)) {
+        uint prev_voxel = voxel_face_slots[idx].w0.z;
+        bool same_geom = prev_voxel == packed_voxel
+            && (packed_shape == 0u || voxel_face_slots[idx].w0.w == packed_shape);
+        if (same_geom && cur_state >= desired_state) {
+            return;
+        }
+        if (same_geom && source_prio == 1u && (((voxel_face_slots[idx].w1.z >> 19u) & 3u) == 2u)) {
+            atomicMax(voxel_face_slots[idx].w1.w, desired_state);
             return;
         }
 
         // Always keep voxel/shape up to date, and guard atlas UV writes with
         // atomicMax(w1.w, desired_state) so multi-quad blocks (stairs, slabs,
         // ladders) pick the exact same sub-quad deterministically every frame.
-        uint prev_voxel = voxel_face_slots[idx].w0.z;
         voxel_face_slots[idx].w0.y = voxel_face_pack_coord_face(world_cell, face);
         if (packed_voxel > prev_voxel) {
             voxel_face_slots[idx].w0.z = packed_voxel;

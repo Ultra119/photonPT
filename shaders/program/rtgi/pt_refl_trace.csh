@@ -56,10 +56,10 @@ uniform int moonPhase;
 uniform vec2 taa_offset;
 uniform vec3 light_dir;
 
-#ifdef RTGI_EMITTER_SAMPLING
+#if defined RTGI_EMITTER_SAMPLING && INFO >= 4
 #define VOXEL_DDA_USE_OCCUPANCY
 #else
-#define VOXEL_DDA_AIR_PREFETCH 2
+#define VOXEL_DDA_AIR_PREFETCH 4
 #endif
 
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
