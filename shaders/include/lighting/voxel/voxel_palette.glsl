@@ -18,9 +18,7 @@ struct VoxelMaterial {
 // Normalized emitter color for light-only voxels.
 vec3 get_voxel_light_color(uint block_id) {
     uint idx = clamp(block_id, 32u, 79u) - 32u;
-    vec3 color = voxel_light_color_table[idx];
-    float peak = max_of(color);
-    return peak > 0.0 ? color / peak : vec3(1.0);
+    return voxel_light_color_norm(idx);
 }
 
 float emitter_coverage_scale(uint block_id) {
@@ -43,7 +41,7 @@ vec3 get_voxel_emission(uint block_id, EmitterBox box) {
     uint palette_id = emitter_palette_id(block_id);
     float level = (block_id == voxel_magma_block_id)
         ? 3.0
-        : voxel_light_level_table[palette_id - 32u];
+        : voxel_light_level(palette_id - 32u);
     vec3 color = max0(get_voxel_light_color(palette_id) * rec709_to_rec2020);
     vec3 areas = emitter_face_areas(box);
     float coverage = emitter_coverage_scale(block_id);
@@ -303,7 +301,7 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color, EmitterBox 
         case 95u:
         case 96u: {
             uint tint_idx = clamp(block_id - 81u, 0u, 15u);
-            mat.albedo = voxel_tint_color_table[tint_idx];
+            mat.albedo = voxel_tint_color(tint_idx);
             mat.roughness = 0.04;
             mat.is_solid = false;
             mat.is_translucent = true;

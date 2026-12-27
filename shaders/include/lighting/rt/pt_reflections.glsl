@@ -89,7 +89,7 @@ vec3 pt_refl_emitter_radiance(uint block_id) {
     uint palette_id = emitter_palette_id(block_id);
     float level = (block_id == voxel_magma_block_id)
         ? 3.0
-        : voxel_light_level_table[palette_id - 32u];
+        : voxel_light_level(palette_id - 32u);
     vec3 color = max0(get_voxel_light_color(palette_id) * rec709_to_rec2020);
     float coverage = emitter_coverage_scale(block_id);
     return color * (voxel_emission_anchor * 0.42 * EMISSION_STRENGTH * voxel_light_response(level) * coverage);

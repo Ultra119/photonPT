@@ -275,7 +275,12 @@ void main() {
     RestirGiReservoir initial_gi = restir_gi_empty_reservoir();
 #endif
 
+#if RTGI_RAY_COUNT == 1
+    if (valid_batch) {
+        const int r = 0;
+#else
     for (int r = 0; r < RTGI_RAY_COUNT && valid_batch; ++r) {
+#endif
         uint ray_seed = lowbias32(seed + uint(r + 1) * 0x27d4eb2du);
         vec2 primary_u = sample_stbn_ray(texel, frameCounter, r, ray_seed);
 #if INFO <= 2 && defined RTGI_WORLD_CACHE
@@ -296,8 +301,10 @@ void main() {
             || any(lessThan(pt.direct_rgb, vec3(0.0)))
             || any(lessThan(pt.indirect_radiance, vec3(0.0)))) {
             valid_batch = false;
+#if RTGI_RAY_COUNT != 1
             break;
-        }
+#endif
+        } else {
         if (bounce_emitter_cell.x < 0 && pt.bounce_emitter_cell.x >= 0) {
             bounce_emitter_cell = pt.bounce_emitter_cell;
         }
@@ -338,6 +345,7 @@ void main() {
             ++exit_count;
         } else if (pt.hit_source == rtgi_hit_distance_limit) {
             ++distance_count;
+        }
         }
     }
 

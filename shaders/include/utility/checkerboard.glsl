@@ -48,6 +48,29 @@ const ivec2[16] checkerboard_offsets_4x4 = ivec2[16](
     ivec2(2, 3)
 );
 
+ivec2 clouds_checkerboard_offset(int idx) {
+#if CLOUDS_TEMPORAL_UPSCALING == 1
+    return ivec2(0);
+#elif CLOUDS_TEMPORAL_UPSCALING == 2
+    return ivec2(((idx + 1) >> 1) & 1, idx & 1);
+#elif CLOUDS_TEMPORAL_UPSCALING == 3
+    switch (idx) {
+        case 1: return ivec2(2, 0);
+        case 2: return ivec2(0, 2);
+        case 3: return ivec2(2, 2);
+        case 4: return ivec2(1, 1);
+        case 5: return ivec2(1, 0);
+        case 6: return ivec2(1, 2);
+        case 7: return ivec2(0, 1);
+        case 8: return ivec2(2, 1);
+        default: return ivec2(0, 0);
+    }
+#elif CLOUDS_TEMPORAL_UPSCALING == 4
+    int q = idx >> 2;
+    return ivec2(((idx & 1) << 1) | (((q + 1) >> 1) & 1), (idx & 2) | (q & 1));
+#endif
+}
+
 #if CLOUDS_TEMPORAL_UPSCALING == 1
 #define clouds_checkerboard_offsets ivec2[1](ivec2(0))
 #elif CLOUDS_TEMPORAL_UPSCALING == 2

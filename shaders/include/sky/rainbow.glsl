@@ -4,27 +4,19 @@
 #include "/include/utility/color.glsl"
 #include "/include/utility/fast_math.glsl"
 
-// Colours of the rainbow, specified in CIE LAB
-const vec3[] rainbow_colors_lab = vec3[](
-    // Black (padding)
-    vec3(0.0, 0.0, 0.0),
-    // Red
-    vec3(1.9204079259259252, 8.615652850435307, 3.034993236839206),
-    // Orange
-    vec3(5.150595481481478, 2.0166722671075, 7.751801674224828),
-    // Yellow
-    vec3(8.374896406590196, -4.55693490912186, 12.458460748771072),
-    // Green
-    vec3(6.460375111111109, -13.197961166655613, 9.433616874771245),
-    // Blue
-    vec3(2.5902924592592598, 0.6233705627450292, -9.638464531481834),
-    // Indigo
-    vec3(0.6521799259259282, 4.582758912741708, -12.47089864973529),
-    // Violet
-    vec3(2.57258785185185, 13.19841176317703, -9.435757721780169),
-    // Black (padding)
-    vec3(0.0, 0.0, 0.0)
-);
+// Colours of the rainbow, specified in CIE LAB (switch avoids SPIR-V Function-array clones).
+vec3 rainbow_color_lab(int idx) {
+    switch (idx) {
+        case 1: return vec3(1.9204079259259252, 8.615652850435307, 3.034993236839206);   // Red
+        case 2: return vec3(5.150595481481478, 2.0166722671075, 7.751801674224828);      // Orange
+        case 3: return vec3(8.374896406590196, -4.55693490912186, 12.458460748771072);   // Yellow
+        case 4: return vec3(6.460375111111109, -13.197961166655613, 9.433616874771245);  // Green
+        case 5: return vec3(2.5902924592592598, 0.6233705627450292, -9.638464531481834); // Blue
+        case 6: return vec3(0.6521799259259282, 4.582758912741708, -12.47089864973529);  // Indigo
+        case 7: return vec3(2.57258785185185, 13.19841176317703, -9.435757721780169);    // Violet
+        default: return vec3(0.0);                                                       // Black (padding)
+    }
+}
 
 const float first_rainbow_middle_angle = 42.0 * degree;
 const float first_rainbow_thickness = 4.0 * degree;
@@ -43,12 +35,12 @@ vec3 draw_single_rainbow(float view_angle, float start_angle, float end_angle) {
 
     float i,
         f = modf(
-            rainbow_progress * float(rainbow_colors_lab.length() - 1) - 0.5,
+            rainbow_progress * 8.0 - 0.5,
             i
         );
 
     vec3 rainbow_color_lab
-        = mix(rainbow_colors_lab[int(i)], rainbow_colors_lab[int(i + 1)], f);
+        = mix(rainbow_color_lab(int(i)), rainbow_color_lab(int(i) + 1), f);
     vec3 rainbow_color = max0(lab_to_xyz(rainbow_color_lab) * xyz_to_rec2020);
     float rainbow_intensity
         = rainbow_progress - rainbow_progress * dampen(rainbow_progress);

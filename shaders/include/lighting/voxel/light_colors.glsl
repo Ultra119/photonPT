@@ -1,114 +1,86 @@
 #if !defined INCLUDE_LIGHTING_VOXEL_LIGHT_COLORS
 #define INCLUDE_LIGHTING_VOXEL_LIGHT_COLORS
 
-const vec3[48] voxel_light_color_table = vec3[48](
-    vec3(1.00, 1.00, 1.00) * 12.0, // Strong white light
-    vec3(1.00, 1.00, 1.00) * 6.0, // Medium white light
-    vec3(1.00, 1.00, 1.00) * 1.0, // Weak white light
-    vec3(1.00, 0.55, 0.27) * 14.0, // Strong golden light
-    vec3(1.00, 0.57, 0.30) * 8.0, // Medium golden light
-    vec3(1.00, 0.57, 0.30) * 6.0, // Weak golden light
-    vec3(1.00, 0.20, 0.08) * 1.5, // Redstone torch and lit redstone ore
-    vec3(1.00, 0.38, 0.10) * 7.0, // Lava
-    vec3(1.00, 0.45, 0.10) * 9.0, // Medium orange light
-    vec3(1.00, 0.63, 0.15) * 4.0, // Brewing stand
-    vec3(1.00, 0.57, 0.30) * 12.0, // Medium golden light
-    vec3(0.45, 0.73, 1.00) * 6.0, // Soul lights
-    vec3(0.45, 0.73, 1.00) * 14.0, // Beacon
-    vec3(0.75, 1.00, 0.83) * 3.0, // Sculk
-    vec3(0.75, 1.00, 0.83) * 1.0, // End portal frame
-    vec3(0.60, 0.10, 1.00) * 2.5, // Pink glow
-    vec3(0.75, 1.00, 0.50) * 1.0, // Sea pickle
-    vec3(1.00, 0.50, 0.25) * 4.0, // Nether plants
-    vec3(1.00, 0.57, 0.30) * 8.0, // Medium golden light
-    vec3(1.00, 0.65, 0.30) * 8.0, // Ochre froglight
-    vec3(0.86, 1.00, 0.44) * 8.0, // Verdant froglight
-    vec3(0.75, 0.44, 1.00) * 8.0, // Pearlescent froglight
-    vec3(0.60, 0.10, 1.00) * 2.0, // Enchanting table
-    vec3(0.75, 0.44, 1.00) * 4.0, // Amethyst cluster
-    vec3(0.75, 0.44, 1.00) * 4.0, // Calibrated sculk sensor
-    vec3(0.75, 1.00, 0.83) * 6.0, // Active sculk sensor
-    vec3(0.0), // Redstone components and logic (non-emitting)
-    vec3(1.00, 0.50, 0.25) * 3.0, // Open eyeblossom
-    vec3(0.85, 1.3, 1.0) * 3.9, // Copper torch and lanterns
-    vec3(1.00, 0.57, 0.30) * 8.0, // Copper Bulbs
-    vec3(0.60, 0.10, 1.00) * 12.0, // Nether portal
-    vec3(0.0), // End portal
-	// Colors for modded light sources (block IDs 64-79)
-    vec3(1.00, 1.00, 1.00) * 10.0, // 32 - White       (block 64)
-    vec3(0.85, 0.85, 0.85) *  9.0, // 33 - Light Gray  (block 65)
-    vec3(0.55, 0.55, 0.55) *  8.0, // 34 - Gray        (block 66)
-    vec3(0.20, 0.20, 0.22) *  6.0, // 35 - Black       (block 67)
-    vec3(0.55, 0.35, 0.20) *  8.0, // 36 - Brown       (block 68)
-    vec3(1.00, 0.10, 0.10) * 10.0, // 37 - Red         (block 69)
-    vec3(1.00, 0.45, 0.10) * 10.0, // 38 - Orange      (block 70)
-    vec3(1.00, 0.95, 0.20) * 10.0, // 39 - Yellow      (block 71)
-    vec3(0.55, 1.00, 0.20) * 10.0, // 40 - Lime        (block 72)
-    vec3(0.15, 1.00, 0.20) * 10.0, // 41 - Green       (block 73)
-    vec3(0.15, 0.95, 1.00) * 10.0, // 42 - Cyan        (block 74)
-    vec3(0.45, 0.75, 1.00) * 10.0, // 43 - Light Blue  (block 75)
-    vec3(0.15, 0.30, 1.00) * 10.0, // 44 - Blue        (block 76)
-    vec3(0.55, 0.15, 1.00) * 10.0, // 45 - Purple      (block 77)
-    vec3(1.00, 0.20, 0.90) * 10.0, // 46 - Magenta     (block 78)
-    vec3(1.00, 0.55, 0.85) * 10.0  // 47 - Pink        (block 79)
-);
+// Branchless / switch lookup helpers replace file-scope `const` arrays so
+// SPIR-V (Iris Vulkan / shaderc -> RADV) never clones large `OpVariable Function`
+// arrays onto per-thread scratch memory or bloats VGPRs at inlined call sites.
 
-const vec3[16] voxel_tint_color_table = vec3[16](
-    vec3(1.0, 0.1, 0.1), // Red
-    vec3(1.0, 0.5, 0.1), // Orange
-    vec3(1.0, 1.0, 0.1), // Yellow
-    vec3(0.7, 0.7, 0.0), // Brown
-    vec3(0.1, 1.0, 0.1), // Green
-    vec3(0.5, 1.0, 0.5), // Lime
-    vec3(0.1, 0.1, 1.0), // Blue
-    vec3(0.5, 0.5, 1.0), // Light blue
-    vec3(0.1, 1.0, 1.0), // Cyan
-    vec3(0.7, 0.1, 1.0), // Purple
-    vec3(1.0, 0.1, 1.0), // Magenta
-    vec3(1.0, 0.5, 1.0), // Pink
-    vec3(0.1, 0.1, 0.1), // Black
-    vec3(0.9, 0.9, 0.9), // White
-    vec3(0.3, 0.3, 0.3), // Gray
-    vec3(0.7, 0.7, 0.7) // Light gray
-);
+// Peak-normalized Rec.709 emitter chromaticity for palette index 0..47 (block IDs 32..79).
+// Packed as r8 | (g8 << 8) | (b8 << 16) in hundredths (0..130); default = neutral white.
+vec3 voxel_light_color_norm(uint idx) {
+    uint p = 0x646464u;
+    switch (idx) {
+        case 3u:  p = 0x1B3764u; break; // Strong golden light
+        case 4u:
+        case 5u:
+        case 10u:
+        case 18u:
+        case 29u: p = 0x1E3964u; break; // Medium/weak golden light, candle, copper bulb
+        case 6u:  p = 0x081464u; break; // Redstone torch / lit redstone ore
+        case 7u:  p = 0x0A2664u; break; // Lava
+        case 8u:
+        case 38u: p = 0x0A2D64u; break; // Medium orange light / modded orange
+        case 9u:  p = 0x0F3F64u; break; // Brewing stand
+        case 11u:
+        case 12u: p = 0x64492Du; break; // Soul lights / beacon
+        case 13u:
+        case 14u:
+        case 25u: p = 0x53644Bu; break; // Sculk / end portal frame
+        case 15u:
+        case 22u:
+        case 30u: p = 0x640A3Cu; break; // Pink glow / enchanting table / nether portal
+        case 16u: p = 0x32644Bu; break; // Sea pickle
+        case 17u:
+        case 27u: p = 0x193264u; break; // Nether plants / open eyeblossom
+        case 19u: p = 0x1E4164u; break; // Ochre froglight
+        case 20u: p = 0x2C6456u; break; // Verdant froglight
+        case 21u:
+        case 23u:
+        case 24u: p = 0x642C4Bu; break; // Pearlescent froglight / amethyst / calibrated sculk
+        case 28u: p = 0x648255u; break; // Copper torch and lanterns (0.85, 1.30, 1.00)
+        // Modded light sources (block IDs 64-79; 32..34 normalize to white)
+        case 35u: p = 0x161414u; break; // Black
+        case 36u: p = 0x142337u; break; // Brown
+        case 37u: p = 0x0A0A64u; break; // Red
+        case 39u: p = 0x145F64u; break; // Yellow
+        case 40u: p = 0x146437u; break; // Lime
+        case 41u: p = 0x14640Fu; break; // Green
+        case 42u: p = 0x645F0Fu; break; // Cyan
+        case 43u: p = 0x644B2Du; break; // Light Blue
+        case 44u: p = 0x641E0Fu; break; // Blue
+        case 45u: p = 0x640F37u; break; // Purple
+        case 46u: p = 0x5A1464u; break; // Magenta
+        case 47u: p = 0x553764u; break; // Pink
+        default:  break;
+    }
+    vec3 c = vec3(float(p & 255u), float((p >> 8u) & 255u), float((p >> 16u) & 255u));
+    return c * rcp(max(c.r, max(c.g, c.b)));
+}
 
-const float[48] voxel_light_level_table = float[48](
-     15.0, //  0 sea_lantern
-     14.0, //  1 end_rod
-      1.0, //  2 glow_lichen (*)
-     15.0, //  3 glowstone, lantern, redstone_lamp:lit, creaking_heart:active
-     14.0, //  4 torch, campfire:lit, furnace:lit (torch-dominant)
-     14.0, //  5 cave_vines:berries
-      1.0, //  6 redstone_torch:lit, lit redstone ore
-     15.0, //  7 lava
-     15.0, //  8 fire, shroomlight (magma_block uses 122u -> L3)
-      1.0, //  9 brewing_stand
-     15.0, // 10 jack_o_lantern
-     10.0, // 11 soul_fire, soul_torch, soul_lantern, soul_campfire:lit
-     15.0, // 12 beacon
-      1.0, // 13 end_portal_frame:eye=true (*)
-      1.0, // 14 sculk family, ominous trial spawner
-     10.0, // 15 crying_obsidian (spawner/dragon head in the entry do not emit)
-      6.0, // 16 sea_pickle:waterlogged (single pickle; 4 pickles reach 15)
-      4.0, // 17 crimson/warped fungus (*)
-     14.0, // 18 candle:lit (single candle)
-     15.0, // 19 ochre_froglight
-     15.0, // 20 verdant_froglight
-     15.0, // 21 pearlescent_froglight
-      1.0, // 22 enchanting_table
-      5.0, // 23 amethyst cluster (buds share the entry; cluster is L5)
-      1.0, // 24 calibrated_sculk_sensor inactive/cooldown
-      1.0, // 25 sculk_sensor / calibrated_sculk_sensor active
-      0.0, // 26 redstone components and logic (non-emitting)
-      3.0, // 27 open_eyeblossom, torchflower (*)
-     14.0, // 28 copper_torch, copper_lantern
-     15.0, // 29 copper_bulb:lit
-     11.0, // 30 nether_portal
-      0.0, // 31 end_portal / end_gateway (portal rendering handles the light)
-     // Modded "illuminant" blocks (64-79): treated as full-bright lights.
-     15.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.0,
-     15.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.0
-);
+// Stained glass tint (Rec.709) for index 0..15 (block IDs 81..96).
+// Each RGB channel is an exact tenth (0..10), packed 2 entries per uint (4 bits/channel).
+vec3 voxel_tint_color(uint idx) {
+    uint pair = idx >> 1u;
+    uint w0 = (pair < 2u)
+        ? ((pair == 0u) ? 0x015A011Au : 0x007701AAu)
+        : ((pair == 2u) ? 0x05A501A1u : 0x0A550A11u);
+    uint w1 = (pair < 6u)
+        ? ((pair == 4u) ? 0x0A170AA1u : 0x0A5A0A1Au)
+        : ((pair == 6u) ? 0x09990111u : 0x07770333u);
+    uint w = (pair < 4u) ? w0 : w1;
+    uint p = w >> ((idx & 1u) * 16u);
+    return vec3(float(p & 15u), float((p >> 4u) & 15u), float((p >> 8u) & 15u)) * 0.1;
+}
+
+// Vanilla block light level (0..15) for palette index 0..47 (block IDs 32..79).
+// Indices 0..31 packed as 4-bit nibbles across 4 uints; 32..47 (modded) are all 15.0.
+float voxel_light_level(uint idx) {
+    if (idx >= 32u) return 15.0;
+    uint w = (idx < 16u)
+        ? ((idx < 8u) ? 0xF1EEF1EFu : 0xA11FAF1Fu)
+        : ((idx < 24u) ? 0x51FFFE46u : 0x0BFE3011u);
+    return float((w >> ((idx & 7u) * 4u)) & 15u);
+}
 
 const float voxel_emission_anchor = 16.0;
 
