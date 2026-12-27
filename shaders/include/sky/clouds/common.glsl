@@ -213,29 +213,16 @@ vec3 overcast_horizon_mist(
     );
 }
 
-vec3 clouds_aerial_perspective(
+vec3 clouds_aerial_perspective_ex(
     vec3 clouds_scattering,
     float clouds_transmittance,
     vec3 ray_origin,
     vec3 ray_end,
     vec3 ray_dir,
-    vec3 clear_sky
+    vec3 clear_sky,
+    out vec3 out_air_transmittance,
+    out vec3 out_aerial_sky
 ) {
-    vec3 segment = ray_end - ray_origin;
-    float distance_to_entry = length(segment);
-    if (distance_to_entry < 1.0) {
-        return clouds_scattering;
-    }
-
-    float min_altitude;
-    vec2 airmass = atmosphere_segment_airmass(
-        ray_origin, ray_dir, distance_to_entry, min_altitude
-    );
-    vec3 air_transmittance = clamp01(
-        exp(-air_extinction_coefficients * airmass.xyx)
-    );
-
-    float tangent = smoothstep(4.0e4, 1.0e5, distance_to_entry);
 #if defined PROGRAM_DEFERRED1 && defined ATMOSPHERE_SCATTERING_LUT
     vec3 aerial_sky = atmosphere_scattering(
         ray_dir,
@@ -248,6 +235,23 @@ vec3 clouds_aerial_perspective(
 #else
     vec3 aerial_sky = clear_sky;
 #endif
+    vec3 segment = ray_end - ray_origin;
+    float distance_to_entry = length(segment);
+    if (distance_to_entry < 1.0) {
+        out_air_transmittance = vec3(1.0);
+        out_aerial_sky = aerial_sky;
+        return clouds_scattering;
+    }
+
+    float min_altitude;
+    vec2 airmass = atmosphere_segment_airmass(
+        ray_origin, ray_dir, distance_to_entry, min_altitude
+    );
+    vec3 air_transmittance = clamp01(
+        exp(-air_extinction_coefficients * airmass.xyx)
+    );
+
+    float tangent = smoothstep(4.0e4, 1.0e5, distance_to_entry);
 
     float overcast = clouds_overcast_factor();
     // Above the cloud base the intervening air is clear Rayleigh atmosphere,
@@ -278,8 +282,31 @@ vec3 clouds_aerial_perspective(
     air_transmittance *= exp(-distance_to_entry * (0.000046 * overcast_haze));
     // At the planetary tangent the ground test rejects the entire shell.
     air_transmittance *= 1.0 - tangent;
+    out_air_transmittance = air_transmittance;
+    out_aerial_sky = aerial_sky;
     vec3 airlight = (1.0 - air_transmittance) * aerial_sky;
     return (1.0 - clouds_transmittance) * airlight + clouds_scattering * air_transmittance;
+}
+
+vec3 clouds_aerial_perspective(
+    vec3 clouds_scattering,
+    float clouds_transmittance,
+    vec3 ray_origin,
+    vec3 ray_end,
+    vec3 ray_dir,
+    vec3 clear_sky
+) {
+    vec3 unused_tr, unused_sky;
+    return clouds_aerial_perspective_ex(
+        clouds_scattering,
+        clouds_transmittance,
+        ray_origin,
+        ray_end,
+        ray_dir,
+        clear_sky,
+        unused_tr,
+        unused_sky
+    );
 }
 
 CloudsResult blend_layers(CloudsResult old, CloudsResult new) {

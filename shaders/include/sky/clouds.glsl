@@ -16,6 +16,8 @@ CloudsResult draw_clouds(
 ) {
     CloudsResult result = clouds_not_hit;
     float r = length(air_viewer_pos);
+    vec3 fwd_weight = vec3(0.0);
+    vec3 fwd_sky = clear_sky;
 
 #ifdef CLOUDS_VOLUMETRIC
     result = draw_troposphere_clouds(
@@ -24,38 +26,54 @@ CloudsResult draw_clouds(
         clear_sky,
         distance_to_terrain,
         dither,
-        light_dither
+        light_dither,
+        fwd_weight,
+        fwd_sky
     );
-    if (result.transmittance < 1e-3 && r < troposphere_bottom()
+    bool has_fwd = max_of(fwd_weight) > 1e-4;
+    if (result.transmittance < 1e-3 && !has_fwd && r < troposphere_bottom()
         && length(air_viewer_pos + ray_dir * result.apparent_distance)
             < clouds_altocumulus_radius) {
         return result;
     }
 #endif
 
+    CloudsResult upper = clouds_not_hit;
 #ifdef CLOUDS_CIRRUS
-    CloudsResult result_ac = draw_altocumulus_clouds(
+    upper = draw_altocumulus_clouds(
         air_viewer_pos,
         ray_dir,
         clear_sky,
         distance_to_terrain,
         dither
     );
-    result = blend_layers(result, result_ac);
-    if (result.transmittance < 1e-3 && r < clouds_cirrus_radius
-        && length(air_viewer_pos + ray_dir * result.apparent_distance)
-            < clouds_cirrus_radius) {
-        return result;
+    if (upper.transmittance >= 1e-3 || r >= clouds_cirrus_radius) {
+        CloudsResult result_ci = draw_cirrus_clouds(
+            air_viewer_pos,
+            ray_dir,
+            clear_sky,
+            distance_to_terrain,
+            dither
+        );
+        upper = blend_layers(upper, result_ci);
     }
+#endif
 
-    CloudsResult result_ci = draw_cirrus_clouds(
-        air_viewer_pos,
-        ray_dir,
-        clear_sky,
-        distance_to_terrain,
-        dither
-    );
-    result = blend_layers(result, result_ci);
+#ifdef CLOUDS_VOLUMETRIC
+    if (has_fwd) {
+        // Forward-diffracted Delta-M energy along ray_dir sees the true
+        // background behind the cumulus (upper clouds + attenuated sky),
+        // preventing cold blue clear-sky halos against bright upper veils.
+        bool upper_behind = upper.apparent_distance >= result.apparent_distance;
+        vec3 bg_fwd = upper_behind
+            ? (upper.scattering.rgb + upper.transmittance * fwd_sky)
+            : fwd_sky;
+        result.scattering.rgb += fwd_weight * bg_fwd;
+    }
+#endif
+
+#ifdef CLOUDS_CIRRUS
+    result = blend_layers(result, upper);
     if (result.transmittance < 1e-3) {
         return result;
     }

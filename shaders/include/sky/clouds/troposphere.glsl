@@ -500,8 +500,12 @@ CloudsResult draw_troposphere_clouds(
     vec3 clear_sky,
     float distance_to_terrain,
     float dither,
-    vec2 light_dither
+    vec2 light_dither,
+    out vec3 fwd_weight,
+    out vec3 fwd_sky
 ) {
+    fwd_weight = vec3(0.0);
+    fwd_sky = clear_sky;
     if (clouds_params.low_shape.y <= 0.001
         && clouds_params.convection.z <= 0.001
         && clouds_params.convection.y <= 0.02) {
@@ -655,8 +659,12 @@ CloudsResult draw_troposphere_clouds(
     vec3 clear_sky,
     float distance_to_terrain,
     float dither,
-    vec2 light_dither
+    vec2 light_dither,
+    out vec3 fwd_weight,
+    out vec3 fwd_sky
 ) {
+    fwd_weight = vec3(0.0);
+    fwd_sky = clear_sky;
     if (clouds_params.low_shape.y <= 0.001
         && clouds_params.convection.z <= 0.001
         && clouds_params.convection.y <= 0.02) {
@@ -811,6 +819,7 @@ CloudsResult draw_troposphere_clouds(
     // so dir itself is the exact expected closure direction without keeping close_dir_sum live.
     vec3 close_pos_sum = vec3(0.0);
     float close_thru = 0.0;
+    float fwd_escape = 0.0;
     float b0_tau_avg = 0.5 * (sun_tau0a + sun_tau0b);
 
 #if CLOUDS_PT_BOUNCES <= 1
@@ -990,14 +999,17 @@ CloudsResult draw_troposphere_clouds(
                 vec3 pl_p = q_end + vec3(0.0, base_r, 0.0);
                 float b_pl = dot(pl_p, w);
                 bool hits_ground = (b_pl < 0.0) && ((dot(pl_p, pl_p) - b_pl * b_pl) < planet_radius * planet_radius);
-                vec3 env_rad;
                 if (hits_ground) {
                     vec3 g_base = cloud_ground_radiance_from_vis(ground_vis, light, terrain_irrad) * curve_sky_scale;
-                    env_rad = cloud_ground_with_airlight(g_base, pl_p, w, light_h, curve_sky_scale);
+                    ambient_rad += seg_w * Tb * cloud_ground_with_airlight(g_base, pl_p, w, light_h, curve_sky_scale);
+                } else if (seg == 0) {
+                    // Forward-diffracted Delta-M continuation along view ray `dir`:
+                    // defer background evaluation to clouds.glsl so it transmits upper
+                    // cloud layers behind the cumulus instead of leaking clear blue sky.
+                    fwd_escape = seg_w * Tb;
                 } else {
-                    env_rad = cloud_pt_eval_sky_dir(w, light_h, curve_sky_scale);
+                    ambient_rad += seg_w * Tb * cloud_pt_eval_sky_dir(w, light_h, curve_sky_scale);
                 }
-                ambient_rad += seg_w * Tb * env_rad;
             } else {
                 float wt = seg_w * Tb;
                 close_pos_sum += wt * q_end;
@@ -1088,7 +1100,11 @@ CloudsResult draw_troposphere_clouds(
     vec3 direct_col = incident * atmosphere_transmittance(hit_final, light);
     float upper_trans = upper_cloud_sun_transmittance(hit_final, light);
     vec3 scattering = cloud_albedo * opacity * ((lv_sun + local_sun * upper_trans) * direct_col + ambient_rad);
-    vec3 radiance = clouds_aerial_perspective(scattering, transmission, eye, hit_final, dir, clear_sky);
+    vec3 air_tr;
+    vec3 radiance = clouds_aerial_perspective_ex(
+        scattering, transmission, eye, hit_final, dir, clear_sky, air_tr, fwd_sky
+    );
+    fwd_weight = (cloud_albedo * opacity * fwd_escape) * air_tr;
     float ambient_w = opacity * opacity;
     return CloudsResult(vec4(radiance, ambient_w), transmission, apparent_distance, true);
 }
