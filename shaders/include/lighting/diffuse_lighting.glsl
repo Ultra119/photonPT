@@ -30,7 +30,7 @@ const float metal_diffuse_amount
     = 0.5; // Scales diffuse lighting on metals, ideally this would be zero but
            // purely specular metals don't play well with SSR
 
-#ifdef SHADOW_VPS
+#if defined SHADOW_PCF || defined SHADOW_VPS
 vec3 sss_approx(
     vec3 albedo,
     float sss_amount,
@@ -455,7 +455,7 @@ vec3 get_diffuse_lighting(
     // ambient irradiance term.
     sss *= mix(1.0, ao * (clamp01(NoL) * 0.8 + 0.2), clamp01(shadow_distance_fade));
 
-#ifdef SHADOW_VPS
+#if defined SHADOW_PCF || defined SHADOW_VPS
     // Add SSS and diffuse
     direct_lighting += diffuse * shadows + sss;
 #else

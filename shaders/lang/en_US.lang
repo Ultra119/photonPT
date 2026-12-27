@@ -94,7 +94,8 @@ option.SSS_SHEEN.comment               = Specular "sheen" effect on plants and l
 option.SSS_INTENSITY                   = SSS Intensity
 option.SSS_INTENSITY.comment           = Adjusts the brightness of subsurface scattering (SSS)
 
-option.SHADOW_PCF                      = Shadow Map Filtering
+option.SHADOW_PCF                      = Path-Traced Sun Shadows
+option.SHADOW_PCF.comment              = Hybrid Voxel-First Cone Path-Traced sun shadows with shadow-map residual for foliage/entities, cloud-coupled penumbras, soft colored stained glass, and Wave32 SIGMA denoising
 option.SHADOW_SSRT                     = SSRT Distant Shadows
 option.SHADOW_SSRT_STEPS               = SSRT Shadow Steps
 option.SHADOW_COLOR                    = Colored Shadows

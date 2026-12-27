@@ -763,6 +763,228 @@ VoxelHit trace_voxel_visibility_compact(
     return result;
 }
 
+// True when `payload` represents an exact-geometry opaque voxel (full cube,
+// slab, or any of the 24 straight/corner stairs) traced with infinite geometric
+// precision by trace_sun_voxel_cone(). Explicitly excludes leaves (5u), plants,
+// porous cutouts (31u, 126u), stained glass (81..96), sub-voxel emitters, and
+// partial/custom shapes (fences, bars, chains, doors, modded meshes) so those
+// are handled with pixel-exact triangle silhouettes by the shadow-map residual.
+bool voxel_is_exact_sun_occluder(uint payload) {
+    if (payload == 0u) {
+        return false;
+    }
+    uint block_id = voxel_block_id(payload);
+    if (voxel_empty_for_transport(block_id)
+        || block_id == 5u
+        || block_id == 31u
+        || block_id == 126u
+        || (81u <= block_id && block_id <= 96u)) {
+        return false;
+    }
+    if ((payload >> 31u) != 0u) {
+        return emitter_box_is_full_cube(voxel_emitter_box_from_payload(payload))
+            && !voxel_thin_plant_emitter(block_id);
+    }
+    if ((payload & (1u << 23u)) != 0u) {
+        return false;
+    }
+    uint shape = (payload >> 19u) & 15u;
+    return shape == VOXEL_SHAPE_CUBE
+        || shape == VOXEL_SHAPE_SLAB_BOTTOM
+        || shape == VOXEL_SHAPE_SLAB_TOP
+        || shape == VOXEL_SHAPE_STAIRS_B_N
+        || shape >= VOXEL_SHAPE_STAIRS_B_E;
+}
+
+// Ultra-lean Voxel-First Cone PT Sun Visibility DDA with 4-level occupancy
+// brick-skip (32^3 / 16^3 / 8^3 / 4^3). Traces exact-shape opaque occluders
+// (cubes, slabs, 24 straight/corner stairs) and stained glass (81..96) along a
+// cone-jittered sun ray, returning exact metric hit_dist for SIGMA penumbras.
+void trace_sun_voxel_cone(
+    usampler3D voxel_grid,
+    vec3 origin,
+    vec3 direction,
+    float max_distance,
+    out vec3 transmittance,
+    out float hit_dist,
+    out bool hit_opaque
+) {
+    transmittance = vec3(1.0);
+    hit_dist = max_distance;
+    hit_opaque = false;
+
+    if (any(isnan(origin)) || any(isnan(direction)) || isnan(max_distance)
+        || !(max_distance > 0.0) || isinf(max_distance) || dot(direction, direction) == 0.0) {
+        return;
+    }
+
+    bvec3 parallel = equal(direction, vec3(0.0));
+    vec3 inverse = clamp(1.0 / mix(direction, vec3(1.0), parallel), -voxel_infinity, voxel_infinity);
+    VoxelRay ray = VoxelRay(origin, direction, inverse, parallel);
+    vec3 volume_entry;
+    float volume_exit;
+    if (!voxel_box_interval(ray, vec3(0.0), rt_voxel_size_f, volume_entry, volume_exit)) {
+        return;
+    }
+
+    float enter = max_of(volume_entry);
+    float start = max(enter, 0.0);
+    float end = min(volume_exit, max_distance);
+    if (end <= start) {
+        return;
+    }
+
+    vec3 step_dir = sign(direction);
+    ivec3 istep = ivec3(step_dir);
+    ivec3 pos_step = ivec3(greaterThan(direction, vec3(0.0)));
+    ivec3 neg_step = ivec3(lessThan(direction, vec3(0.0)));
+    vec3 delta_t = mix(abs(ray.inverse), vec3(0.0), parallel);
+    vec3 first = origin + start * direction;
+    vec3 cell_corner = floor(first);
+    ivec3 negative_boundary = neg_step * ivec3(equal(first, cell_corner));
+    ivec3 cell = clamp_to_voxel_grid(ivec3(cell_corner) - negative_boundary);
+    vec3 entry_normal = enter >= 0.0
+        ? voxel_entry_normal(equal(volume_entry, vec3(enter)), step_dir) : vec3(0.0);
+    vec3 boundary = voxel_boundary_times(ray, cell);
+
+    int budget = min(voxel_dda_max_steps,
+                     int(ceil((end - start) * dot(abs(direction), vec3(1.0)))) + 4);
+    float t = start;
+    float glass_dist = max_distance;
+    bool hit_glass = false;
+
+#ifdef VOXEL_DDA_USE_OCCUPANCY
+    ivec3 cached_sub = ivec3(-1);
+    ivec3 cached_brick = ivec3(-1);
+    uint cached_mark = 0u;
+#endif
+
+    for (int step = 0; step < budget; ++step) {
+#ifdef VOXEL_DDA_USE_OCCUPANCY
+        ivec3 sub_coord = cell >> 2;
+        if (sub_coord != cached_sub) {
+            cached_sub = sub_coord;
+            ivec3 brick = sub_coord >> 1;
+            if (brick != cached_brick) {
+                cached_brick = brick;
+                cached_mark = texelFetch(rtgi_emitter_marks_sampler, emitter_mark_texel(brick), 0).r >> 8u;
+            }
+            uint sub_bit = 1u << uint((sub_coord.x & 1) | ((sub_coord.y & 1) << 1) | ((sub_coord.z & 1) << 2));
+            if ((cached_mark & sub_bit) == 0u) {
+                uint submask = cached_mark & 0xFFu;
+                int shift = (cached_mark & 0x200u) != 0u ? 5
+                          : ((cached_mark & 0x100u) != 0u ? 4 : (submask == 0u ? 3 : 2));
+                ivec3 c_coord = cell >> shift;
+                vec3 c_plane = vec3((c_coord + pos_step) << shift);
+                vec3 c_exit = mix((c_plane - ray.origin) * ray.inverse, vec3(voxel_infinity), ray.parallel);
+                float c_cross = min_of(c_exit);
+                if (c_cross >= end) {
+                    if (hit_glass) {
+                        hit_dist = glass_dist;
+                    }
+                    return;
+                }
+                bvec3 c_axes = equal(c_exit, vec3(c_cross));
+                t = max(t, c_cross);
+                vec3 p_next = ray.origin + t * ray.direction;
+                vec3 p_floor = floor(p_next);
+                ivec3 next_cell = ivec3(p_floor) - neg_step * ivec3(equal(p_next, p_floor));
+                ivec3 exact_axis = ivec3(c_plane) - neg_step;
+                ivec3 c_lo = c_coord << shift;
+                ivec3 clamped_cell = clamp(next_cell, c_lo, c_lo + ((1 << shift) - 1));
+                cell = ivec3(
+                    c_axes.x ? exact_axis.x : clamped_cell.x,
+                    c_axes.y ? exact_axis.y : clamped_cell.y,
+                    c_axes.z ? exact_axis.z : clamped_cell.z
+                );
+                if (!is_inside_voxel_grid(cell)) {
+                    if (hit_glass) {
+                        hit_dist = glass_dist;
+                    }
+                    return;
+                }
+                entry_normal = voxel_entry_normal(c_axes, step_dir);
+                boundary = voxel_boundary_times(ray, cell);
+                continue;
+            }
+        }
+#endif
+        float crossing = min_of(boundary);
+        float cell_end = min(crossing, end);
+        if (cell_end > t) {
+            uint payload = texelFetch(voxel_grid, cell, 0).r;
+            if (payload != 0u) {
+                uint block_id = voxel_block_id(payload);
+                if (81u <= block_id && block_id <= 96u) {
+                    uint gshape = (payload >> 19u) & 15u;
+                    bool hits_g = true;
+                    float gd = t;
+                    if (gshape == VOXEL_SHAPE_OTHER) {
+                        EmitterBox gbox;
+                        if (voxel_custom_box_at(cell, gbox)) {
+                            vec3 gn;
+                            hits_g = voxel_box_hit(
+                                ray, vec3(cell) + gbox.lo, vec3(cell) + gbox.hi,
+                                t, cell_end, entry_normal, gd, gn
+                            );
+                        }
+                    }
+                    if (hits_g && (step > 0 || gd > 0.02)) {
+                        transmittance *= max0(voxel_tint_color_table[block_id - 81u] * rec709_to_rec2020);
+                        if (!hit_glass) {
+                            hit_glass = true;
+                            glass_dist = max(gd, 0.05);
+                        }
+                    }
+                } else if (voxel_is_exact_sun_occluder(payload)) {
+                    uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
+                    if (shape == VOXEL_SHAPE_CUBE) {
+                        if (step > 0 || entry_normal != vec3(0.0)) {
+                            transmittance = vec3(0.0);
+                            hit_dist = max(t, 0.02);
+                            hit_opaque = true;
+                            return;
+                        }
+                    } else {
+                        float hd;
+                        vec3 hn;
+                        if (voxel_shape_hit(ray, cell, payload, block_id, shape, t, cell_end,
+                                            entry_normal, hd, hn)) {
+                            if (step > 0 || hn != vec3(0.0)) {
+                                transmittance = vec3(0.0);
+                                hit_dist = max(hd, 0.02);
+                                hit_opaque = true;
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (crossing >= end) {
+            if (hit_glass) {
+                hit_dist = glass_dist;
+            }
+            return;
+        }
+        bvec3 axes = equal(boundary, vec3(crossing));
+        cell += ivec3(axes) * istep;
+        if (!is_inside_voxel_grid(cell)) {
+            if (hit_glass) {
+                hit_dist = glass_dist;
+            }
+            return;
+        }
+        entry_normal = voxel_entry_normal(axes, step_dir);
+        boundary += vec3(axes) * delta_t;
+        t = max(t, crossing);
+    }
+
+    if (hit_glass) {
+        hit_dist = glass_dist;
+    }
+}
+
 // Lightweight box surface-hit test for short contact AO rays (no normal needed:
 // returns true only on a true surface entry with enter >= t, matching
 // voxel_hit_surface != voxel_inside_solid).

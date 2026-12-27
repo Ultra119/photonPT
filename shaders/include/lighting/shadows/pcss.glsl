@@ -61,9 +61,6 @@ const ivec2[9] blur_kernel_offsets_3x3 = ivec2[9](
     ivec2(1, 1)
 );
 
-const int shadow_map_res = int(float(shadowMapResolution) * MC_SHADOW_QUALITY);
-const float shadow_map_pixel_size = rcp(float(shadow_map_res));
-
 void build_shadow_tangent_basis(
     vec3 flat_normal,
     out vec3 clip_du,
