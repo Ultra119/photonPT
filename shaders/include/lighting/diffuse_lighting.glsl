@@ -24,7 +24,7 @@ uniform usampler2D rtgi_guide_odd_sampler;
 #endif
 
 const float sss_density = 6.5;
-const float sss_scale = 3.2 * SSS_INTENSITY;
+const float sss_scale = 2.15 * SSS_INTENSITY;
 const float night_vision_scale = 1.5;
 const float metal_diffuse_amount
     = 0.5; // Scales diffuse lighting on metals, ideally this would be zero but
@@ -45,17 +45,22 @@ vec3 sss_approx(
         return vec3(0.0);
     }
 
-    // Normalize by peak channel so dark green foliage and bright cherry petals
-    // share smooth multi-block canopy penetration without an abrupt cliff.
+    // get_diffuse_lighting() already multiplies by material.albedo, so keep
+    // Beer-Lambert chromatic spread gentle (0.28) to avoid double-squaring
+    // Rec.2020 foliage green into neon oversaturation while preserving natural
+    // warm translucent canopy penetration.
     float albedo_peak = max(max_of(albedo), eps);
-    vec3 coeff = 0.65 * clamp01(albedo / albedo_peak);
-    coeff = (1.0 - coeff) * sss_density / sss_amount;
+    vec3 norm_albedo = mix(vec3(0.65), clamp01(albedo / albedo_peak), 0.42);
+    vec3 coeff = (1.0 - 0.58 * norm_albedo) * sss_density / sss_amount;
 
     float front_lit = clamp01(shadow * smoothstep(0.0, 0.35, NoL));
     float phase
         = mix(isotropic_phase, henyey_greenstein_phase(-LoV, 0.28), 0.22);
 
     vec3 transmittance = exp2(-coeff * sss_depth);
+    float trans_luma = dot(transmittance, luminance_weights_rec2020);
+    transmittance = mix(vec3(trans_luma), transmittance, 0.48);
+
     vec3 sss = sss_scale * phase * transmittance * dampen(sss_amount) * pi
         * mix(1.0, 0.20, front_lit);
 
