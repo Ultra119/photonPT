@@ -39,6 +39,14 @@ AMD_DEBUG=ps,stats <runner> 2>&1 | grep -E "Shader Stats|VGPRS|Max Waves|Spilled
 Red flags on RDNA2:
 - **Wave64 PS register squeeze (`168+ VGPRs`, `Max Waves <= 3`):** Iris runs fullscreen fragment passes as **Wave64**. High VGPRs starve latency hiding, and 1 edge pixel stalls 64 lanes across cloud/raymarch boundaries.
 - **Any `Scratch > 0` or `Spilled VGPRs/SGPRs > 0`:** Typically caused by dynamically indexed local arrays (`const vec2 G[16]`) or divergent state-caching branches (`(i & 1) == 0` in Wave64). Replace tables with branchless bit-hash math; never ignore spills.
+- **Vulkan / SPIR-V / RADV compiler traps (Iris 26.4 `shaderc -O`):**
+  - **File-scope `const` arrays with dynamic indexing:** OpenGL `radeonsi` promotes them to zero-cost `rodata`, but `shaderc` clones them into per-call-site `OpVariable Function` stack copies on Vulkan (causing massive `scratch_store` traffic even before early-outs!). Replace with bit-packed math or compact `switch` helpers.
+  - **Uninitialized `out` parameters inside loops (`spirv-opt --ssa-rewrite`):** `out` parameters not assigned on every path inside a loop get promoted into cyclic loop-carried `OpUndef OpPhi`s (`+48..+96` VGPRs on RADV). Return compact values (`vec4`/`vec2`) by value instead of `out` params, and avoid `for (i < 1 && cond)` 1-iteration wrapper loops.
+  - **Live RADV telemetry & repo-local tools (`tools/vulkan/`):** Always store reusable profiling scripts and native helpers **locally in the repo (`tools/vulkan/`)**—never keep reusable scripts/binaries buried in `~/.gemini/antigravity/brain/.../scratch/` (use `/tmp` only for ephemeral `.spv`/build outputs). Use:
+    - `python3 tools/vulkan/vk_diag.py profile --frames 50 --windows 2 --warmup 30 --nan` (live pass breakdown + TDP/sclk + `find_nan_source`)
+    - `python3 tools/vulkan/vk_stats.py [--raw] [pass ...]` (dumps SPIR-V, runs `spirv-opt -O`, compiles via `tools/vulkan/radv_stats` using `VK_KHR_pipeline_executable_properties`, and counts `OpVariable Function` arrays & `OpUndef OpPhi`s)
+    - `python3 tools/vulkan/vk_bisect_spv.py <pass>` (bisects which `spirv-opt` pass inflates VGPRs/Scratch)
+    - `python3 tools/vulkan/vk_ablate.py KEY=VAL --restore KEY=VAL` (locked-clock A-B-A option ablation)
 - **I-cache bloat (`Code Size` jump):** Duplicating heavy density/lighting helpers across branches inflates code size and hurts throughput. Keep one unified evaluator.
 - **Verify occupancy bucket changes:** Removing code only improves latency hiding if `VGPRs` actually cross a `Max Waves` threshold (e.g. `128 → 104 → 96 → 80` in W32). Measure both `Max Waves` and GPU ms before keeping a refactor (e.g. splitting a pass that stays at `Max Waves = 4` adds dispatch overhead for `0.00 ms` gain).
 
