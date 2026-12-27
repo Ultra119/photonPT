@@ -16,15 +16,17 @@
 - **Vulkan & Instant Settings:** Runs significantly faster on **Iris 26.4+ Vulkan** with instant slider changes (no shader reload), while still supporting **Iris 1.8+ OpenGL**
 - **No RTX Required:** Works on any modern NVIDIA, AMD, or Intel GPU
 
-## Quality Presets
+## Quality Presets & Recommended GPUs (1080p @ 60 FPS)
 
-| Preset | Best For |
-|---|---|
-| **Low** | Maximum FPS / weaker GPUs |
-| **Medium** | Balanced visuals and performance |
-| **High** | Recommended for everyday gameplay |
-| **Ultra** | Maximum visual quality for gameplay |
-| **Screenshot** | Ultra-clean still shots (not meant for gameplay) |
+| Preset | Best For | Recommended GPU (NVIDIA / AMD / Intel) | VRAM |
+|---|---|---|---|
+| **Low** | Maximum FPS / budget GPUs | GTX 1660 · RX 6500 XT · RTX 3050 · Arc A580 | 4 GB+ |
+| **Medium** | Balanced visuals & FPS | RTX 2060 · RX 6600 · Arc A580 | 4–6 GB |
+| **High** | Everyday gameplay *(default)* | RTX 3060 / 4060 · RX 6600 XT / 7600 · Arc B580 | 6 GB+ |
+| **Ultra** | Maximum gameplay quality | RTX 3060 Ti / 4060 Ti · RX 6700 XT · Arc B580 | 6 GB+ |
+| **Screenshot** | Still shots *(not for gameplay)* | Any 6–8 GB+ GPU *(~10 FPS on RX 6800 XT / RTX 4070)* | 8 GB+ |
+
+*Expect ~20–25% lower FPS on OpenGL. For 1440p 60 FPS on `High`/`Ultra`, aim for RTX 4070 / RX 6800 XT / RX 7800 XT or higher.*
 
 ## Installation
 
@@ -38,16 +40,10 @@
 - **Mods supported:** [Distant Horizons](https://modrinth.com/mod/distanthorizons), [Voxy](https://modrinth.com/mod/voxy)
 - **macOS:** Not supported on OpenGL; Vulkan (Iris 26.4+) is untested
 
-| Target | Recommended GPU | VRAM |
-|---|---|---|
-| **1080p 60 FPS** (`Low` / `Medium`) | GTX 1660 / RTX 2060 · RX 5600 XT / Radeon 780M+ · Intel Arc A580 | 6 GB+ |
-| **1080p–1440p 60–120+ FPS** (`High` / `Ultra`, Vulkan) | RTX 3060 Ti / 4060 Ti · RX 6700 XT / 6800 XT · Intel Arc B580 | 8 GB+ |
-| **4K / `Screenshot` mode** | RTX 4070 Ti+ · RX 7900 XT+ | 12 GB+ |
-
 *Tips:*
 - *Use **Iris 26.4+ Vulkan** if available — it's notably faster and smoother than OpenGL on most GPUs.*
 - *On older GPUs (GTX 10-series, RX 400/500), switch to **OpenGL** if you run into Vulkan driver issues.*
-- *Turn on **TAAU** (upscaling) or drop to the **Low** preset for extra FPS on weaker GPUs or higher resolutions.*
+- *Turn on **TAAU** (upscaling) or drop a preset tier for extra FPS on weaker GPUs, integrated graphics (e.g. Radeon 780M), or 1440p/4K displays.*
 
 ## Credits & Acknowledgments
 
