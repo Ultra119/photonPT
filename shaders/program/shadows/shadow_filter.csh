@@ -124,12 +124,19 @@ void main() {
     vec2 raw_major_px = (major_3d.xy - p_xy_over_z * major_3d.z) * proj_px_scale * r_major;
     vec2 raw_minor_px = (minor_3d.xy - p_xy_over_z * minor_3d.z) * proj_px_scale * r_minor;
 
+    // Young/moving 1-SPP silhouette edges (age < 4, noisy binary 0/1 samples)
+    // have edge_zone == 0 and need a wider 2.5px -> 1px a-trous cascade to
+    // smooth STBN edge dithering on frame 1 without affecting static shadows
+    // (where young_edge_w == 0) or solid interior/sunlit ground (sigma ~ 0).
+    float young_edge_w = (1.0 - smoothstep(1.0, 4.0, center_hist.age))
+        * smoothstep(0.06, 0.22, center_sigma);
+
 #if SHADOW_FILTER_PASS == 1
     // PT_SHADOWS already traces the full physical cone penumbra; keep spatial
     // filtering scaled to STBN blue-noise removal (max 6 + 3 px) so edges stay
     // smooth on frame 1 without inflating beam width.
     const float pass_scale = 0.35;
-    const float min_axis_px = 1.0;
+    float min_axis_px = mix(1.0, 2.5, young_edge_w);
     const float max_axis_px = 6.0;
     const float phi_luma = 2.2;
 #else
@@ -151,6 +158,7 @@ void main() {
     float penumbra_blur_w = smoothstep(1.5, 6.0, penumbra_px);
     float edge_zone = clamp01(4.0 * center_luma * (1.0 - center_luma));
     float luma_floor = mix(0.025, 0.32, penumbra_blur_w * edge_zone);
+    luma_floor = max(luma_floor, 3.0 * young_edge_w);
     float luma_denom = rcp(max(phi_luma * min(center_sigma, 0.25), luma_floor));
 
     vec3 shadow_sum = vec3(0.0);

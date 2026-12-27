@@ -206,7 +206,17 @@ vec3 evaluate_pt_shadow_residual(
         delta_tang *= max_tang * rcp(tang_len);
     }
 
-    vec3 tap_scene = scene_pos + bias + delta_tang * d_cone;
+    // Enforce a bounded tangent-plane STBN radius [aa_world, 0.26m] for
+    // single-layer shadowtex1 residual shadows:
+    // - lower bound (aa_world) anti-aliases square shadowtex1 texels on static
+    //   player/mob silhouettes without affecting voxel geometry;
+    // - upper bound (0.26m) prevents a distant tree's shadowtex0 depth (25m)
+    //   from overshooting sideways off a near player/mob (2m) into tree gaps!
+    float aa_world = clamp(0.90 * shadow_texel_world, 0.015, 0.14);
+    float raw_radius = d_cone * eff_sun_tan;
+    float target_radius = clamp(raw_radius, aa_world, 0.26);
+    float radius_scale = target_radius * rcp(max(raw_radius, 1e-4));
+    vec3 tap_scene = scene_pos + bias + delta_tang * (d_cone * radius_scale);
     vec3 tap_clip = project_ortho(shadowProjection, transform(shadowModelView, tap_scene));
     vec3 tap_screen = distort_shadow_space(tap_clip) * 0.5 + 0.5;
     if (clamp01(tap_screen.xy) != tap_screen.xy) {
@@ -221,13 +231,15 @@ vec3 evaluate_pt_shadow_residual(
     );
     float tap_d0 = texelFetch(shadowtex0, tap_texel, 0).x;
 
-    // 1-fetch Voxel Disambiguation: shadowtex0 stores the blocker's sun-facing
-    // surface along +light_dir, so stepping inward (-light_dir * 0.10) lands
-    // directly inside the voxel that cast the shadow-map texel.
+    // 1-fetch Voxel Disambiguation (strictly local acne/corner range):
+    // reject distorted shadow-map self-shadowing & wall-corner aliases near
+    // the receiver, NEVER rejecting distant (2..56m) hits where a near entity
+    // (player/mob) can stand in front of a distant solid tree trunk or wall!
     if (vis < 0.99) {
         float d_occ = max0(tap_screen.z - tap_d0) * depth_to_world;
         bool reject_voxel_alias = false;
-        if (d_occ < rt_primary_max_distance) {
+        float alias_max_dist = max(1.0, 2.5 * shadow_texel_world);
+        if (d_occ < alias_max_dist) {
             if (is_receiver_exact_voxel && d_occ < min(0.24, 0.85 * shadow_texel_world)) {
                 reject_voxel_alias = true;
             } else {
@@ -543,7 +555,7 @@ void main() {
                 vec3 sun_ray = sample_sun_cone(light_dir, eff_sun_tan, stbn.rg);
 
                 vec3 vox_trans = vec3(1.0);
-                float hit_dist = rt_primary_max_distance;
+                float vox_hit_dist = rt_primary_max_distance;
                 bool vox_hit_opaque = false;
                 if (NoL_flat > 1e-3 && !is_lod) {
                     vec3 vox_origin = scene_to_voxel_space(position_scene)
@@ -554,12 +566,13 @@ void main() {
                         sun_ray,
                         rt_primary_max_distance,
                         vox_trans,
-                        hit_dist,
+                        vox_hit_dist,
                         vox_hit_opaque
                     );
                 }
 
                 bool vox_has_glass = any(lessThan(vox_trans, vec3(0.999)));
+                float hit_dist = (vox_hit_opaque || vox_has_glass) ? vox_hit_dist : 1e6;
                 vec3 shadow_near = vec3(0.0);
                 if (!vox_hit_opaque) {
                     bool receiver_exact = !has_sss && !is_thin_plant && !is_hand && !is_lod;
@@ -600,8 +613,9 @@ void main() {
                     }
                 }
 
-                // Exact metric penumbra width from hit distance (zero VPS hacks).
-                bool hit_any = vox_hit_opaque || vox_has_glass || hit_dist < rt_primary_max_distance - 1e-3;
+                // Exact metric penumbra width from hit distance (including distant
+                // trees/mountains beyond rt_primary_max_distance via residual!).
+                bool hit_any = hit_dist < 1e5;
                 penumbra_world = hit_any ? clamp(hit_dist * eff_sun_tan, 0.0, 2.4) : 0.0;
 
                 // U5 Analytical Cloud-Edge Spectral Tint (luma-preserving, 0 extra textures,
@@ -769,30 +783,51 @@ void main() {
     float new_age = 1.0;
 
     if (has_history) {
-        // SIGMA Dual-History (Fast ~4-frame EMA vs Slow 16..24-frame EMA):
-        // moving mobs, waving leaves, opening doors, and drifting cloud shadows
-        // diverge fast_luma from slow_luma and shorten history smoothly without
-        // false resets on static 1-SPP PT cone or low-sample PCSS noise.
-        float penumbra_soft = smoothstep(0.015, 0.22, max(prefilt_penumbra, hist_penumbra));
+        // SIGMA Dual-History (Fast ~2-frame spatial EMA vs Slow 16..24-frame EMA):
+        // - On sharp/near shadows (player, mobs, opening doors: penumbra_soft ~ 0),
+        //   unanimous 3x3 changes snap immediately (alpha -> 1.0, 0 ghosting and
+        //   100% solid opacity while sprinting).
+        // - On wide soft PT penumbras (penumbra_soft -> 1), neighborhood clamping
+        //   fades out so 1-SPP Monte Carlo penumbra ramps stay unbiased, while
+        //   fast_luma (fed by 3x3 mean) vs slow_luma uses current spatial_sigma
+        //   (never poisoned by a previous-frame transition spike) so moving
+        //   shadows never stall halfway on frame 2.
+        float penumbra_soft = smoothstep(0.025, 0.16, max(prefilt_penumbra, hist_penumbra));
+        float sharp_w = 1.0 - penumbra_soft;
         float slow_l_prev = shadow_luma(hist_shadow);
+        float mean_l = m1_l * inv_n;
 
-        // Update fast EMA (~4 frames) with gentle spatial stabilization on raw noise.
-        float fast_input = mix(raw_l, m1_l * inv_n, 0.25 * penumbra_soft);
-        accum_fast_luma = mix(hist_fast_luma, fast_input, 0.28);
+        // Fast EMA (~2.2 frames) driven by 3x3 spatial mean (3x lower variance
+        // than single-pixel raw_l -> sensitive to real motion, immune to STBN).
+        float fast_input = mix(raw_l, mean_l, 0.55);
+        accum_fast_luma = mix(hist_fast_luma, fast_input, 0.45);
 
-        float fast_diff = abs(accum_fast_luma - slow_l_prev);
-        float noise_floor = max(
-            0.055,
-            mix(1.25, 2.05, penumbra_soft) * max(hist_sigma, spatial_sigma)
+        float fast_diff = max(
+            abs(accum_fast_luma - slow_l_prev),
+            abs(mean_l - slow_l_prev) * mix(1.0, 0.45, penumbra_soft)
         );
-        float adapt = clamp01((fast_diff - noise_floor) * rcp(max(noise_floor, 0.08)));
+        // Base noise floor on current-frame spatial_sigma (immune to transition
+        // spikes in hist_sigma that otherwise stall adaptation on frame 2).
+        float noise_floor = max(
+            mix(0.04, 0.08, penumbra_soft),
+            mix(0.95, 1.45, penumbra_soft) * spatial_sigma
+        );
+        float adapt = clamp01((fast_diff - noise_floor) * rcp(max(noise_floor, 0.06)));
 
-        // Pure SIGMA Dual-History (unbiased 1-SPP Monte Carlo!): never apply a
-        // hard 3x3 raw neighborhood clamp on binary {0,1} 1-SPP shadow samples
-        // (all-0 / all-1 3x3 tiles occur with probability (1-p)^9 and systematically
-        // crush penumbra ramps into narrower S-curves over ~0.5s). Instead,
-        // shorten history age cleanly whenever fast_luma diverges from slow_luma.
-        float target_age = mix(hist_age, mix(1.0, 2.5, penumbra_soft), adapt);
+        // Unbiased soft penumbras (no hard 3x3 clamp when penumbra_soft -> 1),
+        // instant anti-ghosting clamp on sharp moving shadows (sharp_w -> 1).
+        vec3 clamp_min = max0(mean_rgb - 1.15 * sigma_rgb);
+        vec3 clamp_max = mean_rgb + 1.15 * sigma_rgb;
+        vec3 clamped_hist = mix(
+            hist_shadow,
+            clamp(hist_shadow, clamp_min, clamp_max),
+            sharp_w * adapt
+        );
+
+        // Allow sharp moving shadows (player/mobs) to reset all the way to
+        // new_age = 1.0 (alpha = 1.0 -> 100% opaque on frame 1, zero trail!).
+        float reset_age = mix(0.0, 1.5, penumbra_soft);
+        float target_age = mix(hist_age, reset_age, adapt);
 
         // Keep animated underwater caustics crisp by capping temporal lag when
         // caustic brightening (> 1.05) is present.
@@ -801,15 +836,20 @@ void main() {
         new_age = min(target_age + 1.0, max_age);
         float alpha = rcp(new_age);
 
-        accum_shadow = mix(hist_shadow, raw_shadow, alpha);
+        accum_shadow = mix(clamped_hist, raw_shadow, alpha);
         accum_sss = mix(hist_sss, raw_sss_depth, alpha);
         accum_penumbra = mix(hist_penumbra, prefilt_penumbra, max(alpha, 0.25));
 
+        // Reset fast_luma alongside a full sharp snap so frame 2 starts clean.
+        if (adapt > 0.90 && sharp_w > 0.5) {
+            accum_fast_luma = mean_l;
+        }
+
         // Centered online temporal standard deviation (clamped to Bernoulli max 0.50).
-        float delta_l = raw_l - slow_l_prev;
+        float delta_l = raw_l - shadow_luma(clamped_hist);
         float temp_var = mix(hist_sigma * hist_sigma, min(delta_l * delta_l, 0.25), max(alpha, 0.20));
         if (new_age < 4.0) {
-            temp_var = max(temp_var, min(spatial_var, 0.25) * (1.0 - new_age * 0.25));
+            temp_var = mix(min(spatial_var, 0.25), temp_var, new_age * 0.25);
         }
         accum_sigma = min(sqrt(max0(temp_var)), 0.50);
     }
