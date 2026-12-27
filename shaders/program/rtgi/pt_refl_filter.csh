@@ -18,6 +18,7 @@ layout(local_size_x = 8, local_size_y = 4) in;
 
 uniform sampler2D depthtex1;
 uniform int frameCounter;
+uniform vec3 cameraPosition;
 
 #include "/include/lighting/rt/pt_refl_storage.glsl"
 
@@ -40,19 +41,25 @@ void main() {
 #endif
 
     if (any(greaterThanEqual(texel, active_dims))) {
+#if PT_REFL_FILTER_PASS == 0
         pt_refl_store(dst_bank, texel, full_size, pt_refl_pack(
             vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, false
         ));
+#endif
         return;
     }
 
     PtReflSample c = pt_refl_load(src_bank, texel, full_size);
 
     // Zero-blur bypass for matte/distant sentinels AND deterministic mirrors (<= 0.095).
+    // On pass 1 (dst_bank == 0), Bank 0 already holds the exact deferred4_a result,
+    // so matte/sky/smooth-mirror pixels skip the redundant store completely.
     if (c.hit_dist <= 0.0 || c.roughness <= (pt_refl_smooth_cutoff + 0.005)) {
+#if PT_REFL_FILTER_PASS == 0
         pt_refl_store(dst_bank, texel, full_size, pt_refl_pack(
             c.radiance, c.hit_dist, c.normal, c.roughness, c.history_len, c.view_z, c.is_hand
         ));
+#endif
         return;
     }
 

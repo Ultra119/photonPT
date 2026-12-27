@@ -33,6 +33,7 @@ uniform sampler2D shadowcolor0;
 
 #include "/include/lighting/rt/voxel_samplers.glsl"
 
+uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
 uniform mat4 gbufferProjection;
 uniform mat4 gbufferProjectionInverse;
@@ -44,14 +45,22 @@ uniform mat4 shadowProjection;
 uniform float near;
 uniform float far;
 uniform float eyeAltitude;
+uniform float frameTimeCounter;
+uniform float rainStrength;
 uniform float wetness;
 uniform float biome_may_rain;
 uniform float eye_skylight;
+uniform int isEyeInWater;
 uniform int frameCounter;
+uniform int moonPhase;
 uniform vec2 taa_offset;
 uniform vec3 light_dir;
 
-#define VOXEL_DDA_AIR_PREFETCH 4
+#ifdef RTGI_EMITTER_SAMPLING
+#define VOXEL_DDA_USE_OCCUPANCY
+#else
+#define VOXEL_DDA_AIR_PREFETCH 2
+#endif
 
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
 #include "/include/lighting/cloud_shadows.glsl"
@@ -206,35 +215,35 @@ void main() {
         g_weight = clamp(2.0 * NoL * v2 / max(v1, 1e-4), 0.0, 1.5);
     }
 
-    vec3 direct_sun_col = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
-    direct_sun_col = (!any(isnan(direct_sun_col)) && !any(isinf(direct_sun_col)))
-        ? max0(direct_sun_col) : vec3(0.0);
-    vec3 fallback_amb = texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi;
-    fallback_amb = (!any(isnan(fallback_amb)) && !any(isinf(fallback_amb)))
-        ? max0(fallback_amb) : vec3(0.0);
-
-    uint seed = lowbias32(uint(texel.x) | (uint(texel.y) << 16u))
-        ^ lowbias32(uint(frameCounter) * 0x9e3779b9u + 0xc2b2ae35u);
+    // Pack receiver surface fields BEFORE pt_refl_trace() so normal (3 VGPRs),
+    // roughness, view_dist, is_hand, g_weight, and texel occupy minimal VGPRs
+    // across DDA + cold-wall NEE.
+    uint packed_nr = packUnorm4x8(vec4(
+        clamp01(encode_unit_vector(normal)),
+        clamp01(material.roughness),
+        1.0 / 32.0
+    ));
+    uint packed_zw = floatBitsToUint(
+        is_hand ? -max(abs(view_dist), 1e-4) : max(abs(view_dist), 1e-4)
+    );
+    uint texel_p = uint(texel.x) | (uint(texel.y) << 16u);
+    uint gw_sl_p = packHalf2x16(vec2(
+        g_weight,
+        is_hand ? max(light_levels.y, eye_skylight) : light_levels.y
+    ));
 
     vec3 origin_voxel = is_hand
         ? scene_to_voxel_space(eye_scene + world_dir * 0.15)
         : (scene_to_voxel_space(position_scene) + flat_normal * 0.04);
-    float trace_skylight = is_hand ? max(light_levels.y, eye_skylight) : light_levels.y;
 
-    vec3 final_rad;
     float final_hit_dist = pt_refl_sky_distance;
-    if (all(greaterThanEqual(origin_voxel, vec3(0.0)))
-        && all(lessThan(origin_voxel, rt_voxel_size_f))) {
-        final_rad = pt_refl_trace(
-            origin_voxel, ray_dir, pt_refl_max_distance, material.roughness,
-            direct_sun_col, light_dir, fallback_amb, trace_skylight,
-            seed, final_hit_dist
-        );
-    } else {
-        final_rad = pt_refl_sky_fallback(ray_dir, trace_skylight);
-    }
+    vec3 final_rad = pt_refl_trace(
+        origin_voxel, ray_dir, pt_refl_max_distance,
+        unpackUnorm4x8(packed_nr).z,
+        light_dir, unpackHalf2x16(gw_sl_p).y, texel_p, final_hit_dist
+    );
 
-    final_rad *= g_weight;
+    final_rad *= unpackHalf2x16(gw_sl_p).x;
 
     // Soft-compress extreme single-sample specular fireflies (> 14.0).
     float lum = dot(final_rad, luminance_weights);
@@ -242,8 +251,18 @@ void main() {
         final_rad *= (14.0 + 4.0 * log2(1.0 + (lum - 14.0) * 0.25)) / lum;
     }
 
-    pt_refl_store(0, texel, full_size, pt_refl_pack(
-        final_rad, final_hit_dist, normal, material.roughness, 1.0, view_dist, is_hand
+    vec3 safe_rad = (!any(isnan(final_rad)) && !any(isinf(final_rad)))
+        ? clamp(final_rad, vec3(0.0), vec3(65000.0))
+        : vec3(0.0);
+    float safe_hd = (!isnan(final_hit_dist) && !isinf(final_hit_dist))
+        ? clamp(final_hit_dist, -2.0, 512.0)
+        : pt_refl_invalid;
+    ivec2 out_texel = ivec2(int(texel_p & 0xFFFFu), int(texel_p >> 16u));
+    pt_refl_store(0, out_texel, full_size, uvec4(
+        packHalf2x16(safe_rad.rg),
+        packHalf2x16(vec2(safe_rad.b, safe_hd)),
+        packed_nr,
+        packed_zw
     ));
 }
 

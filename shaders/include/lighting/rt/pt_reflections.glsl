@@ -11,6 +11,7 @@
 //   - shadowtex1 + shadowcolor0 (direct sun + colored stained-glass shadows)
 //   - 2nd specular bounce (mirror-in-mirror) when hitting metals/gems/obsidian/ice
 
+#include "/include/utility/bicubic.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/utility/encoding.glsl"
 #include "/include/sky/projection.glsl"
@@ -119,37 +120,114 @@ vec3 pt_refl_sun_visibility(vec3 hit_scene) {
 #endif
 }
 
-// Sky/environment fallback for reflection rays exiting open air.
-vec3 pt_refl_sky_fallback(vec3 ray_dir, float receiver_skylight) {
+// Sky/environment fallback for reflection rays exiting open air (or underwater
+// scattering when the camera is submerged). Uses the same physical roof/cave
+// guard as path_trace.glsl::voxel_environment() so indoor mirrors looking out
+// windows, doorways, or overhangs reflect full sky while sealed giant caves
+// (> max_dist) under shadow-map roofs stay leak-free.
+vec3 pt_refl_sky_fallback(vec3 ray_dir, vec3 endpoint_voxel, float receiver_skylight) {
 #if defined WORLD_OVERWORLD
-    float sl_falloff = pow12(linear_step(0.0, 0.75, receiver_skylight));
-    if (sl_falloff <= 1e-4) {
-        return vec3(0.0);
+    if (isEyeInWater == 1) {
+        const vec3 abs_c = vec3(
+            WATER_ABSORPTION_R_UNDERWATER,
+            WATER_ABSORPTION_G_UNDERWATER,
+            WATER_ABSORPTION_B_UNDERWATER
+        ) * rec709_to_working_color;
+        const vec3 ext_c = abs_c + vec3(WATER_SCATTERING_UNDERWATER);
+        vec3 s_alb = vec3(WATER_SCATTERING_UNDERWATER) / max(ext_c, vec3(eps));
+        vec3 amb = max0(texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi);
+        float grazing = clamp01(1.0 + ray_dir.y);
+        vec3 uw = amb * (s_alb * (0.30 + 0.95 * sqr(grazing)) * max(receiver_skylight, 0.15) * isotropic_phase);
+        return (!any(isnan(uw)) && !any(isinf(uw))) ? max0(uw) : vec3(0.0);
     }
-    vec3 sky = texture(colortex4, project_sky(ray_dir)).rgb;
+
+    float env_weight = 1.0;
+    float cave_mask = 1.0 - smoothstep(0.0, 3.0 / 15.0, receiver_skylight);
+    if (cave_mask > 0.0) {
+        vec3 exit_scene = voxel_to_scene_space(endpoint_voxel);
+        float exit_world_y = exit_scene.y + cameraPosition.y;
+        bool shadow_checked = false;
+        bool under_roof = false;
+        vec3 shadow_clip = project_ortho(shadowProjection, transform(shadowModelView, exit_scene));
+        if (all(lessThan(abs(shadow_clip), vec3(0.99)))) {
+            shadow_checked = true;
+            vec3 screen = distort_shadow_space(shadow_clip) * 0.5 + 0.5;
+            float depth_bias = 0.5 * abs(shadowProjection[2].z) * (SHADOW_DEPTH_SCALE * 0.5);
+            under_roof = texture(shadowtex1, vec3(screen.xy, screen.z - depth_bias)) < 0.01;
+        }
+        if (under_roof) {
+            env_weight *= (1.0 - cave_mask);
+        } else if (exit_world_y < SEA_LEVEL - 4.0) {
+            float upward_open = shadow_checked ? smoothstep(0.10, 0.40, ray_dir.y) : 0.0;
+            env_weight *= mix(1.0, upward_open, cave_mask);
+        }
+        if (env_weight <= 1e-4) {
+            return vec3(0.0);
+        }
+    }
+    vec3 sky = bicubic_filter(colortex4, project_sky(ray_dir)).rgb;
     sky = (!any(isnan(sky)) && !any(isinf(sky))) ? max0(sky) : vec3(0.0);
-    return sky * sl_falloff;
+    return sky * env_weight;
 #else
     vec3 sky = texture(colortex4, project_sky(ray_dir)).rgb;
     return (!any(isnan(sky)) && !any(isinf(sky))) ? max0(sky) : vec3(0.0);
 #endif
 }
 
-// Shade a resolved voxel hit with textured block_atlas, WorldCache GI, PT octree
-// emitter NEE on cold/unvisited faces, shadowtex1+SHADOW_COLOR sun, and emitters.
+// Lightweight distance aerial perspective / fog on reflected surface hits so
+// distant reflected walls blend naturally in rain, underwater, and the Nether.
+vec3 pt_refl_apply_hit_fog(vec3 rad, float dist, float receiver_skylight) {
+#if defined WORLD_OVERWORLD
+    if (isEyeInWater == 1) {
+        const vec3 abs_c = vec3(
+            WATER_ABSORPTION_R_UNDERWATER,
+            WATER_ABSORPTION_G_UNDERWATER,
+            WATER_ABSORPTION_B_UNDERWATER
+        ) * rec709_to_working_color;
+        const vec3 ext_c = abs_c + vec3(WATER_SCATTERING_UNDERWATER);
+        vec3 trans = exp(-ext_c * dist);
+        vec3 amb = max0(texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi);
+        vec3 s_alb = vec3(WATER_SCATTERING_UNDERWATER) / max(ext_c, vec3(eps));
+        vec3 uw_in = amb * (s_alb * max(receiver_skylight, 0.15) * isotropic_phase);
+        return rad * trans + uw_in * (vec3(1.0) - trans);
+    }
+    float fog_dens = (0.00045 + 0.0045 * rainStrength * biome_may_rain) * OVERWORLD_FOG_INTENSITY;
+    float trans = exp(-fog_dens * dist);
+    if (trans < 0.998 && receiver_skylight > 0.15) {
+        vec3 fog_amb = max0(texelFetch(colortex4, ivec2(191, 2), 0).rgb) * receiver_skylight;
+        return mix(fog_amb, rad, trans);
+    }
+    return rad;
+#elif defined WORLD_NETHER
+    float trans = exp(-0.0055 * NETHER_FOG_INTENSITY * dist);
+    vec3 fog_amb = max0(texelFetch(colortex4, ivec2(191, 1), 0).rgb) * 0.82;
+    return mix(fog_amb, rad, trans);
+#else
+    float trans = exp(-0.0018 * dist);
+    vec3 fog_amb = max0(texelFetch(colortex4, ivec2(191, 1), 0).rgb) * 0.15;
+    return mix(fog_amb, rad, trans);
+#endif
+}
+
+// Shade a resolved voxel hit with textured block_atlas, WorldCache GI,
+// shadowtex1+SHADOW_COLOR sun, and emitters. Rare cold-wall octree emitter NEE
+// is deferred via out_nee_* so sample_direct_emitter_ex() runs in lockstep
+// AFTER the 2-bounce loop exits (eliminating live-range overlap with DDA).
 vec3 pt_refl_shade_surface(
     VoxelHit hit,
     vec3 origin_voxel,
     vec3 ray_dir,
     float roughness,
-    vec3 direct_sun_color,
     vec3 sun_light_dir,
-    vec3 fallback_ambient,
-    uint nee_seed,
     bool allow_nee,
     out vec3 out_albedo,
-    out uint out_block_id
+    out uint out_block_id,
+    out uint out_nee_normal_p,
+    out uvec2 out_nee_weight_p
 ) {
+    out_nee_normal_p = 0u;
+    out_nee_weight_p = uvec2(0u);
+
     vec3 hit_voxel = origin_voxel + ray_dir * hit.distance;
     vec3 hit_normal = dot(hit.normal, hit.normal) > 0.5 ? hit.normal : -ray_dir;
     VoxelSample sample_data = unpack_voxel_data(hit.payload);
@@ -187,6 +265,12 @@ vec3 pt_refl_shade_surface(
         }
     }
 
+    // Metallic blocks (iron/gold/netherite/copper) keep physically darker diffuse
+    // (specular energy comes from the 2nd mirror-in-mirror bounce).
+    bool is_hit_metal = (sample_data.block_id == 12u || sample_data.block_id == 13u
+        || sample_data.block_id == 28u);
+    float diff_scale = is_hit_metal ? 0.35 : 1.0;
+
     // Indirect GI from persistent WorldCache (converged, noise-free D_block + D_indirect).
     vec3 indirect_irrad = vec3(0.0);
     bool wc_hit = false;
@@ -203,19 +287,18 @@ vec3 pt_refl_shade_surface(
     }
 #endif
 
-    // PT octree emitter NEE (bufferObject.4) when WorldCache is cold/unvisited.
+    // Defer PT octree emitter NEE (bufferObject.4) when WorldCache is cold/unvisited.
     if (!wc_hit || wc_age < 2.0) {
-        vec3 fallback_gi = fallback_ambient * 0.18;
+        vec3 fallback_amb = texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi;
+        fallback_amb = (!any(isnan(fallback_amb)) && !any(isinf(fallback_amb)))
+            ? max0(fallback_amb) : vec3(0.0);
+        vec3 fallback_gi = fallback_amb * 0.18;
+        float nee_blend = wc_hit ? (1.0 - clamp01(wc_age * 0.5)) : 1.0;
 #ifdef RTGI_EMITTER_SAMPLING
-        if (allow_nee && has_voxel_emitters()) {
-            ivec3 b_cell;
-            vec3 nee_origin = hit_voxel + hit_normal * 0.035;
-            vec4 nee_s = sample_direct_emitter_ex(
-                voxel_sampler, nee_origin, hit_normal, nee_seed, 1.0, 24.0, b_cell
-            );
-            if (nee_s.a > 1.5 && !any(isnan(nee_s.rgb)) && !any(isinf(nee_s.rgb))) {
-                fallback_gi += min(max0(nee_s.rgb), vec3(8.0));
-            }
+        if (allow_nee && nee_blend > 1e-3 && has_voxel_emitters()) {
+            out_nee_normal_p = packUnorm2x16(clamp01(encode_unit_vector(hit_normal)));
+            vec3 nee_w = albedo * hit.transmittance * (diff_scale * nee_blend);
+            out_nee_weight_p = uvec2(packHalf2x16(nee_w.rg), packHalf2x16(vec2(nee_w.b, 1.0)));
         }
 #endif
         if (!wc_hit) {
@@ -226,10 +309,14 @@ vec3 pt_refl_shade_surface(
         }
     }
 
-    // Direct sun/moon lighting with colored stained-glass shadow tint.
-    vec3 direct_irrad = vec3(0.0);
+    vec3 total_rad = emission + albedo * indirect_irrad * diff_scale;
+
+    // Direct sun/moon lighting with colored stained-glass shadow tint
+    // (evaluated after emission/indirect_irrad die to shorten VGPR live ranges).
 #if defined WORLD_OVERWORLD || defined WORLD_END
-    vec3 safe_sun = max0(direct_sun_color);
+    vec3 direct_sun_color = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
+    vec3 safe_sun = (!any(isnan(direct_sun_color)) && !any(isinf(direct_sun_color)))
+        ? max0(direct_sun_color) : vec3(0.0);
     float NoL = dot(hit_normal, sun_light_dir);
     bool hit_foliage = sample_data.block_id == 5u;
     if ((NoL > 1e-3 || (hit_foliage && NoL < -1e-3)) && max_of(safe_sun) > 1e-4) {
@@ -242,52 +329,56 @@ vec3 pt_refl_shade_surface(
 #endif
         if (cloud_vis > 0.005) {
             vec3 shadow_vis = pt_refl_sun_visibility(hit_scene);
-            direct_irrad = safe_sun * shadow_vis * (cloud_vis * eff_cos * rcp_pi);
+            total_rad += albedo * (safe_sun * shadow_vis * (cloud_vis * eff_cos * rcp_pi * diff_scale));
         }
     }
 #endif
 
-    // Metallic blocks keep physically darker diffuse (energy comes from 2nd specular bounce).
-    bool is_hit_metal = (sample_data.block_id == 12u || sample_data.block_id == 13u);
-    vec3 diffuse_part = albedo * (indirect_irrad + direct_irrad) * (is_hit_metal ? 0.35 : 1.0);
-    return emission + diffuse_part;
+    return total_rad;
 }
 
 // Trace one Path-Traced specular reflection ray with unified 2nd mirror-in-mirror
-// bounce loop (single DDA & shading call site for minimal I-cache footprint).
+// bounce loop (single DDA & shading call site for minimal I-cache footprint)
+// and lockstep post-loop cold-wall emitter NEE.
 vec3 pt_refl_trace(
     vec3 origin_voxel,
     vec3 ray_dir,
     float max_dist,
     float roughness,
-    vec3 direct_sun_color,
     vec3 sun_light_dir,
-    vec3 fallback_ambient,
     float receiver_skylight,
-    uint seed,
+    uint texel_p,
     out float hit_dist
 ) {
-    hit_dist = pt_refl_sky_distance;
-    vec3 accum = vec3(0.0);
-    vec3 throughput = vec3(1.0);
+    uvec2 accum_hd_p = uvec2(packHalf2x16(vec2(0.0)), packHalf2x16(vec2(0.0, pt_refl_sky_distance)));
+    uvec2 tp_p = uvec2(packHalf2x16(vec2(1.0)), packHalf2x16(vec2(1.0, 0.0)));
     vec3 cur_origin = origin_voxel;
     vec3 cur_dir = ray_dir;
-    float cur_max_dist = max_dist;
-    float cur_rough = roughness;
+
+    uint defer_nee_normal_p = 0u;
+    uvec2 defer_nee_weight_p = uvec2(0u);
 
     int max_bounces = 2 + int(frameCounter < -1);
     for (int b = 0; b < max_bounces; ++b) {
+        float cur_max_dist = (b == 0) ? max_dist : 24.0;
         VoxelHit hit = trace_voxel_segment(
             voxel_sampler, cur_origin, cur_dir, cur_max_dist, voxel_ray_path
         );
+        vec3 accum = vec3(unpackHalf2x16(accum_hd_p.x), unpackHalf2x16(accum_hd_p.y).x);
+        float hd = unpackHalf2x16(accum_hd_p.y).y;
+        vec3 throughput = vec3(unpackHalf2x16(tp_p.x), unpackHalf2x16(tp_p.y).x);
+
         if (hit.status != voxel_hit_surface) {
-            vec3 env = pt_refl_sky_fallback(cur_dir, receiver_skylight);
+            vec3 exit_voxel = cur_origin + cur_dir * hit.distance;
+            vec3 env = pt_refl_sky_fallback(cur_dir, exit_voxel, receiver_skylight);
             accum += throughput * (env * hit.transmittance + hit.passed_emission);
+            accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
+                               packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
             break;
         }
 
         if (b == 0) {
-            hit_dist = max(hit.distance, 0.05);
+            hd = max(hit.distance, 0.05);
         }
 
         vec3 hit_voxel = cur_origin + cur_dir * hit.distance;
@@ -295,43 +386,81 @@ vec3 pt_refl_trace(
 
         vec3 hit_albedo;
         uint hit_bid;
+        uint b_nee_norm_p;
+        uvec2 b_nee_w_p;
+        float cur_rough = (b == 0) ? roughness : max(roughness, 0.08);
         vec3 surf_rad = pt_refl_shade_surface(
             hit, cur_origin, cur_dir, cur_rough,
-            direct_sun_color, sun_light_dir, fallback_ambient,
-            seed, b == 0, hit_albedo, hit_bid
+            sun_light_dir, b == 0,
+            hit_albedo, hit_bid, b_nee_norm_p, b_nee_w_p
         );
-        vec3 bounce_rad = surf_rad * hit.transmittance + hit.passed_emission;
+        if (b == 0) {
+            // Reuse cur_origin for both 2nd bounce and post-loop cold-wall NEE
+            // (cur_origin is never modified on b == 1 -> saves 3 live VGPRs).
+            cur_origin = hit_voxel + hit_normal * 0.04;
+            if (b_nee_w_p.y != 0u) {
+                defer_nee_normal_p = b_nee_norm_p;
+                defer_nee_weight_p = b_nee_w_p;
+            }
+        }
+        vec3 bounce_rad = pt_refl_apply_hit_fog(
+            surf_rad * hit.transmittance + hit.passed_emission,
+            hit.distance,
+            receiver_skylight
+        );
         accum += throughput * max0(bounce_rad);
+        accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
+                           packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
 
         // Continue to 2nd specular bounce (mirror-in-mirror) only when primary
-        // ray hits a reflective block (metal/gem/obsidian/ice) within 24 blocks.
+        // ray hits a reflective block (metal/copper/gem/obsidian/ice) within 24 blocks.
         bool glossy_hit = (b == 0)
-            && (hit_bid == 12u || hit_bid == 13u || hit_bid == 11u || hit_bid == 8u)
+            && (hit_bid == 12u || hit_bid == 13u || hit_bid == 28u
+                || hit_bid == 11u || hit_bid == 8u)
             && hit.distance < 24.0
             && roughness < 0.35;
         if (!glossy_hit) {
             break;
         }
 
-        vec3 next_origin = hit_voxel + hit_normal * 0.04;
-        if (any(lessThan(next_origin, vec3(0.0)))
-            || any(greaterThanEqual(next_origin, rt_voxel_size_f))) {
+        if (any(lessThan(cur_origin, vec3(0.0)))
+            || any(greaterThanEqual(cur_origin, rt_voxel_size_f))) {
             break;
         }
 
         float NoV2 = clamp01(dot(hit_normal, -cur_dir));
-        bool b2_metal = (hit_bid == 12u || hit_bid == 13u);
+        bool b2_metal = (hit_bid == 12u || hit_bid == 13u || hit_bid == 28u);
         vec3 f2 = b2_metal
             ? fresnel_schlick(NoV2, max(hit_albedo, vec3(0.15)))
             : fresnel_dielectric(NoV2, 0.04);
         throughput *= hit.transmittance * f2 * (b2_metal ? 0.85 : 0.70);
-        cur_origin = next_origin;
+        tp_p = uvec2(packHalf2x16(throughput.rg), packHalf2x16(vec2(throughput.b, 0.0)));
         cur_dir = reflect(cur_dir, hit_normal);
-        cur_max_dist = 24.0;
-        cur_rough = max(roughness, 0.08);
     }
 
-    return (!any(isnan(accum)) && !any(isinf(accum))) ? max0(accum) : vec3(0.0);
+    vec3 accum_out = vec3(unpackHalf2x16(accum_hd_p.x), unpackHalf2x16(accum_hd_p.y).x);
+    hit_dist = unpackHalf2x16(accum_hd_p.y).y;
+
+#ifdef RTGI_EMITTER_SAMPLING
+    if (defer_nee_weight_p.y != 0u) {
+        vec3 nee_n = decode_unit_vector(unpackUnorm2x16(defer_nee_normal_p));
+        vec3 nee_w = vec3(
+            unpackHalf2x16(defer_nee_weight_p.x),
+            unpackHalf2x16(defer_nee_weight_p.y).x
+        );
+        uint seed = lowbias32(texel_p)
+            ^ lowbias32(uint(frameCounter) * 0x9e3779b9u + 0xc2b2ae35u);
+        ivec3 b_cell;
+        vec4 nee_s = sample_direct_emitter_ex(
+            voxel_sampler, cur_origin, nee_n, seed, 1.0, 24.0, b_cell
+        );
+        if (nee_s.a > 1.5 && !any(isnan(nee_s.rgb)) && !any(isinf(nee_s.rgb))) {
+            accum_out += nee_w * min(max0(nee_s.rgb), vec3(8.0));
+        }
+    }
+#endif
+
+    return (!any(isnan(accum_out)) && !any(isinf(accum_out))) ? max0(accum_out) : vec3(0.0);
 }
 
 #endif // INCLUDE_LIGHTING_PT_REFLECTIONS

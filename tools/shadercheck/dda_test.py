@@ -316,7 +316,50 @@ def main():
         skip_steps += r1[4]
     assert skip_steps < 0.35 * ref_steps, f"Test 15 failed: insufficient step reduction ({skip_steps} vs {ref_steps})"
 
-    print(f"All DDA, Radiometric Energy, and Live PT Contract Unit Tests PASSED (15/15; 4-level brick-skip steps {skip_steps}/{ref_steps}).")
+    # Test 16: Corner & straight stair quadrant-mask decomposition matches exact 2x2 step-half occupancy.
+    def stair_boxes(qmask, top):
+        sy0, sy1 = (0.0, 0.5) if top else (0.5, 1.0)
+        boxes = [([0.0, 0.5 if top else 0.0, 0.0], [1.0, 1.0 if top else 0.5, 1.0])]
+        if (qmask & (qmask - 1)) == 0:
+            x0 = 0.5 if (qmask & 0xA) else 0.0
+            z0 = 0.5 if (qmask & 0xC) else 0.0
+            boxes.append(([x0, sy0, z0], [x0 + 0.5, sy1, z0 + 0.5]))
+        elif qmask in (0x5, 0xA):
+            x0 = 0.5 if qmask == 0xA else 0.0
+            boxes.append(([x0, sy0, 0.0], [x0 + 0.5, sy1, 1.0]))
+        else:
+            north = (qmask & 0x3) == 0x3
+            boxes.append(([0.0, sy0, 0.0 if north else 0.5], [1.0, sy1, 0.5 if north else 1.0]))
+            if qmask not in (0x3, 0xC):
+                east = (qmask & 0xA) == 0xA
+                boxes.append(([0.5 if east else 0.0, sy0, 0.0], [1.0 if east else 0.5, sy1, 1.0]))
+        return boxes
+
+    expected_corner_masks = {
+        128: (False, 0x1), 129: (False, 0x2), 130: (False, 0x4), 131: (False, 0x8),
+        132: (False, 0x7), 133: (False, 0xB), 134: (False, 0xD), 135: (False, 0xE),
+        136: (True,  0x1), 137: (True,  0x2), 138: (True,  0x4), 139: (True,  0x8),
+        140: (True,  0x7), 141: (True,  0xB), 142: (True,  0xD), 143: (True,  0xE),
+    }
+    for bid, (exp_top, exp_qm) in expected_corner_masks.items():
+        top = bid >= 136
+        ci = (bid - 128) & 7
+        qm = (1 << ci) if ci < 4 else (0xF ^ (1 << (7 - ci)))
+        assert top == exp_top and qm == exp_qm, f"Test 16 failed decode for {bid}: {(top, qm)}"
+
+    quad_centers = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+    for top in (False, True):
+        step_y = 0.25 if top else 0.75
+        base_y = 0.75 if top else 0.25
+        for qmask in (0x1, 0x2, 0x4, 0x8, 0x3, 0x5, 0xA, 0xC, 0x7, 0xB, 0xD, 0xE):
+            boxes = stair_boxes(qmask, top)
+            for qi, (qx, qz) in enumerate(quad_centers):
+                in_base = any(lo[0] <= qx <= hi[0] and lo[1] <= base_y <= hi[1] and lo[2] <= qz <= hi[2] for lo, hi in boxes)
+                in_step = any(lo[0] <= qx <= hi[0] and lo[1] <= step_y <= hi[1] and lo[2] <= qz <= hi[2] for lo, hi in boxes)
+                assert in_base, f"Test 16 base missing for qmask={qmask:#x} top={top} q={qi}"
+                assert in_step == bool(qmask & (1 << qi)), f"Test 16 step mismatch for qmask={qmask:#x} top={top} q={qi}"
+
+    print(f"All DDA, Radiometric Energy, and Live PT Contract Unit Tests PASSED (16/16; 4-level brick-skip steps {skip_steps}/{ref_steps}).")
 
 if __name__ == "__main__":
     main()

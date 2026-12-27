@@ -273,12 +273,31 @@ void main() {
         vec2 jitter = rtgi_raster_jitter(taa_offset, full_size);
         vec3 pos_view = rtgi_opaque_view_pos(surface, vec2(texel) + 0.5, full_size, jitter);
         vec3 pos_scene = (gbufferModelViewInverse * vec4(pos_view, 1.0)).xyz;
-        vec2 surf_px;
-        if (reproject_to_prev_pixel(pos_scene, full_size, surf_px)) {
-            has_hist = gather_history_bilinear_full(
-                prev_bank, surf_px, active_dims, full_size, cur,
-                hist_rad, hist_dist, hist_len
-            );
+
+        // Virtual reflection-point parallax reprojection for semi-glossy
+        // surfaces (tracks reflected parallax cleanly under camera motion),
+        // falling back to surface reprojection when disoccluded.
+        float parallax_w = 1.0 - smoothstep(0.15, 0.55, cur.roughness);
+        if (parallax_w > 0.05 && cur.hit_dist > 0.25 && cur.hit_dist < 128.0) {
+            vec3 eye_scene = gbufferModelViewInverse[3].xyz;
+            vec3 view_dir = normalize(pos_scene - eye_scene);
+            vec3 virt_scene = pos_scene + view_dir * (cur.hit_dist * parallax_w);
+            vec2 virt_px;
+            if (reproject_to_prev_pixel(virt_scene, full_size, virt_px)) {
+                has_hist = gather_history_bilinear_full(
+                    prev_bank, virt_px, active_dims, full_size, cur,
+                    hist_rad, hist_dist, hist_len
+                );
+            }
+        }
+        if (!has_hist) {
+            vec2 surf_px;
+            if (reproject_to_prev_pixel(pos_scene, full_size, surf_px)) {
+                has_hist = gather_history_bilinear_full(
+                    prev_bank, surf_px, active_dims, full_size, cur,
+                    hist_rad, hist_dist, hist_len
+                );
+            }
         }
     }
 

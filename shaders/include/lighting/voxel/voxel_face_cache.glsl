@@ -45,7 +45,7 @@ const uint voxel_face_cache_size = 131072u;
 const uint voxel_face_cache_mask = voxel_face_cache_size - 1u;
 const int voxel_face_cache_max_probes = 4;
 const uint voxel_face_cache_seen_bit = 1u << 31u;
-const int voxel_face_cache_radius = 56;
+const int voxel_face_cache_radius = max(56, int(rt_primary_max_distance));
 
 struct VoxelFaceSlot {
     uvec4 w0;

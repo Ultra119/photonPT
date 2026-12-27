@@ -64,8 +64,10 @@ void main() {
     }
 
     if (seen) {
-        // Refreshed this frame by shadow or gbuffers_terrain: clear seen bit
-        // and reset staleness for the next frame.
+        // Refreshed this frame by shadow or gbuffers_terrain: sync latest
+        // voxel_shape_img (handles dynamic corner/straight stair & door changes),
+        // clear seen bit, and reset staleness for the next frame.
+        voxel_face_slots[idx].w0.w = imageLoad(voxel_shape_img, voxel_cell).r;
         voxel_face_slots[idx].w1.w = 0u;
         return;
     }

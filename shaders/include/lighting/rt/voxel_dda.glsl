@@ -111,34 +111,84 @@ bool voxel_box_hit(
     return voxel_box_hit(ray, lo, hi, segment_start, segment_end, vec3(0.0), distance, normal);
 }
 
+// 4-bit step-half quadrant mask for stairs:
+//   bit 0 = NW (x < 0.5, z < 0.5), bit 1 = NE (x > 0.5, z < 0.5),
+//   bit 2 = SW (x < 0.5, z > 0.5), bit 3 = SE (x > 0.5, z > 0.5).
+// Corner stairs store `(1u << 29u) | qmask` in voxel_shape_sampler; straight
+// stairs derive their 2-quadrant mask directly from `shape`.
+uint voxel_stair_quadrant_mask(ivec3 cell, uint shape) {
+    uint sw = texelFetch(voxel_shape_sampler, cell, 0).r;
+    if ((sw & (1u << 29u)) != 0u) {
+        uint qm = sw & 0xFu;
+        if (qm != 0u) {
+            return qm;
+        }
+    }
+    if (shape == VOXEL_SHAPE_STAIRS_B_N || shape == VOXEL_SHAPE_STAIRS_T_N) return 0x3u;
+    if (shape == VOXEL_SHAPE_STAIRS_B_E || shape == VOXEL_SHAPE_STAIRS_T_E) return 0xAu;
+    if (shape == VOXEL_SHAPE_STAIRS_B_S || shape == VOXEL_SHAPE_STAIRS_T_S) return 0xCu;
+    return 0x5u;
+}
+
+void voxel_stair_step_boxes(
+    uint qmask, float sy0, float sy1,
+    out vec3 a1_lo, out vec3 a1_hi,
+    out bool has_a2, out vec3 a2_lo, out vec3 a2_hi
+) {
+    has_a2 = false;
+    a2_lo = vec3(0.0);
+    a2_hi = vec3(0.0);
+    if ((qmask & (qmask - 1u)) == 0u) {
+        float x0 = ((qmask & 0xAu) != 0u) ? 0.5 : 0.0;
+        float z0 = ((qmask & 0xCu) != 0u) ? 0.5 : 0.0;
+        a1_lo = vec3(x0, sy0, z0);
+        a1_hi = vec3(x0 + 0.5, sy1, z0 + 0.5);
+    } else if (qmask == 0x5u || qmask == 0xAu) {
+        float x0 = (qmask == 0xAu) ? 0.5 : 0.0;
+        a1_lo = vec3(x0, sy0, 0.0);
+        a1_hi = vec3(x0 + 0.5, sy1, 1.0);
+    } else {
+        bool north_arm = (qmask & 0x3u) == 0x3u;
+        a1_lo = vec3(0.0, sy0, north_arm ? 0.0 : 0.5);
+        a1_hi = vec3(1.0, sy1, north_arm ? 0.5 : 1.0);
+        if (qmask != 0x3u && qmask != 0xCu) {
+            has_a2 = true;
+            bool east_arm = (qmask & 0xAu) == 0xAu;
+            a2_lo = vec3(east_arm ? 0.5 : 0.0, sy0, 0.0);
+            a2_hi = vec3(east_arm ? 1.0 : 0.5, sy1, 1.0);
+        }
+    }
+}
+
 bool voxel_stair_hit(
-    VoxelRay ray, vec3 cell, uint shape, float start, float end,
+    VoxelRay ray, ivec3 cell_i, uint shape, float start, float end,
     vec3 entry_normal, out float distance, out vec3 normal
 ) {
+    vec3 cell = vec3(cell_i);
     bool top = shape == VOXEL_SHAPE_STAIRS_T_N || shape >= VOXEL_SHAPE_STAIRS_T_E;
-    vec3 slab_lo = vec3(0.0, top ? 0.5 : 0.0, 0.0);
-    vec3 slab_hi = vec3(1.0, top ? 1.0 : 0.5, 1.0);
-    vec3 arm_lo = vec3(0.0, top ? 0.0 : 0.5, 0.0);
-    vec3 arm_hi = vec3(1.0, top ? 0.5 : 1.0, 1.0);
-    if (shape == VOXEL_SHAPE_STAIRS_B_N || shape == VOXEL_SHAPE_STAIRS_T_N) {
-        arm_hi.z = 0.5;
-    } else if (shape == VOXEL_SHAPE_STAIRS_B_E || shape == VOXEL_SHAPE_STAIRS_T_E) {
-        arm_lo.x = 0.5;
-    } else if (shape == VOXEL_SHAPE_STAIRS_B_S || shape == VOXEL_SHAPE_STAIRS_T_S) {
-        arm_lo.z = 0.5;
-    } else {
-        arm_hi.x = 0.5;
-    }
+    uint qmask = voxel_stair_quadrant_mask(cell_i, shape);
+    vec3 a1_lo, a1_hi, a2_lo, a2_hi;
+    bool has_a2;
+    voxel_stair_step_boxes(qmask, top ? 0.0 : 0.5, top ? 0.5 : 1.0, a1_lo, a1_hi, has_a2, a2_lo, a2_hi);
 
-    bool slab_hit = voxel_box_hit(ray, cell + slab_lo, cell + slab_hi, start, end, entry_normal, distance, normal);
-    float arm_distance;
-    vec3 arm_normal;
-    bool arm_hit = voxel_box_hit(ray, cell + arm_lo, cell + arm_hi, start, end, entry_normal, arm_distance, arm_normal);
-    if (arm_hit && (!slab_hit || arm_distance < distance)) {
-        distance = arm_distance;
-        normal = arm_normal;
+    int n_boxes = (has_a2 ? 3 : 2) + int(end < -1.0);
+    bool any_hit = false;
+    distance = end;
+    normal = vec3(0.0);
+    for (int bi = 0; bi < n_boxes; ++bi) {
+        vec3 blo = (bi == 0) ? vec3(0.0, top ? 0.5 : 0.0, 0.0) : ((bi == 1) ? a1_lo : a2_lo);
+        vec3 bhi = (bi == 0) ? vec3(1.0, top ? 1.0 : 0.5, 1.0) : ((bi == 1) ? a1_hi : a2_hi);
+        float bd;
+        vec3 bn;
+        if (voxel_box_hit(ray, cell + blo, cell + bhi, start, end, entry_normal, bd, bn)) {
+            if (!any_hit || bd < distance) {
+                any_hit = true;
+                distance = bd;
+                normal = bn;
+            }
+        }
     }
-    return slab_hit || arm_hit;
+    return any_hit;
 }
 
 bool voxel_custom_box_at(ivec3 cell, out EmitterBox box) {
@@ -193,7 +243,7 @@ bool voxel_shape_hit(
     } else if (shape == VOXEL_SHAPE_COVER) {
         box.hi.y = 0.0625;
     } else if (shape == VOXEL_SHAPE_STAIRS_B_N || shape >= VOXEL_SHAPE_STAIRS_B_E) {
-        return voxel_stair_hit(ray, base, shape, start, end, entry_normal, distance, normal);
+        return voxel_stair_hit(ray, cell, shape, start, end, entry_normal, distance, normal);
     }
     return voxel_box_hit(ray, base + box.lo, base + box.hi, start, end, entry_normal, distance, normal);
 }
@@ -809,7 +859,18 @@ bool trace_any_hit_cached(
                 bool is_stairs = shape == VOXEL_SHAPE_STAIRS_B_N || shape >= VOXEL_SHAPE_STAIRS_B_E;
                 bool top_stair = shape == VOXEL_SHAPE_STAIRS_T_N || shape >= VOXEL_SHAPE_STAIRS_T_E;
                 EmitterBox box = EmitterBox(vec3(0.0), vec3(1.0));
-                if (!is_stairs) {
+                vec3 st_a1_lo = vec3(0.0);
+                vec3 st_a1_hi = vec3(0.0);
+                vec3 st_a2_lo = vec3(0.0);
+                vec3 st_a2_hi = vec3(0.0);
+                bool st_has_a2 = false;
+                if (is_stairs) {
+                    uint qmask = voxel_stair_quadrant_mask(cell, shape);
+                    voxel_stair_step_boxes(
+                        qmask, top_stair ? 0.0 : 0.5, top_stair ? 0.5 : 1.0,
+                        st_a1_lo, st_a1_hi, st_has_a2, st_a2_lo, st_a2_hi
+                    );
+                } else {
                     if (shape == VOXEL_SHAPE_OTHER) {
                         if (!voxel_custom_box_at(cell, box)) {
                             if (step > 0) {
@@ -828,7 +889,7 @@ bool trace_any_hit_cached(
                         box.hi.y = 0.0625;
                     }
                 }
-                int n_boxes = (is_stairs ? 2 : 1) + int(max_distance < -1.0);
+                int n_boxes = (is_stairs ? (st_has_a2 ? 3 : 2) : 1) + int(max_distance < -1.0);
                 bool any_hit = false;
                 bool best_in = false;
                 float best_d = cell_end;
@@ -839,18 +900,12 @@ bool trace_any_hit_cached(
                         if (bi == 0) {
                             b_lo = vec3(0.0, top_stair ? 0.5 : 0.0, 0.0);
                             b_hi = vec3(1.0, top_stair ? 1.0 : 0.5, 1.0);
+                        } else if (bi == 1) {
+                            b_lo = st_a1_lo;
+                            b_hi = st_a1_hi;
                         } else {
-                            b_lo = vec3(0.0, top_stair ? 0.0 : 0.5, 0.0);
-                            b_hi = vec3(1.0, top_stair ? 0.5 : 1.0, 1.0);
-                            if (shape == VOXEL_SHAPE_STAIRS_B_N || shape == VOXEL_SHAPE_STAIRS_T_N) {
-                                b_hi.z = 0.5;
-                            } else if (shape == VOXEL_SHAPE_STAIRS_B_E || shape == VOXEL_SHAPE_STAIRS_T_E) {
-                                b_lo.x = 0.5;
-                            } else if (shape == VOXEL_SHAPE_STAIRS_B_S || shape == VOXEL_SHAPE_STAIRS_T_S) {
-                                b_lo.z = 0.5;
-                            } else {
-                                b_hi.x = 0.5;
-                            }
+                            b_lo = st_a2_lo;
+                            b_hi = st_a2_hi;
                         }
                     }
                     float bd;

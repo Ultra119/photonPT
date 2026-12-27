@@ -652,9 +652,9 @@ void main() {
 
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS || defined PT_REFLECTIONS
         if (material.ssr_multiplier > eps) {
-            float refl_view_dist = max(-position_view.z, 1e-4);
-            bool used_pt_refl = false;
+            float ssr_weight = 1.0;
 #ifdef PT_REFLECTIONS
+            float refl_view_dist = max(-position_view.z, 1e-4);
             bool pt_refl_eligible = is_hand
                 || (refl_view_dist <= pt_refl_max_distance
 #ifdef LOD_MOD_ACTIVE
@@ -666,26 +666,15 @@ void main() {
                 vec3 pt_in = sample_pt_reflections(texel, full_size, is_hand, pt_valid);
                 if (pt_valid) {
                     vec3 pt_spec = pt_in * pt_refl_demodulated_weight(material, NoV);
-                    float far_blend = is_hand
+                    ssr_weight = is_hand
                         ? 0.0
                         : smoothstep(pt_refl_max_distance - 8.0, pt_refl_max_distance, refl_view_dist);
-                    if (far_blend > 1e-3) {
-                        mat3 tbn = get_tbn_matrix(normal);
-                        vec3 ssr_spec = get_specular_reflections(
-                            material, tbn, vec3(uv, depth), position_view,
-                            position_scene + cameraPosition, normal, flat_normal,
-                            direction_world, direction_world * tbn, light_levels.y, false
-                        );
-                        fragment_color += mix(pt_spec, ssr_spec, far_blend);
-                    } else {
-                        fragment_color += pt_spec;
-                    }
-                    used_pt_refl = true;
+                    fragment_color += pt_spec * (1.0 - ssr_weight);
                 }
             }
 #endif
-            if (!used_pt_refl) {
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
+            if (ssr_weight > 1e-3) {
                 mat3 tbn = get_tbn_matrix(normal);
 
                 fragment_color += get_specular_reflections(
@@ -700,9 +689,9 @@ void main() {
                     direction_world * tbn,
                     light_levels.y,
                     false
-                );
-#endif
+                ) * ssr_weight;
             }
+#endif
         }
 #endif
 

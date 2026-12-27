@@ -98,6 +98,19 @@ void update_rt_voxel_grid(
     }
 #endif
 
+    // Decode corner stairs (128..143) before 7-bit voxel_img block_id clamping:
+    //   128..135 = bottom corner stairs, 136..143 = top corner stairs
+    //   +0..3 = outer corners (NW=0x1, NE=0x2, SW=0x4, SE=0x8)
+    //   +4..7 = inner corners (missing SE=0x7, SW=0xB, NE=0xD, NW=0xE)
+    uint corner_stair_shape = 0u;
+    if (block_id >= 128u && block_id <= 143u) {
+        bool top_corner = block_id >= 136u;
+        uint ci = (block_id - 128u) & 7u;
+        uint qmask = (ci < 4u) ? (1u << ci) : (0xFu ^ (1u << (7u - ci)));
+        corner_stair_shape = (1u << 29u) | qmask;
+        block_id = top_corner ? 104u : 98u;
+    }
+
     // The packed voxel payload has a 7-bit block ID
     if (block_id > 127u) {
         block_id = 111u;
@@ -269,8 +282,12 @@ void update_rt_voxel_grid(
     // block (door, trapdoor, anvil, candle, chain, glass pane, bars, sign, slab,
     // fence, carpet, chest, modded decor) has at least one interior coordinate.
     bool has_interior = !is_fixed_shape && any(greaterThan(min(local_v, 1.0 - local_v), vec3(0.02)));
-    uint final_shape = 0u;
-    if (!is_fixed_shape) {
+    uint final_shape = corner_stair_shape;
+    if (corner_stair_shape != 0u) {
+        if (imageLoad(voxel_shape_img, cell).r != corner_stair_shape) {
+            imageAtomicMax(voxel_shape_img, cell, corner_stair_shape);
+        }
+    } else if (!is_fixed_shape) {
         // Nudge 0.5/16 inward along the face normal so single-sided faces whose
         // neighbors were culled by Sodium (e.g. dirt_path/farmland top at 15/16,
         // carpets at 1/16) quantize into the solid side of the face instead of

@@ -150,25 +150,25 @@ bool world_cache_query_bilinear(
     vec3 rad_sum = vec3(0.0);
     float age_sum = 0.0;
     float w_sum = 0.0;
-    for (int dy = 0; dy <= 1; ++dy) {
-        float wy = dy == 0 ? (1.0 - fv) : fv;
-        for (int dx = 0; dx <= 1; ++dx) {
-            float w = (dx == 0 ? (1.0 - fu) : fu) * wy;
-            if (w <= 1e-4) {
-                continue;
-            }
-            ivec3 cell = base_cell + t0 * dx + t1 * dy;
-            if (!is_inside_voxel_grid(cell)) {
-                continue;
-            }
-            vec3 tap_rad;
-            float tap_age;
-            if (world_cache_query_with_age(
-                    world_cache_cell_from_voxel(cell), normal, tap_rad, tap_age)) {
-                rad_sum += w * tap_rad;
-                age_sum += w * tap_age;
-                w_sum += w;
-            }
+    int wc_taps = 4 + int(world_cache_slots.length() == 0u);
+    for (int k = 0; k < wc_taps; ++k) {
+        int dx = k & 1;
+        int dy = k >> 1;
+        float w = (dx == 0 ? (1.0 - fu) : fu) * (dy == 0 ? (1.0 - fv) : fv);
+        if (w <= 1e-4) {
+            continue;
+        }
+        ivec3 cell = base_cell + t0 * dx + t1 * dy;
+        if (!is_inside_voxel_grid(cell)) {
+            continue;
+        }
+        vec3 tap_rad;
+        float tap_age;
+        if (world_cache_query_with_age(
+                world_cache_cell_from_voxel(cell), normal, tap_rad, tap_age)) {
+            rad_sum += w * tap_rad;
+            age_sum += w * tap_age;
+            w_sum += w;
         }
     }
     if (w_sum <= 1e-4) {
