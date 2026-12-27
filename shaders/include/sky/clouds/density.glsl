@@ -177,9 +177,13 @@ float hzd_lut_b_1tap(float u, float v) {
     return texelFetch(cloud_profile_lut, c, 0).b;
 }
 
-// Explicit hardware-independent 4-tap single-channel bilinear fetches on 64x64 cloud_profile_lut
-// (Iris binds raw .dat customTexture with GL_NEAREST, ignoring .mcmeta).
+// Hardware bilinear fetch on Iris 26.4+ Vulkan (cloud_profile_lut.dat.mcmeta has blur:true, clamp:true);
+// explicit 4-tap fallback on Iris 1.8 OpenGL (which binds raw .dat with GL_NEAREST).
 float hzd_lut_r(float u, float v) {
+#ifdef HAS_HW_CUSTOM_LINEAR
+    vec2 uv = (clamp(vec2(u, v), 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
+    return textureLod(cloud_profile_lut, uv, 0.0).r;
+#else
     vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
     ivec2 i0 = ivec2(floor(p));
     vec2 f = p - vec2(i0);
@@ -190,9 +194,14 @@ float hzd_lut_r(float u, float v) {
     float c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).r;
     float c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).r;
     return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+#endif
 }
 
 float hzd_lut_g(float u, float v) {
+#ifdef HAS_HW_CUSTOM_LINEAR
+    vec2 uv = (clamp(vec2(u, v), 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
+    return textureLod(cloud_profile_lut, uv, 0.0).g;
+#else
     vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
     ivec2 i0 = ivec2(floor(p));
     vec2 f = p - vec2(i0);
@@ -203,9 +212,14 @@ float hzd_lut_g(float u, float v) {
     float c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).g;
     float c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).g;
     return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+#endif
 }
 
 float hzd_lut_b(float u, float v) {
+#ifdef HAS_HW_CUSTOM_LINEAR
+    vec2 uv = (clamp(vec2(u, v), 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
+    return textureLod(cloud_profile_lut, uv, 0.0).b;
+#else
     vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
     ivec2 i0 = ivec2(floor(p));
     vec2 f = p - vec2(i0);
@@ -216,6 +230,7 @@ float hzd_lut_b(float u, float v) {
     float c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).b;
     float c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).b;
     return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+#endif
 }
 
 // Exact HZD piecewise-linear type mapping onto Nubis Evolved LUT top-type axis (F1/F2):

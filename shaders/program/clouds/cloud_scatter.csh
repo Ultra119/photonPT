@@ -166,6 +166,13 @@ float compute_beam_world(vec2 world_xz, vec2 cam_xz, float h, float depth_m, vec
 // Clamped 8-tap trilinear sample from the coarse 64x64x16 sub-region in SRC_SAMPLER
 // (used for world-aligned coarse->fine seeding in pass 9; Iris image.* is GL_NEAREST).
 void sample_coarse_img_trilinear(sampler3D tex, vec3 uv, out vec4 field, out vec4 moment, out vec2 sky_h) {
+#ifdef HAS_HW_CUSTOM_LINEAR
+    vec2 uvw_xy = clamp(uv.xy * 64.0, 0.5, 63.5) * (1.0 / 128.0);
+    float z0 = clamp(uv.z * 16.0, 0.5, 15.5) * (1.0 / 72.0);
+    field = textureLod(tex, vec3(uvw_xy, z0), 0.0);
+    moment = textureLod(tex, vec3(uvw_xy, z0 + float(CLOUD_MOMENT_Z_OFFSET) * (1.0 / 72.0)), 0.0);
+    sky_h = textureLod(tex, vec3(uvw_xy, z0 + float(CLOUD_SKY_H_Z_OFFSET) * (1.0 / 72.0)), 0.0).xy;
+#else
     vec3 p = vec3(
         clamp(uv.xy, 0.0, 1.0) * 64.0 - 0.5,
         clamp(uv.z, 0.0, 1.0) * 16.0 - 0.5
@@ -203,6 +210,7 @@ void sample_coarse_img_trilinear(sampler3D tex, vec3 uv, out vec4 field, out vec
         moment += wz * m0;
         sky_h += wz * sh0;
     }
+#endif
 }
 
 // Clamped exact nearest fetch for inner scatter march steps (skips moment & sky_h on empty voxels!).
