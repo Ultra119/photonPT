@@ -239,6 +239,73 @@ void world_cache_deposit(ivec3 world_cell, vec3 normal, vec3 radiance, bool forc
         }
     }
 }
+
+void world_cache_invalidate_face(ivec3 world_cell, uint face, bool clear_rad) {
+    if (world_cache_slots.length() < world_cache_size) {
+        return;
+    }
+    uint start = world_cache_hash1(world_cell, face) & world_cache_mask;
+    uint key = world_cache_hash2(world_cell, face);
+    for (int p = 0; p < world_cache_max_probes; ++p) {
+        uint idx = (start + uint(p)) & world_cache_mask;
+        uint existing = world_cache_slots[idx].w0.x;
+        if (existing == 0u) {
+            return;
+        }
+        if (existing == key) {
+            // Arm frame-1 reset in resolve pass. When an emitter is removed,
+            // zero cached radiance immediately to break grass<->wall WorldCache
+            // feedback loops; for non-emitter edits keep radiance at age=1.0
+            // to avoid 1-frame black flashes.
+            atomicOr(world_cache_slots[idx].w1.w, world_cache_reset_bit);
+            if (clear_rad) {
+                world_cache_slots[idx].w0.z = 0u;
+                world_cache_slots[idx].w0.w = 0u;
+            } else {
+                vec2 ba = unpackHalf2x16(world_cache_slots[idx].w0.w);
+                if (!isnan(ba.x) && !isinf(ba.x)) {
+                    world_cache_slots[idx].w0.w = packHalf2x16(vec2(max0(ba.x), 1.0));
+                }
+            }
+            return;
+        }
+    }
+}
+
+// Invalidate all 6 faces of an edited block plus the 6 inward-facing neighbor
+// faces directly adjacent to it (instant 1-frame GI/reflection response on
+// broken blocks, opened doors, or placed/removed torches). When an emitter is
+// broken, also clear radiance on the 1-block ring around it so off-axis faces
+// cannot sustain a stale bounce echo.
+void world_cache_invalidate_neighborhood(ivec3 world_cell, bool emitter_edit) {
+    const ivec3 dirs[6] = ivec3[6](
+        ivec3(-1, 0, 0), ivec3(1, 0, 0),
+        ivec3(0, -1, 0), ivec3(0, 1, 0),
+        ivec3(0, 0, -1), ivec3(0, 0, 1)
+    );
+    int n_faces = 6 + int(world_cache_slots.length() == 0u);
+    for (int f = 0; f < n_faces; ++f) {
+        uint uf = uint(f);
+        world_cache_invalidate_face(world_cell, uf, emitter_edit);
+        world_cache_invalidate_face(world_cell + dirs[f], uf ^ 1u, emitter_edit);
+    }
+    if (emitter_edit) {
+        // Clear all 6 faces across the 3x3x3 neighborhood around a removed/edited
+        // emitter (runs on 1 thread on the edit frame only -> 0 steady-state cost)
+        // so diagonal floor/wall faces cannot sustain a stale bounce echo.
+        int n27 = 27 + int(world_cache_slots.length() == 0u);
+        for (int ci = 0; ci < n27; ++ci) {
+            ivec3 off = ivec3((ci % 3) - 1, ((ci / 3) % 3) - 1, (ci / 9) - 1);
+            if (off == ivec3(0)) {
+                continue;
+            }
+            ivec3 nc = world_cell + off;
+            for (int f = 0; f < n_faces; ++f) {
+                world_cache_invalidate_face(nc, uint(f), true);
+            }
+        }
+    }
+}
 #endif
 
 #endif

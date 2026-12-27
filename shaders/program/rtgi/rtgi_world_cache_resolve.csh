@@ -62,6 +62,10 @@ void main() {
             world_cache_slots[idx].w0 = uvec4(0u);
         } else {
             world_cache_slots[idx].w0.y = stale;
+            // Keep pending world-edit invalidation armed until fresh samples arrive.
+            if (force_reset) {
+                world_cache_slots[idx].w1.w = world_cache_reset_bit;
+            }
         }
     }
 }

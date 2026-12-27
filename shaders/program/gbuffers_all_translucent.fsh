@@ -280,7 +280,8 @@ vec4 draw_nether_portal(vec3 direction_world, float layer_dist) {
 
     vec4 result = vec4(0.0);
 
-    for (uint i = 0; i < step_count; ++i) {
+    uint portal_steps = uint(step_count) + uint(frameCounter < -1);
+    for (uint i = 0u; i < portal_steps; ++i) {
         vec4 col = textureGrad(
             gtexture,
             get_uv_from_local_coord(pos.xy),
@@ -462,12 +463,19 @@ void main() {
             );
             normal = tbn_fixed * normal_tangent;
 
-            // Toksvig sub-pixel normal-variance roughness.
+            // Toksvig sub-pixel normal-variance roughness (aerated vertical
+            // waterfalls carry slightly higher micro-roughness, preventing
+            // harsh grazing sky-mirror blowout on flat side walls).
+            float min_water_rough = vertical_side ? 0.08 : 0.003;
             material.roughness = clamp(
-                sqrt(sqr(0.003) + subpixel_variance * 0.45),
-                0.003,
-                0.09
+                sqrt(sqr(min_water_rough) + subpixel_variance * 0.45),
+                min_water_rough,
+                vertical_side ? 0.16 : 0.09
             );
+            if (vertical_side) {
+                float side_ndotv = abs(dot(flat_normal, direction_world));
+                material.ssr_multiplier *= smoothstep(0.02, 0.28, side_ndotv);
+            }
         }
 #endif
 #endif
@@ -579,7 +587,7 @@ void main() {
     float LoH = LoV * halfway_norm + halfway_norm;
 
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
-    float cloud_shadows = get_cloud_shadows(colortex8, position_scene);
+    float cloud_shadows = get_cloud_shadows_fast(colortex8, position_scene);
 #else
 #define cloud_shadows 1.0
 #endif
@@ -694,6 +702,7 @@ void main() {
             direction_world,
             direction_world * new_tbn,
             light_levels.y,
+            cloud_shadows,
             is_water,
             underwater_tir
         );
@@ -711,6 +720,7 @@ void main() {
     }
 
     vec3 water_transmittance = vec3(1.0);
+    float water_filter_alpha = 0.0;
     if (is_water) {
         float flat_NoV = dot(tbn[2], direction_world);
         if (underwater_tir) {
@@ -729,6 +739,15 @@ void main() {
                     ? length(direction_world.xz)
                     : abs(direction_world.y);
                 water_dist = min(layer_dist, rcp(max(sheet_cos, 0.7)));
+                // Flag thin vertical/underside waterfall curtains with open air
+                // behind them (0.25 < 0.5 glass marker) so c1_blend_layers still
+                // applies behind-air volumetric fog to distant scenery behind it.
+                if (layer_dist > water_dist + 0.5) {
+                    water_filter_alpha = 0.25;
+                }
+                if (abs(tbn[2].y) < 0.01) {
+                    water_fresnel *= smoothstep(0.02, 0.28, abs(flat_NoV));
+                }
             }
             fragment_color = water_absorption_approx(
                 fragment_color,
@@ -761,8 +780,10 @@ void main() {
     if (is_water) {
         refraction_data.xy = split_2x8(normal_tangent.x * 0.5 + 0.5);
         refraction_data.zw = split_2x8(normal_tangent.y * 0.5 + 0.5);
-        // Water RGB Beer-Lambert transmittance (alpha = 0 preserves stained glass marker).
-        glass_filter_data = vec4(water_transmittance, 0.0);
+        // Water RGB Beer-Lambert transmittance (alpha = 0.0 for water volumes,
+        // 0.25 for thin waterfall curtains with air behind them; <= 0.5 preserves
+        // stained-glass marker).
+        glass_filter_data = vec4(water_transmittance, water_filter_alpha);
     }
 #endif
 }

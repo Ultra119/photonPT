@@ -108,7 +108,8 @@ vec2 blocker_search_3d(
     float weight_sum = 0.0;
     float depth_sum_sss = 0.0;
 
-    for (int i = 0; i < step_count; ++i) {
+    int loop_steps = step_count + int(dither < -1.0);
+    for (int i = 0; i < loop_steps; ++i) {
         vec2 disc = vogel_disc_sample(i, step_count, dither * tau) * radius_world;
         vec3 tap_clip = base_clip + disc.x * clip_du + disc.y * clip_dv;
         vec3 tap_screen = distort_shadow_space(tap_clip) * 0.5 + 0.5;
@@ -227,7 +228,8 @@ vec3 shadow_pcf_3d(
     int color_pick = min(int(dither * float(step_count)), step_count - 1);
 #endif
 
-    for (int i = 0; i < step_count; ++i) {
+    int loop_steps = step_count + int(dither < -1.0);
+    for (int i = 0; i < loop_steps; ++i) {
         vec2 disc = vogel_disc_sample(i, step_count, dither * tau) * filter_radius_world;
         vec3 tap_clip = base_clip + disc.x * clip_du + disc.y * clip_dv;
         vec3 tap_screen = distort_shadow_space(tap_clip) * 0.5 + 0.5;

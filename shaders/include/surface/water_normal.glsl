@@ -159,7 +159,8 @@ vec3 get_water_normal_and_roughness(
     float freq = base_freq;
     float amp = amp_norm;
 
-    for (int i = 0; i < octave_count; ++i) {
+    int oct_loop = octave_count + int(frameTimeCounter < -1.0);
+    for (int i = 0; i < oct_loop; ++i) {
         float wavelength = rcp(max(freq * 1.15, 1e-4));
         float lod_weight
             = smoothstep(footprint * 1.25, footprint * 3.5, wavelength);

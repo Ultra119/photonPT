@@ -127,6 +127,7 @@ vec3 draw_distant_water(
                direction_world,
                direction_world * new_tbn,
                light_levels.y,
+               cloud_shadows,
                true
            )
         * fog_visibility;

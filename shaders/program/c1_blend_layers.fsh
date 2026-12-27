@@ -334,9 +334,11 @@ vec3 blend_layers_with_fog(
             + translucent_color.rgb;
     }
 
-    // Apply air/volumetric fog behind translucents (skip when looking into water).
+    // Apply air/volumetric fog behind translucents (skip when looking into a
+    // water volume, but keep behind-air fog on thin vertical waterfall curtains
+    // flagged with glass_filter_data.a ~ 0.25).
 
-    if (is_translucent && !(is_water_surface && isEyeInWater != 1)) {
+    if (is_translucent && !(is_water_surface && isEyeInWater != 1 && glass_filter_data.a < 0.1)) {
 #ifdef VL
         // Exact optical segment (front -> back) from the 3D froxel volume
         vec3 inv_front_t = rcp(max(front_fog_trans, vec3(1e-4)));
@@ -489,7 +491,7 @@ void main() {
 
     vec3 back_fog_trans = fog_transmittance;
     vec3 back_fog_scat = fog_scattering;
-    if (is_translucent && !(is_water_surface && isEyeInWater != 1) && !back_is_hand) {
+    if (is_translucent && !(is_water_surface && isEyeInWater != 1 && glass_filter_data.a < 0.1) && !back_is_hand) {
         float back_linear_z = max0(-back_position_view.z);
         float back_ray_dist = length(back_position_view);
         sample_froxel_fog_with_far(
