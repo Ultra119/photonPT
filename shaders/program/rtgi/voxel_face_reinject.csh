@@ -217,10 +217,12 @@ void main() {
         }
 #ifdef RTGI_EMITTER_SAMPLING
         uint mark_bits = 0u;
+#if INFO >= 4
         if (prev == 0u) {
             ivec3 sub = (voxel_cell >> 2) & 1;
             mark_bits |= 1u << (8u + uint(sub.x | (sub.y << 1) | (sub.z << 2)));
         }
+#endif
         if (emitter_index_member(packed_voxel) && !emitter_index_member(prev)) {
             mark_bits |= 1u;
         }

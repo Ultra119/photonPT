@@ -315,17 +315,20 @@ void voxel_face_cache_deposit(
             return;
         }
 
-        // Existing matching slot: fast-skip if a higher-or-equal rank quad
-        // already won this frame.
+        // Skip if a higher/equal rank quad already won this frame.
         uint cur_state = voxel_face_slots[idx].w1.w;
-        if (cur_state >= desired_state
-            && voxel_face_slots[idx].w0.z == packed_voxel
-            && (packed_shape == 0u || voxel_face_slots[idx].w0.w == packed_shape)) {
+        uint prev_voxel = voxel_face_slots[idx].w0.z;
+        bool same_geom = prev_voxel == packed_voxel
+            && (packed_shape == 0u || voxel_face_slots[idx].w0.w == packed_shape);
+        if (same_geom && cur_state >= desired_state) {
+            return;
+        }
+        if (same_geom && source_prio == 1u && (((voxel_face_slots[idx].w1.z >> 19u) & 3u) == 2u)) {
+            atomicMax(voxel_face_slots[idx].w1.w, desired_state);
             return;
         }
 
         // Update geometry; guard atlas UV writes with atomicMax on quad rank.
-        uint prev_voxel = voxel_face_slots[idx].w0.z;
         voxel_face_slots[idx].w0.y = voxel_face_pack_coord_face(world_cell, face);
         if (packed_voxel > prev_voxel) {
             voxel_face_slots[idx].w0.z = packed_voxel;

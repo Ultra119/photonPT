@@ -232,10 +232,12 @@ void update_rt_voxel_grid(
 #ifdef RTGI_EMITTER_SAMPLING
         if (wrote) {
             uint mark_bits = 0u;
+#if INFO >= 4
             if (previous == 0u) {
                 ivec3 sub = (cell >> 2) & 1;
                 mark_bits |= 1u << (8u + uint(sub.x | (sub.y << 1) | (sub.z << 2)));
             }
+#endif
             if (emitter_index_member(final_data) && !emitter_index_member(previous)) {
                 mark_bits |= 1u;
             }
@@ -248,7 +250,8 @@ void update_rt_voxel_grid(
         }
 #endif
 #ifdef VOXEL_FACE_CACHE_ACTIVE
-        if ((gl_VertexID & 3) == 0 && final_data != 0u) {
+        if ((gl_VertexID & 3) == 0 && final_data != 0u
+            && max_of(abs(cell - (rt_voxel_size >> 1))) <= voxel_face_cache_radius) {
             uint face = voxel_face_from_normal(world_normal);
             vec2 uv_half = abs(tex_coord - mid_tex_coord);
             bool has_uv = mid_tex_coord != vec2(0.0) && all(greaterThan(uv_half, vec2(1e-6)));
@@ -369,9 +372,8 @@ void update_rt_voxel_grid(
         voxel_for_face = max(existing_voxel, packed_data);
 
         uint previous = imageAtomicMax(voxel_img, cell, packed_data);
-#ifdef RTGI_EMITTER_SAMPLING
-        // Bits 8..15 conservatively mark occupied 4x4x4 sub-bricks for 2-level
-        // empty-space DDA skipping.
+#if defined RTGI_EMITTER_SAMPLING && INFO >= 4
+        // Bits 8..15 mark occupied 4x4x4 sub-bricks (screenshot tier).
         if (previous == 0u) {
             ivec3 sub = (cell >> 2) & 1;
             uint mark_bits = 1u << (8u + uint(sub.x | (sub.y << 1) | (sub.z << 2)));
@@ -384,7 +386,8 @@ void update_rt_voxel_grid(
     }
 
 #ifdef VOXEL_FACE_CACHE_ACTIVE
-    if ((gl_VertexID & 3) == 0 && voxel_for_face != 0u) {
+    if ((gl_VertexID & 3) == 0 && voxel_for_face != 0u
+        && max_of(abs(cell - (rt_voxel_size >> 1))) <= voxel_face_cache_radius) {
         uint face = voxel_face_from_normal(world_normal);
         vec2 uv_half = abs(tex_coord - mid_tex_coord);
         bool has_uv = mid_tex_coord != vec2(0.0) && all(greaterThan(uv_half, vec2(1e-6)));
