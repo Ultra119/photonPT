@@ -1,13 +1,13 @@
 <h1 align="center">Photon PT</h1>
 
-<p align="center">A voxel path-traced fork of Photon Shaders for Minecraft (Iris) by <a href="https://github.com/Ultra119">@Ultra119</a></p>
+<p align="center">A Path-Traced fork of Photon Shaders for Minecraft (Iris) by <a href="https://github.com/Ultra119">@Ultra119</a></p>
 
 ![Screenshot](docs/images/image.png)
 
 > Based on [Photon Shaders](https://github.com/sixthsurge/photon) by [SixthSurge](https://github.com/sixthsurge).  
 > Brings real-time path-traced lighting, shadows, reflections, and clouds to Photon while keeping its signature atmosphere and smooth gameplay.
-## Features (Over stock Photon)
 
+## Features (Over stock Photon)
 
 - **Path-Traced Lighting:** Realistic bounce lighting, colored block lights, and natural skylight in caves and interiors
 - **Path-Traced Shadows:** Soft sun & moon shadows, colored light through stained glass, and dynamic cloud shadows
@@ -17,15 +17,20 @@
 
 ## Quality Presets & Recommended GPUs (1080p @ 60 FPS)
 
-| Preset | Best For | Recommended GPU (NVIDIA / AMD / Intel) | VRAM |
-|---|---|---|---|
-| **Low** | Maximum FPS / budget GPUs | GTX 1660 · RX 6500 XT · RTX 3050 · Arc A580 | 4 GB+ |
-| **Medium** | Balanced visuals & FPS | RTX 2060 · RX 6600 · Arc A580 | 4–6 GB |
-| **High** | Everyday gameplay *(default)* | RTX 3060 / 4060 · RX 6600 XT / 7600 · Arc B580 | 6 GB+ |
-| **Ultra** | Maximum gameplay quality | RTX 3060 Ti / 4060 Ti · RX 6700 XT · Arc B580 | 6 GB+ |
-| **Screenshot** | Still shots *(not for gameplay)* | Any 6–8 GB+ GPU *(~10 FPS on RX 6800 XT / RTX 4070)* | 8 GB+ |
+| Preset | Best For | Recommended GPU (NVIDIA / AMD / Intel) |
+|---|---|---|
+| **Low** | Maximum FPS / budget GPUs | GTX 1660 · RX 6500 XT · RTX 3050 · Arc A580 |
+| **Medium** | Balanced visuals & FPS | RTX 2060 · RX 6600 · Arc A580 |
+| **High** | Everyday gameplay *(default)* | RTX 3060 / 4060 · RX 6600 XT / 7600 · Arc B580 |
+| **Ultra** | Maximum gameplay quality | RTX 3060 Ti / 4060 Ti · RX 6700 XT · Arc B580 |
+| **Screenshot** | Still shots *(not for gameplay)* | Any 6–8 GB+ GPU *(~10 FPS on RX 6800 XT / RTX 4070)* |
 
 *Expect ~20–25% lower FPS on OpenGL. For 1440p 60 FPS on `High`/`Ultra`, aim for RTX 4070 / RX 6800 XT / RX 7800 XT or higher.*
+
+*Tips:*
+- *Use **Iris with Vulkan** if available — it's notably faster and smoother than OpenGL on most GPUs.*
+- *On older GPUs (GTX 10-series, RX 400/500), switch to **OpenGL** if you run into Vulkan driver issues.*
+- *Turn on **TAAU** (upscaling) or drop a preset tier for extra FPS on weaker GPUs*
 
 ## Installation
 
@@ -36,13 +41,8 @@
 ## Requirements
 
 - **Loader:** **Iris** only (**OptiFine is not supported**)
-- **Mods supported:** [Distant Horizons](https://modrinth.com/mod/distanthorizons), [Voxy](https://modrinth.com/mod/voxy)
-- **macOS:** Not supported on OpenGL; Vulkan (Iris 26.4+) is untested
-
-*Tips:*
-- *Use **Iris 26.4+ Vulkan** if available — it's notably faster and smoother than OpenGL on most GPUs.*
-- *On older GPUs (GTX 10-series, RX 400/500), switch to **OpenGL** if you run into Vulkan driver issues.*
-- *Turn on **TAAU** (upscaling) or drop a preset tier for extra FPS on weaker GPUs, integrated graphics (e.g. Radeon 780M), or 1440p/4K displays.*
+- **Mods supported:** [Distant Horizons](https://modrinth.com/mod/distanthorizons) (WIP), [Voxy](https://modrinth.com/mod/voxy)
+- **macOS:** Not supported on OpenGL; Vulkan (Iris) is untested
 
 ## Credits & Acknowledgments
 
@@ -65,3 +65,17 @@
 ## License
 
 This fork is distributed under the original Photon Shaders License Agreement. See [LICENSE](LICENSE) for full terms and copyright notice (`Copyright © 2021-2025 Benjamin Stott ("SixthSurge")`).
+
+Photon PT additions and modifications: `Copyright © 2026 Ultra119`. All rights reserved unless otherwise explicitly state
+
+Without explicit written permission from `@Ultra119` (and from SixthSurge where original Photon Shaders code applies), you may not:
+- Redistribute Photon PT, its modified builds, or extracted Photon PT modules on platforms that provide direct or indirect monetary compensation to creators (e.g., Modrinth, CurseForge).
+- Demand money or place access behind a paywall in exchange for Photon PT or derivative works built from it.
+- Repackage, re-upload under another name, or incorporate Photon PT modules into another shaderpack or derivative project under a different license or as your own work.
+
+### Third-Party Code & Assets
+
+Third-party snippets, noise textures, LUTs, and other assets listed in [Credits & Acknowledgments](#credits--acknowledgments) remain the property of their respective authors and are governed by their own licenses and terms.
+
+*Photon PT is provided "AS IS", without warranty of any kind.*
+
