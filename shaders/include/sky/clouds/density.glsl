@@ -232,38 +232,29 @@ float hzd_asperitas_wave(vec2 world_xz, float size) {
 
 // Continuous 3D Cumulonimbus incus + downwind glaciated anvil evaluator (zero discrete staircase
 // taps, zero vertical wall snaps, zero 3D-noise erasure).
-// Supports three distinct monumental archetypes gated on uniform morph flags (0.00 ms when off):
+// Supports two monumental archetypes gated on uniform morph flags (0.00 ms when off):
 //   - Classic Cb incus (D1 / storm): boiling tower + flat fibrous downwind anvil shelf
 //   - Massive whole Cb massif (cb_massive, D2 / 17_cb_anvil_2.jpg): single colossal ~60-deg whole
 //     cloud body with billowing cumulus core merging continuously into a huge vapor-fringed dome
-//   - Supercell mothership (supercell, D5 / 15_supercell_storm.jpg): rotating terraced mesocyclone
-//     calibrated to span <=75% of the sky when viewed directly underneath its center!
-// Shared analytic Cumulonimbus / Massive D2 / Supercell 3D envelope (zero 3D texture fetches).
-// Used by both hzd_cb_incus_coarse (with wind warp & flank tear) and hzd_cb_macro_lwc (smooth
-// zero-Worley macro shadow & distant multiple-scattering fallback).
 float hzd_cb_envelope(
     float along,
     float across,
     float rad,
     float hs,
     float cb_maturity,
-    float supercell,
     float cb_massive,
     vec3 wn,
     vec3 tear_n,
-    bool with_tear,
     out float out_anvil_share,
     out float out_plume_t,
-    out float out_tower_env,
-    out float out_super_twist
+    out float out_tower_env
 ) {
     out_anvil_share = 0.0;
     out_plume_t = 0.0;
     out_tower_env = 0.0;
-    out_super_twist = 0.0;
     vec2 rel = vec2(along - 0.28 * rad * hs, across);
 
-    // Smooth blend between D2 Massive Massif and Classic Cb / Supercell (zero 1-frame snap at 0.5!)
+    // Smooth blend between D2 Massive Massif and Classic Cb (zero 1-frame snap at 0.5!)
     float m_w = smoothstep(0.0, 1.0, cb_massive);
     float m_env = 0.0, m_share = 0.0, m_plume = 0.0, m_tower = 0.0;
     if (m_w > 0.005) {
@@ -291,25 +282,21 @@ float hzd_cb_envelope(
         float x_sh = (x_shift >= 0.0) ? (x_shift / (2.65 * rad)) : (x_shift / (1.85 * rad));
         float wing_w = mix(1.55, 2.20, smoothstep(-0.35, 0.45, x_sh));
         float y_sh = across / (rad * wing_w);
-        float r_sh = length(vec2(x_sh, y_sh))
-            + (with_tear ? (0.26 * wn.z + 0.24 * (tear_n.x - 0.5)) : 0.0);
+        float r_sh = length(vec2(x_sh, y_sh)) + 0.26 * wn.z + 0.24 * (tear_n.x - 0.5);
         m_plume = clamp(r_sh, 0.0, 1.0);
 
         float shelf_horiz = 1.0 - smoothstep(0.22, 1.05, r_sh);
         float shelf_env = 0.0;
         if (shelf_horiz > 0.002) {
             float wing_t = smoothstep(0.18, 0.85, r_sh);
-            float z_bot = mix(0.32, 0.66, wing_t) + (with_tear ? 0.05 * (tear_n.y - 0.5) : 0.0);
-            float z_top = mix(0.95, 0.88, wing_t) + (with_tear ? 0.03 * wn.z : 0.0);
+            float z_bot = mix(0.32, 0.66, wing_t) + 0.05 * (tear_n.y - 0.5);
+            float z_top = mix(0.95, 0.88, wing_t) + 0.03 * wn.z;
             float shelf_v = smoothstep(z_bot, z_bot + 0.11, hs)
                 * smoothstep(z_top + 0.03, z_top - 0.08, hs);
 
-            float flank_break = 1.0;
-            if (with_tear) {
-                float side_zone = smoothstep(0.26, 0.78, r_sh) * smoothstep(0.44, 0.74, hs);
-                float tear_field = 0.58 * tear_n.y + 0.42 * tear_n.z;
-                flank_break = mix(1.0, smoothstep(0.26, 0.68, tear_field), 0.82 * side_zone);
-            }
+            float side_zone = smoothstep(0.26, 0.78, r_sh) * smoothstep(0.44, 0.74, hs);
+            float tear_field = 0.58 * tear_n.y + 0.42 * tear_n.z;
+            float flank_break = mix(1.0, smoothstep(0.26, 0.68, tear_field), 0.82 * side_zone);
             shelf_env = shelf_horiz * shelf_v * flank_break;
         }
 
@@ -324,44 +311,23 @@ float hzd_cb_envelope(
         float r_t_scale = mix(1.42, 0.86, smoothstep(0.05, 0.64, hs));
         r_t_scale = mix(r_t_scale, 0.50, smoothstep(0.76, 0.98, hs));
 
-        float vault_cut = 1.0;
-        if (supercell > 0.01) {
-            float r_rel = length(rel) / rad;
-            float sc_scale = mix(0.84, 1.78, smoothstep(0.06, 0.54, hs));
-            if (with_tear) {
-                float theta = atan(rel.y, rel.x);
-                out_super_twist = supercell * (1.0 - m_w) * 1.85 * exp(-0.42 * r_rel) * (1.0 - 0.50 * hs);
-                float t_band = smoothstep(0.05, 0.14, hs) * (1.0 - smoothstep(0.56, 0.72, hs));
-                float spiral_phase = hs * 22.0 + 1.8 * theta + 2.8 * wn.z;
-                float terrace_step = smoothstep(0.15, 0.85, 0.5 + 0.5 * sin(spiral_phase));
-                sc_scale += 0.26 * (terrace_step - 0.42) * t_band;
-            }
-            sc_scale = mix(sc_scale, 0.84, smoothstep(0.66, 0.98, hs));
-            r_t_scale = mix(r_t_scale, sc_scale, supercell);
-            float vault = smoothstep(0.68, 1.18, r_rel) * (1.0 - smoothstep(0.04, 0.19, hs));
-            vault_cut = 1.0 - 0.72 * supercell * vault;
-        }
-
         float d_tower = length(rel) / (rad * r_t_scale);
-        float tower_radial = (1.0 - smoothstep(0.28, 1.16, d_tower)) * vault_cut;
+        float tower_radial = 1.0 - smoothstep(0.28, 1.16, d_tower);
         float tower_cap = mix(0.46, 0.99, smoothstep(0.0, 0.78, tower_radial));
         float tower_v = smoothstep(0.0, 0.09, hs) * smoothstep(tower_cap + 0.06, tower_cap - 0.14, hs);
         c_tower = tower_radial * tower_v;
 
         float anvil_env = 0.0;
         if (hs > 0.56) {
-            float anv_down = mix(3.15, 2.35, supercell);
-            float anv_up = mix(1.35, 1.75, supercell);
-            float x_anv = (along >= 0.0) ? (along / (anv_down * rad)) : (along / (anv_up * rad));
+            float x_anv = (along >= 0.0) ? (along / (3.15 * rad)) : (along / (1.35 * rad));
             float flare = mix(1.18, 1.66, smoothstep(-0.25, 0.62, x_anv));
             flare = mix(flare, 1.02, smoothstep(0.72, 1.05, x_anv));
-            flare *= mix(1.0, 1.12, supercell);
             float y_anv = across / (rad * flare);
-            float r_anv = length(vec2(x_anv, y_anv)) + (with_tear ? 0.34 * wn.z : 0.0);
+            float r_anv = length(vec2(x_anv, y_anv)) + 0.34 * wn.z;
             c_plume = clamp(r_anv, 0.0, 1.0);
             float anvil_horiz = 1.0 - smoothstep(0.32, 1.06, r_anv);
             if (anvil_horiz > 0.002) {
-                float z_bot = mix(0.60, 0.78, smoothstep(0.12, 0.94, c_plume)) + (with_tear ? 0.045 * wn.z : 0.0);
+                float z_bot = mix(0.60, 0.78, smoothstep(0.12, 0.94, c_plume)) + 0.045 * wn.z;
                 float z_top = mix(0.95, 0.89, smoothstep(0.25, 1.00, c_plume));
                 float anvil_v = smoothstep(z_bot, z_bot + 0.11, hs)
                               * smoothstep(z_top + 0.03, z_top - 0.09, hs);
@@ -388,7 +354,6 @@ float hzd_cb_incus_coarse(
     float max_depth,
     float anvil,
     float size,
-    float supercell,
     float cb_massive,
     vec2 macro_warp,
     out float out_anvil_share,
@@ -410,7 +375,6 @@ float hzd_cb_incus_coarse(
     vec3 wn = textureLod(noisetex, adv / (56000.0 * size) + vec2(0.19, 0.73), 0.0).rga - 0.5;
 
     vec2 wd = clouds_wind_dir;
-    vec2 sd = vec2(wd.y, -wd.x);
     float rad = max(cb.z, 1000.0);
     float along = cb.x + 3800.0 * size * wn.x;
     float across = cb.y + 3800.0 * size * wn.y;
@@ -424,17 +388,16 @@ float hzd_cb_incus_coarse(
     }
 
     float cb_maturity = smoothstep(0.02, 0.28, anvil) * cb.w;
-    float anvil_share, plume_t, tower_env, super_twist;
+    float anvil_share, plume_t, tower_env;
     float cb_env = hzd_cb_envelope(
-        along, across, rad, hs, cb_maturity, supercell, cb_massive, wn, tear_n, true,
-        anvil_share, plume_t, tower_env, super_twist
+        along, across, rad, hs, cb_maturity, cb_massive, wn, tear_n,
+        anvil_share, plume_t, tower_env
     );
     if (cb_env <= 0.005) return 0.0;
 
     out_anvil_share = anvil_share;
     out_plume_t = plume_t;
     out_tower_w = clamp(tower_env * cb_maturity, 0.0, 1.0);
-    vec2 rel = vec2(along - 0.28 * rad * hs, across);
 
     // Sample full-contrast 3D HZD Perlin-Worley (NEVER flattened to a constant!):
     // Anti-tiling dual-scale non-periodic warp (wn + macro_warp, 0 extra fetches) breaks
@@ -442,13 +405,6 @@ float hzd_cb_incus_coarse(
     float upward = 0.10 * length(drift);
     vec2 q_xz = world_xz - wd * (hs * 520.0) - drift
         + wn.yx * (2400.0 * size) + 0.55 * macro_warp;
-    if (super_twist > 0.005) {
-        float c_tw = cos(super_twist);
-        float s_tw = sin(super_twist);
-        vec2 rot_rel = vec2(c_tw * rel.x - s_tw * rel.y, s_tw * rel.x + c_tw * rel.y);
-        vec2 d_rel = rot_rel - rel;
-        q_xz += wd * d_rel.x + sd * d_rel.y;
-    }
     float stretch = mix(1.0, mix(2.15, 2.35, cb_massive), anvil_share);
     vec2 q_stretch = q_xz - wd * (dot(q_xz, wd) * (1.0 - 1.0 / stretch));
     float q_y = (h_m - upward + wn.z * (680.0 * size)) * mix(1.0, mix(1.30, 1.55, cb_massive), anvil_share);
@@ -588,7 +544,6 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
     vec4 morph_3d = clouds_unpack_morph_3d(clouds_params);
     float asperitas = morph_3d.x;
     float cb_massive = morph_3d.y;
-    float supercell = morph_3d.z;
     float fractus_boost = clamp(
         morph_3d.w * CLOUDS_FRACTUS_STRENGTH + max0(CLOUDS_FRACTUS_STRENGTH - 1.0) * 0.45,
         0.0, 1.8
@@ -618,7 +573,7 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
         P = hzd_coarse_eval(world_xz, h_m, bottom_m, top_m, cov_eff, n, table_cu, size, ray_dist, A, h);
     }
 
-    // Sparse isolated Cumulonimbus incus / Massive 60-deg D2 cloud / Rotating Supercell mothership
+    // Sparse isolated Cumulonimbus incus / Massive 60-deg D2 cloud
     float anvil = (cb_cache.w != 0.0) ? clouds_params.convection.y : 0.0;
     float anvil_band = 0.0;
     float anvil_plume_t = 0.0;
@@ -633,7 +588,7 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
             vec4 cb_A;
             float P_cb = hzd_cb_incus_coarse(
                 world_xz, cb, h_m, n.min_h * layer_span, max_depth, anvil, size,
-                supercell, cb_massive, n.warp_xz, a_share, p_t, t_w, cb_A
+                cb_massive, n.warp_xz, a_share, p_t, t_w, cb_A
             );
             if (P_cb > 0.004) {
                 float cb_bot = n.min_h * layer_span;

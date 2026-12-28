@@ -79,7 +79,7 @@ float cf_worley2(vec2 p, uint salt) {
     return sqrt(best);
 }
 
-// Sparse solo Cumulonimbus / Supercell lookup (124 km constant rotated jittered grid, 2x2 exact).
+// Sparse solo Cumulonimbus lookup (124 km constant rotated jittered grid, 2x2 exact).
 // Places 1 monumental titan at ~20-77 km median 51 km while pushing neighbors to ~90-124 km
 // (no repeating row of clones, zero 2x2 boundary clipping up to 84 km, zero phase shear).
 // extra_pad_m expands the bounding box for ray/sun-ray hoisting (0.0 for exact evaluation).
@@ -96,14 +96,13 @@ vec4 clouds_storm_cell_padded(vec2 world_xz, float anvil, float size, float extr
     vec2 wd_r = cb_rot * clouds_wind_dir;
     vec2 sd_r = cb_rot * vec2(clouds_wind_dir.y, -clouds_wind_dir.x);
     vec4 morph_3d = clouds_unpack_morph_3d(clouds_params);
-    float w_sc = morph_3d.z;
-    float w_cbm = morph_3d.y * (1.0 - w_sc);
-    float w_std = max0(1.0 - w_sc - w_cbm);
-    float max_r = w_std * mix(0.65, 0.94, clamp01(anvil)) + (w_sc + w_cbm) * 0.94;
+    float w_cbm = morph_3d.y;
+    float w_std = 1.0 - w_cbm;
+    float max_r = mix(mix(0.65, 0.94, clamp01(anvil)), 0.94, w_cbm);
     float warp_pad = (3800.0 + 700.0 * w_cbm) * size + extra_pad_m;
-    float along_lo_k = w_std * 1.85 + w_sc * 2.25 + w_cbm * 2.35;
-    float along_hi_k = w_std * 3.65 + w_sc * 2.95 + w_cbm * 4.25;
-    float across_hi_k = w_std * 2.15 + w_sc * 2.45 + w_cbm * 2.85;
+    float along_lo_k = mix(1.85, 2.35, w_cbm);
+    float along_hi_k = mix(3.65, 4.25, w_cbm);
+    float across_hi_k = mix(2.15, 2.85, w_cbm);
 
     vec4 best = vec4(0.0);
     float best_d2 = 1e9;
@@ -120,9 +119,8 @@ vec4 clouds_storm_cell_padded(vec2 world_xz, float anvil, float size, float extr
         float r_u = float(h0 >> 16u) * (1.0 / 65535.0);
         // Isolated Cb keeps its calibrated footprint; D2 Massive Cb is ~35% wider horizontally.
         float rad_std = mix(6800.0, 9600.0, r_u);
-        float rad_sc  = mix(8400.0, 10600.0, r_u);
         float rad_cbm = mix(11800.0, 14800.0, r_u);
-        float rad = (w_std * rad_std + w_sc * rad_sc + w_cbm * rad_cbm) * size;
+        float rad = (w_std * rad_std + w_cbm * rad_cbm) * size;
 
         float along = dot(dr, wd_r);
         float across = dot(dr, sd_r);
@@ -163,13 +161,11 @@ vec4 clouds_storm_cell_from_cache(vec2 world_xz, vec4 cb_cache, float size) {
     float across = dot(world_xz, sd) - cb_cache.y;
     float rad = cb_cache.z;
     vec4 morph_3d = clouds_unpack_morph_3d(clouds_params);
-    float w_sc = morph_3d.z;
-    float w_cbm = morph_3d.y * (1.0 - w_sc);
-    float w_std = max0(1.0 - w_sc - w_cbm);
+    float w_cbm = morph_3d.y;
     float warp_pad = (3800.0 + 700.0 * w_cbm) * size;
-    float along_lo_k = w_std * 1.85 + w_sc * 2.25 + w_cbm * 2.35;
-    float along_hi_k = w_std * 3.65 + w_sc * 2.95 + w_cbm * 4.25;
-    float across_hi_k = w_std * 2.15 + w_sc * 2.45 + w_cbm * 2.85;
+    float along_lo_k = mix(1.85, 2.35, w_cbm);
+    float along_hi_k = mix(3.65, 4.25, w_cbm);
+    float across_hi_k = mix(2.15, 2.85, w_cbm);
     if (along < -(along_lo_k * rad + warp_pad) || along > (along_hi_k * rad + warp_pad)
         || abs(across) > (across_hi_k * rad + warp_pad)) {
         return vec4(0.0);
@@ -412,7 +408,6 @@ vec2 clouds_world_weather_field(vec2 pos) {
     float rain_open = clouds_unpack_optics_detail(clouds_params).w;
     vec4 morph_3d = clouds_unpack_morph_3d(clouds_params);
     float asperitas = morph_3d.x;
-    float supercell = morph_3d.z;
     float cov_slider_bias = (CLOUDS_VOLUMETRIC_COVERAGE - 1.0) * 0.45;
 
     float footprint = hzd_ndf.x;
@@ -560,25 +555,12 @@ vec2 clouds_world_weather_field(vec2 pos) {
     }
 
     // Solid gap-free nimbostratus floor under active rain (overcast / storm / thunder Cb),
-    // broken convective showers (rain_open > 0, supercell == 0) preserve dramatic sunlit breaks,
-    // and Supercell carves a realistic local inflow notch around the rotating mesocyclone while
-    // keeping dense ominous storm clouds across the outer periphery (no sunny sky around thunder!).
+    // while broken convective showers (rain_open > 0) preserve dramatic sunlit breaks.
     if (rainStrength > 0.01) {
         float rain_w = smoothstep(0.15, 0.85, rainStrength);
         float solid_cov = 0.78 + 0.20 * coverage;
         float shower_cov = clamp01(0.16 + 0.88 * coverage);
-        float target_cov = mix(solid_cov, shower_cov, rain_open * (1.0 - supercell));
-        if (supercell > 0.01) {
-            float sc_notch = 0.0;
-            vec4 sc_cell = clouds_storm_cell(pos, anvil, size);
-            if (sc_cell.w > 0.005) {
-                float sc_r = length(sc_cell.xy) / max(sc_cell.z, 1.0);
-                // Local RFD inflow slot around the mothership collar (1.1..2.8 rad)
-                sc_notch = smoothstep(0.95, 1.55, sc_r) * (1.0 - smoothstep(2.40, 3.30, sc_r)) * sc_cell.w;
-            }
-            float sc_cov = mix(0.80 + 0.16 * coverage, 0.34 + 0.28 * coverage, sc_notch);
-            target_cov = mix(target_cov, sc_cov, supercell);
-        }
+        float target_cov = mix(solid_cov, shower_cov, rain_open);
         coverage = mix(coverage, target_cov, rain_w);
     }
 

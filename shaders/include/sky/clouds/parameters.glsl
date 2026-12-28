@@ -18,7 +18,7 @@ struct CloudsParameters {
     vec4 organization;
     // x: extinction_coeff,
     // y: packed optics_detail (detail_type, erosion_str, reserved, rain_open),
-    // z: packed morph_3d (asperitas, cb_massive, supercell, fractus_boost),
+    // z: packed morph_3d (asperitas, cb_massive, reserved/TODO supercell, fractus_boost),
     // w: detail_slider (CLOUDS_VOLUMETRIC_DETAIL_STRENGTH)
     vec4 optics;
     // x: cirrus_amount, y: cirrocumulus_amount, z: noctilucent_amount, w: crepuscular_rays_amount
@@ -72,14 +72,14 @@ vec4 clouds_unpack_mid_wave(CloudsParameters p) { return unpack_cloud_morph(p.or
 //   x: detail_type [0..1] (0 = wispy, 1 = billowy cauliflower)
 //   y: erosion_str [0..1] (Nubis^3 erosion weight anchor; 0.72 baseline)
 //   z: reserved
-//   w: rain_open   [0..1] (preserves sunlit breaks during rain/supercell)
+//   w: rain_open   [0..1] (preserves sunlit breaks during convective showers)
 vec4 clouds_unpack_optics_detail(CloudsParameters p) { return unpack_cloud_morph(p.optics.y); }
 
 // Decoded native 3D morphology controls (optics.z):
 //   x: asperitas     [0..1] (turbulent ocean-wave underside base relief)
 //   y: cb_massive    [0..1] (colossal single ~60-deg vapor-fringed Cb massif, D2)
-//   z: supercell     [0..1] (terraced rotating mothership mesocyclone, D5)
-//   w: fractus_boost [0..1] (extra ragged fair-weather / shower fractus wisps)
+//   z: reserved      [0..1] (TODO: supercell archetype)
+//   w: fractus_boost [0..1] (extra ragged fair-weather / shower edge erosion)
 vec4 clouds_unpack_morph_3d(CloudsParameters p) { return unpack_cloud_morph(p.optics.z); }
 
 #endif // INCLUDE_SKY_CLOUDS_PARAMETERS

@@ -317,12 +317,11 @@ CloudProfile get_cloud_profile(Weather weather) {
     }
 
     float storm_pick = clouds_day_hash(worldDay, 0xB5297A4Du);
-    if (storm_pick < 0.65) {
+    // TODO: re-enable profile_supercell branch once supercell archetype is redesigned
+    if (storm_pick < 0.72) {
         storm_target = profile_storm;
-    } else if (storm_pick < 0.85) {
-        storm_target = profile_cumulonimbus;
     } else {
-        storm_target = profile_supercell;
+        storm_target = profile_cumulonimbus;
     }
 #endif
 
@@ -370,14 +369,13 @@ CloudsParameters get_clouds_parameters() {
     float rain_open = clamp01(profile.high_style.y);
     float asperitas = clamp01(profile.morph.x);
     float cb_massive = clamp01(profile.morph.y);
-    float supercell = clamp01(profile.morph.z);
     float fractus_boost = clamp01(profile.fractus_boost);
 
     // Rain and strong thunderstorms form continuous fronts without clear-sky spatial holes
     // (except broken convective showers which preserve sunlit breaks); dry solo Cb days
     // preserve their surrounding 52 km convective cumulus zones via profile.spatial_mix.
     float wet_lock = smoothstep(
-        0.0, 0.35, max(rainStrength * (1.0 - 0.65 * rain_open * (1.0 - supercell)), clouds_thunder_strength())
+        0.0, 0.35, max(rainStrength * (1.0 - 0.65 * rain_open), clouds_thunder_strength())
     );
     float spatial_mix = clamp01(profile.spatial_mix * CLOUDS_SPATIAL_VARIETY) * (1.0 - wet_lock);
 
@@ -440,11 +438,11 @@ CloudsParameters get_clouds_parameters() {
         pack_cloud_morph(vec4(profile.mid.x, profile.mid.y, streets_a3, undulatus_b2))
     );
     // optics: x=extinction, y=packed(detail_type, erosion_str, 0.0, rain_open),
-    //         z=packed(asperitas, cb_massive, supercell, fractus_boost), w=detail_slider
+    //         z=packed(asperitas, cb_massive, 0.0 /* TODO: supercell */, fractus_boost), w=detail_slider
     params.optics = vec4(
         extinction,
         pack_cloud_morph(vec4(detail_type, erosion_str, 0.0, rain_open)),
-        pack_cloud_morph(vec4(asperitas, cb_massive, supercell, fractus_boost)),
+        pack_cloud_morph(vec4(asperitas, cb_massive, 0.0, fractus_boost)),
         CLOUDS_VOLUMETRIC_DETAIL_STRENGTH
     );
     params.high_and_rays = vec4(

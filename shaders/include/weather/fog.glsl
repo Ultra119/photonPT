@@ -22,10 +22,7 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
     float cloud_veil = clamp01(cloud_profile.cirrus_veil);
     float cloud_rain_open = clamp01(cloud_profile.high_style.y);
     float cloud_storm = clamp01(
-        max(
-            max(cloud_profile.morph.x, cloud_profile.morph.y),
-            max(cloud_profile.morph.z, 0.65 * cloud_anvil)
-        )
+        max(max(cloud_profile.morph.x, cloud_profile.morph.y), 0.65 * cloud_anvil)
     );
 
     float thunder = clouds_thunder_strength();

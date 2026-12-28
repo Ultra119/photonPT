@@ -24,7 +24,7 @@
 //   custom       : x=streets_a3 [0..1], y=undulatus_b2 [0..1]
 //   spatial_mix  : mesoscale ~24 km spatial weather cell strength [0..1]
 //   high_style   : x=cirrus_uncinus [0..1] (0 = wind-driven default), y=rain_open [0..1] (sunlit shower breaks)
-//   morph        : x=asperitas [0..1], y=cb_massive [0..1], z=supercell [0..1], w=reserved
+//   morph        : x=asperitas [0..1], y=cb_massive [0..1], z=reserved (TODO: supercell), w=reserved
 //   fractus_boost: extra fair-weather / shower ragged fractus strength [0..1]
 struct CloudProfile {
     vec4 low;
@@ -441,7 +441,7 @@ const CloudProfile profile_showers = CloudProfile(
     0.65
 );
 
-// Day 30 anchor: D5 Supercell — giant terraced rotating mothership mesocyclone (<=75% sky from center)
+// TODO: Supercell archetype removed for now — placeholder stub mirroring severe Cb storm.
 const CloudProfile profile_supercell = CloudProfile(
     vec4(0.18, 0.44, 0.24, 0.98),
     vec4(3500.0, 1.80, 0.82, 0.64),
@@ -455,7 +455,7 @@ const CloudProfile profile_supercell = CloudProfile(
     vec2(0.00, 0.00),
     0.00,
     vec2(0.00, 1.00),
-    vec4(0.00, 0.00, 1.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00), // TODO: restore morph.z when supercell is redesigned
     0.00
 );
 
