@@ -98,9 +98,9 @@ vec3 pt_refl_sun_visibility(vec3 hit_scene) {
         ivec2 shadow_size = textureSize(shadowtex0, 0);
         ivec2 shadow_texel = clamp(ivec2(screen.xy * vec2(shadow_size)), ivec2(0), shadow_size - 1);
         if (texelFetch(shadowtex0, shadow_texel, 0).x < screen.z - depth_bias) {
-            vec3 sc = texelFetch(shadowcolor0, shadow_texel, 0).rgb * 4.0;
-            if (max_of(sc) > eps) {
-                tint = clamp(sc, vec3(0.0), vec3(1.0));
+            vec4 sc4 = texelFetch(shadowcolor0, shadow_texel, 0);
+            if (sc4.a < 0.5 && max_of(sc4.rgb) > eps) {
+                tint = clamp(sc4.rgb * 4.0, vec3(0.0), vec3(1.0));
             }
         }
 #endif

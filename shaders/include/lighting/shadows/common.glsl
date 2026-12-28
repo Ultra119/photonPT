@@ -1,6 +1,9 @@
 #if !defined INCLUDE_LIGHTING_SHADOWS_COMMON
 #define INCLUDE_LIGHTING_SHADOWS_COMMON
 
+const int shadow_map_res = int(float(shadowMapResolution) * MC_SHADOW_QUALITY);
+const float shadow_map_pixel_size = rcp(float(shadow_map_res));
+
 // Fade from close shadows (shadow maps) to distant shadows (lightmap or SSRT)
 float get_shadow_distance_fade(vec3 scene_pos, vec3 shadow_screen_pos) {
     float effective_shadow_distance = min(shadowDistance, far);
