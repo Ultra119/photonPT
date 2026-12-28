@@ -140,8 +140,15 @@ vec4 cloud_horizon_incident_fallback(
 
     float cos_t = dot(dir, light) * inversesqrt(max(dot(dir, dir), 1e-4));
     const float g = 0.45;
-    float ms_phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.10), 1.5);
-    float tau_sim = sun_tau * (cloud_scatter_transport_scale * 0.80);
+    float fwd_phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.10), 1.5);
+    // Physical diffusive backscatter reflection on front-lit cloud walls (sun behind camera,
+    // cos_t < 0): prevents forward-only HG(+0.45) from collapsing to 0.27 and turning sunlit
+    // distant clouds dark grey-blue beyond the 20 km coarse radiance cache.
+    float back_refl = 0.72 + 0.42 * max0(-cos_t);
+    float ms_phase = max(fwd_phase, back_refl);
+
+    float tau_c = min(sun_tau, 8.5);
+    float tau_sim = tau_c * (cloud_scatter_transport_scale * 0.80);
     float low_ord = exp(-0.46 * tau_sim) * ms_phase;
     float high_ord = 0.36 * exp(-0.16 * tau_sim) + 0.64 * mix(0.52, 0.96, pow(hf, 0.55));
     float mu_s = max0(light.y);
@@ -150,10 +157,10 @@ vec4 cloud_horizon_incident_fallback(
     float multi_fb = 1.28 * mix(0.58, 1.00, pow(hf, 0.75)) * mix(high_ord, low_ord, fwd_mix) * sun_elev;
 
     float light_above = smoothstep(-0.02, 0.08, light.y);
-    float sun_open = mix(1.0, exp(-0.28 * sun_tau), light_above);
-    float confined = max(overcast, (1.0 - sun_open) * 0.65);
-    float w_zen = mix(0.50, 0.86, confined);
-    float f_fwd = clamp01(mix(0.18, 0.92, view_solar_side) * mix(0.55, 1.0, sun_open));
+    float sun_open = mix(1.0, exp(-0.24 * tau_c), light_above);
+    float confined = max(overcast, (1.0 - sun_open) * 0.55);
+    float w_zen = mix(0.48, 0.84, confined);
+    float f_fwd = clamp01(mix(0.22, 0.92, view_solar_side) * mix(0.55, 1.0, sun_open));
     float w_h = 1.0 - w_zen;
     return vec4(multi_fb, sky_total * w_zen, sky_total * w_h * f_fwd, sky_total * w_h * (1.0 - f_fwd));
 }
@@ -208,7 +215,8 @@ float cloud_sun_depth(
     float j_w = mix(1.0, 0.0, far_sun);
     float far_jw = 0.75 * (1.0 - far_sun);
     float inv_ext = 1.0 / max(ext_eff, 1e-4);
-    float max_depth = ((cam_dist < 20000.0) ? 6.5 : 8.5) * inv_ext;
+    float max_tau = (cam_dist < 20000.0) ? 6.5 : 8.5;
+    float max_depth = max_tau * inv_ext;
 
     for (int i = 0; i < total_taps && depth < max_depth; ++i) {
         bool is_near = i < count;
@@ -226,7 +234,7 @@ float cloud_sun_depth(
             j_w *= 0.64;
         }
     }
-    return depth * ext_eff;
+    return min(depth * ext_eff, max_tau);
 }
 
 #if !defined PROGRAM_DEFERRED0
@@ -427,7 +435,7 @@ void cloud_pt_sample_cache(
         if (ff.a > 1e-5) {
             float inv_a = 1.0 / ff.a;
             float sun_d = dot(dir_b.xzy, fm.xyz) * inv_a;
-            f_sun = max0(ff.y * inv_a + sun_d * 0.72);
+            f_sun = max0(ff.y * inv_a + sun_d * ((sun_d >= 0.0) ? 0.72 : 0.22));
             vec3 sky_raw = max0(vec3(ff.z, f_sh.x, f_sh.y) * inv_a);
             float sky_sum = sky_raw.x + sky_raw.y + sky_raw.z;
             float sky_aniso = clamp(sky_sum + dir_b.y * fm.w * inv_a, 0.0, 1.0);
@@ -461,7 +469,7 @@ void cloud_pt_sample_cache(
         if (cf.a > 1e-5) {
             float inv_a = 1.0 / cf.a;
             float sun_d = dot(dir_b.xzy, cm.xyz) * inv_a;
-            c_sun = max0(cf.y * inv_a + sun_d * 0.72);
+            c_sun = max0(cf.y * inv_a + sun_d * ((sun_d >= 0.0) ? 0.72 : 0.22));
             vec3 sky_raw = max0(vec3(cf.z, c_sh.x, c_sh.y) * inv_a);
             float sky_sum = sky_raw.x + sky_raw.y + sky_raw.z;
             float sky_aniso = clamp(sky_sum + dir_b.y * cm.w * inv_a, 0.0, 1.0);
