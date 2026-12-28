@@ -122,12 +122,14 @@ bool gather_shadow_history(
     out vec3 hist_shadow,
     out float hist_sss,
     out float hist_m2,
-    out float hist_age
+    out float hist_age,
+    out float hist_penumbra
 ) {
     hist_shadow = vec3(0.0);
     hist_sss = 0.0;
     hist_m2 = 0.0;
     hist_age = 0.0;
+    hist_penumbra = 0.0;
 
     if (world_age_changed) {
         return false;
@@ -203,6 +205,7 @@ bool gather_shadow_history(
             hist_sss += w * h.sss_depth;
             hist_m2 += w * h.m2;
             hist_age += w * h.age;
+            hist_penumbra += w * h.penumbra_world;
             w_sum += w;
         }
     }
@@ -216,6 +219,7 @@ bool gather_shadow_history(
     hist_sss *= inv_w;
     hist_m2 *= inv_w;
     hist_age *= inv_w;
+    hist_penumbra *= inv_w;
     return true;
 }
 
@@ -276,11 +280,14 @@ void main() {
                 float sss_depth_distant = 0.0;
 
 #if INFO >= 3
-                const int blocker_steps = 5;
-                const int pcf_steps = 6;
-#else
                 const int blocker_steps = 4;
                 const int pcf_steps = 4;
+#elif INFO == 2
+                const int blocker_steps = 4;
+                const int pcf_steps = 3;
+#else
+                const int blocker_steps = 3;
+                const int pcf_steps = 3;
 #endif
                 vec3 shadow_near = get_filtered_shadows_core(
                     position_scene,
@@ -295,13 +302,6 @@ void main() {
                     sss_depth_near,
                     penumbra_world
                 );
-#ifdef WORLD_OVERWORLD
-                if (surface.kind == rtgi_world && shadow_distance_fade < 1.0) {
-                    shadow_near = resolve_cave_shadow(
-                        shadow_near, position_scene, flat_normal, light_levels.y
-                    );
-                }
-#endif
 
                 float shadow_distant = 0.0;
                 if (shadow_distance_fade >= eps && (NoL_flat > 1e-3 || has_sss)) {
@@ -349,10 +349,25 @@ void main() {
 
 #if INFO >= 1
                 if (NoL_flat > 1e-3 && max_of(raw_shadow) > eps && !is_hand
-                    && !is_lod && shadow_distance_fade < 1.0) {
+                    && !is_lod && shadow_distance_fade < 1.0
+                    && (linear_z <= 12.0 || !shadow_material_is_thin_plant(material_mask))) {
                     vec3 flat_normal_view = mat3(gbufferModelView) * flat_normal;
                     raw_shadow *= get_contact_shadow_dithered(
                         position_view, flat_normal_view, stbn.a
+                    );
+                }
+#endif
+#ifdef WORLD_OVERWORLD
+                // Single unified voxel visibility call site (0 SGPR spills):
+                // full cave check when skylight < 2/15, or short 1.25-block
+                // solid contact seal on lit non-foliage surfaces (never hits
+                // distant occluders or foliage, seals wall-floor creases even
+                // under wide cloud-scattered penumbras).
+                if (surface.kind == rtgi_world && shadow_distance_fade < 1.0
+                    && max_of(raw_shadow) > eps) {
+                    float contact_reach = (!has_sss && NoL_flat > 1e-3) ? 1.25 : 0.0;
+                    raw_shadow = resolve_cave_shadow(
+                        raw_shadow, position_scene, flat_normal, light_levels.y, contact_reach
                     );
                 }
 #endif
@@ -370,14 +385,14 @@ void main() {
 
     int bank = frameCounter & 1;
     if (!is_terrain) {
-        shadow_store_history(texel, full_size, bank, vec3(1.0), 0.0, 1.0, 0.0, 0.0, 0.0);
+        shadow_store_history(texel, full_size, bank, vec3(1.0), 0.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         return;
     }
 
     if (is_hand) {
         float l = shadow_luma(raw_shadow);
         shadow_store_history(
-            texel, full_size, bank, raw_shadow, raw_sss_depth, l * l, 1.0, linear_z, normal_code
+            texel, full_size, bank, raw_shadow, raw_sss_depth, l * l, 1.0, 0.0, linear_z, normal_code
         );
         return;
     }
@@ -392,9 +407,16 @@ void main() {
     float n_count = 0.0;
 
     for (int dy = -1; dy <= 1; ++dy) {
+        int py = local_id.y + dy;
+        if (py < 0 || py > 3) {
+            continue;
+        }
         for (int dx = -1; dx <= 1; ++dx) {
-            ivec2 p = clamp(local_id + ivec2(dx, dy), ivec2(0), ivec2(7, 3));
-            vec4 s = tile_raw[p.y][p.x];
+            int px = local_id.x + dx;
+            if (px < 0 || px > 7) {
+                continue;
+            }
+            vec4 s = tile_raw[py][px];
             if (s.a > 0.5) {
                 m1_rgb += s.rgb;
                 m2_rgb += s.rgb * s.rgb;
@@ -407,14 +429,16 @@ void main() {
     }
 
     float inv_n = rcp(max(n_count, 1.0));
+    float bessel = n_count > 1.5 ? n_count * rcp(n_count - 1.0) : 1.0;
     vec3 mean_rgb = m1_rgb * inv_n;
-    vec3 sigma_rgb = sqrt(max0(m2_rgb * inv_n - mean_rgb * mean_rgb));
-    float spatial_var = max0(m2_l * inv_n - sqr(m1_l * inv_n));
+    vec3 sigma_rgb = sqrt(max0(m2_rgb * inv_n - mean_rgb * mean_rgb) * bessel);
+    float spatial_var = max0(m2_l * inv_n - sqr(m1_l * inv_n)) * bessel;
 
     vec3 hist_shadow;
     float hist_sss;
     float hist_m2;
     float hist_age;
+    float hist_penumbra;
     bool has_history = gather_shadow_history(
         full_size,
         full_active,
@@ -424,37 +448,44 @@ void main() {
         hist_shadow,
         hist_sss,
         hist_m2,
-        hist_age
+        hist_age,
+        hist_penumbra
     );
 
     float raw_l = shadow_luma(raw_shadow);
     vec3 accum_shadow = raw_shadow;
     float accum_sss = raw_sss_depth;
     float accum_m2 = raw_l * raw_l + spatial_var;
+    float accum_penumbra = penumbra_world;
     float new_age = 1.0;
 
     if (has_history) {
         // Tighter clamping on sharp shadows stops moving-door/mob ghosting in
-        // 1 frame; wider clamping in soft penumbras lets 4-tap STBN converge.
-        float clamp_k = mix(1.35, 2.25, smoothstep(0.015, 0.12, penumbra_world));
+        // 1 frame; wider clamping and deeper history in soft scattered penumbras
+        // let 3-4 tap 3D STBN converge smoothly along light-beam edges.
+        float penumbra_soft = smoothstep(0.015, 0.22, max(penumbra_world, hist_penumbra));
+        float clamp_k = mix(1.35, 2.75, penumbra_soft);
         vec3 clamp_min = max0(mean_rgb - clamp_k * sigma_rgb);
         vec3 clamp_max = mean_rgb + clamp_k * sigma_rgb;
         vec3 clamped_hist = clamp(hist_shadow, clamp_min, clamp_max);
 
         float clamp_delta = max_of(abs(hist_shadow - clamped_hist));
-        if (clamp_delta > 0.15) {
-            hist_age = min(hist_age, 2.0);
+        float reset_thresh = mix(0.15, 0.35, penumbra_soft);
+        if (clamp_delta > reset_thresh) {
+            hist_age = min(hist_age, mix(2.0, 4.0, penumbra_soft));
         }
 
         // Keep animated underwater caustics crisp by capping temporal lag when
         // caustic brightening (> 1.05) is present.
-        float max_age = max_of(raw_shadow) > 1.05 ? 2.0 : shadow_denoise_max_age;
+        float soft_max_age = mix(shadow_denoise_max_age, 20.0, penumbra_soft);
+        float max_age = max_of(raw_shadow) > 1.05 ? 2.0 : soft_max_age;
         new_age = min(hist_age + 1.0, max_age);
         float alpha = rcp(new_age);
 
         accum_shadow = mix(clamped_hist, raw_shadow, alpha);
         accum_sss = mix(hist_sss, raw_sss_depth, alpha);
         accum_m2 = mix(hist_m2, raw_l * raw_l, alpha);
+        accum_penumbra = mix(hist_penumbra, penumbra_world, max(alpha, 0.15));
 
         // Seed spatial variance on young disoccluded pixels so the spatial
         // filter cleans frame-1 edges without waiting for temporal build-up.
@@ -474,6 +505,7 @@ void main() {
         accum_sss,
         accum_m2,
         new_age,
+        accum_penumbra,
         linear_z,
         normal_code
     );

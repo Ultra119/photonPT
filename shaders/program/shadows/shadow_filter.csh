@@ -73,15 +73,23 @@ void main() {
 #endif
     } else {
         center_hist.age = 0.0;
+        center_hist.penumbra_world = 0.0;
         center_hist.linear_z = 0.0;
         center_hist.normal_code = 0.0;
         center_hist.sss_depth = 0.0;
     }
 
+    float pixel_footprint = max(
+        center_hist.linear_z * 2.0 * abs(gbufferProjectionInverse[1].y)
+            / float(max(full_active.y, 1)),
+        0.005
+    );
+    float penumbra_px = center_hist.penumbra_world * rcp(pixel_footprint);
+
     bool needs_filter = in_active
         && center_hist.age > 0.0
         && center_hist.linear_z > 0.0
-        && center_var >= 1e-4;
+        && (center_var >= 1e-4 || penumbra_px >= 1.25);
 
 #if SHADOW_FILTER_PASS == 2
     ivec2 local_id = ivec2(gl_LocalInvocationID.xy);
@@ -163,24 +171,25 @@ void main() {
     vec3 center_view = shadow_filter_view_pos(texel, full_size, jitter, center_hist.linear_z);
 
 #if SHADOW_FILTER_PASS == 1
-    const int stride = 3;
+    int stride = clamp(int(round(0.35 * penumbra_px)), 2, 6);
     const float phi_luma = 4.0;
 #else
     const int stride = 1;
-    const float phi_luma = 2.5;
+    const float phi_luma = 3.5;
 #endif
 
-    float pixel_footprint = max(
-        center_hist.linear_z * 2.0 * abs(gbufferProjectionInverse[1].y)
-            / float(max(full_active.y, 1)),
-        0.005
-    );
     float plane_tol = max(0.03, 1.75 * pixel_footprint * float(stride));
     float sigma_l = sqrt(max(center_var, 1e-5));
-    float luma_denom = rcp(max(phi_luma * sigma_l, 0.015));
+    // Geometry weights (w_n * w_z) strictly block bleed across 90-degree walls
+    // and depth jumps; on coplanar surfaces, relax luma edge-stopping smoothly
+    // with penumbra_px so wide soft/cloud-scattered shadows blur cleanly.
+    float penumbra_blur_w = smoothstep(1.25, 6.0, penumbra_px);
+    float luma_floor = mix(0.015, 0.75, penumbra_blur_w);
+    float luma_denom = rcp(max(phi_luma * sigma_l, luma_floor));
 
     vec3 shadow_sum = vec3(0.0);
     float var_sum = 0.0;
+    float var_w_sum = 0.0;
     float w_sum = 0.0;
 
     for (int dy = -1; dy <= 1; ++dy) {
@@ -195,6 +204,7 @@ void main() {
             if (dx == 0 && dy == 0) {
                 shadow_sum += k * center_shadow;
                 var_sum += (k * k) * center_var;
+                var_w_sum += k * center_var;
                 w_sum += k;
                 continue;
             }
@@ -238,13 +248,14 @@ void main() {
 
             shadow_sum += w * tap_shadow;
             var_sum += (w * w) * tap_var;
+            var_w_sum += w * tap_var;
             w_sum += w;
         }
     }
 
     float inv_w = rcp(max(w_sum, eps));
     vec3 out_shadow = shadow_sum * inv_w;
-    float out_var = var_sum * (inv_w * inv_w);
+    float out_var = mix(var_sum * (inv_w * inv_w), var_w_sum * inv_w, 0.35);
 
 #if SHADOW_FILTER_PASS == 1
     shadow_store_spatial_a(texel, full_size, out_shadow, out_var);

@@ -278,6 +278,17 @@ vec3 sample_rtgi_diffuse(
             return mix(fallback, sample_value.rgb, coverage);
         }
     }
+#if defined RTGI_WORLD_CACHE && defined INCLUDE_UTILITY_CAMERA_MOTION
+    ivec3 wc_cell = ivec3(floor(local - 0.02 * flat_normal));
+    vec3 cached_rad;
+    float cache_age;
+    if (is_inside_voxel_grid(wc_cell)
+        && world_cache_query_with_age(world_cache_cell_from_voxel(wc_cell),
+                                      flat_normal, cached_rad, cache_age)
+        && rtgi_finite(vec4(cached_rad, cache_age))) {
+        return mix(fallback, cached_rad, coverage);
+    }
+#endif
 #else
     vec2 center = vec2(pixel) + 0.5;
     ivec2 base;
@@ -338,6 +349,20 @@ vec3 sample_rtgi_diffuse(
             }
         }
     }
+#if defined RTGI_WORLD_CACHE && defined INCLUDE_UTILITY_CAMERA_MOTION
+    // Fall back to world cache when grazing walls miss half-res anchors.
+    if (best_score <= 0.0) {
+        ivec3 wc_cell = ivec3(floor(local - 0.02 * flat_normal));
+        vec3 cached_rad;
+        float cache_age;
+        if (is_inside_voxel_grid(wc_cell)
+            && world_cache_query_with_age(world_cache_cell_from_voxel(wc_cell),
+                                          flat_normal, cached_rad, cache_age)
+            && rtgi_finite(vec4(cached_rad, cache_age))) {
+            nearest = cached_rad;
+        }
+    }
+#endif
     return mix(fallback, nearest, coverage);
 #endif
     return fallback;

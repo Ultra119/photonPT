@@ -6,7 +6,7 @@
 //   Region 0 [0 .. 2*N): Temporal history bank 0 (even frames), 2 uvec2/pixel
 //     slot0.x = packHalf2x16(shadow.rg)
 //     slot0.y = packHalf2x16(vec2(shadow.b, sss_depth))
-//     slot1.x = packHalf2x16(vec2(m2, age))           (age <= 0 => invalid/sky)
+//     slot1.x = fp16(m2) [low 16b] | age_u8 (0..25.5) [bits 16..23] | penumbra_u8 (0..2.0m) [bits 24..31]
 //     slot1.y = fp16(linear_z) [low 16b] | normal_u16 [high 16b]
 //   Region 1 [2*N .. 4*N): Temporal history bank 1 (odd frames), 2 uvec2/pixel
 //   Region 2 [4*N .. 5*N): Spatial À-Trous pass 1 scratch, 1 uvec2/pixel
@@ -21,11 +21,25 @@ struct ShadowHistorySample {
     float sss_depth;
     float m2;
     float age;
+    float penumbra_world;
     float linear_z;
     float normal_code;
 };
 
 const float shadow_denoise_max_age = 12.0;
+
+uint shadow_pack_stats(float m2, float age, float penumbra_world) {
+    uint m2_h = packHalf2x16(vec2(clamp(m2, 0.0, 65000.0), 0.0)) & 0xFFFFu;
+    uint age_u8 = uint(clamp(round(age * 10.0), 0.0, 255.0));
+    uint pen_u8 = uint(clamp(round(penumbra_world * (255.0 / 2.0)), 0.0, 255.0));
+    return m2_h | (age_u8 << 16u) | (pen_u8 << 24u);
+}
+
+void shadow_unpack_stats(uint packed_stats, out float m2, out float age, out float penumbra_world) {
+    m2 = unpackHalf2x16(packed_stats & 0xFFFFu).x;
+    age = float((packed_stats >> 16u) & 255u) * 0.1;
+    penumbra_world = float(packed_stats >> 24u) * (2.0 / 255.0);
+}
 
 uint shadow_pixel_index(ivec2 texel, ivec2 full_size) {
     return uint(texel.y) * uint(full_size.x) + uint(texel.x);
@@ -62,6 +76,7 @@ ShadowHistorySample shadow_load_history(ivec2 texel, ivec2 full_size, int bank) 
     s.sss_depth = 0.0;
     s.m2 = 1.0;
     s.age = 0.0;
+    s.penumbra_world = 0.0;
     s.linear_z = 0.0;
     s.normal_code = 0.0;
 
@@ -75,11 +90,9 @@ ShadowHistorySample shadow_load_history(ivec2 texel, ivec2 full_size, int bank) 
     uvec2 slot1 = shadow_buf[base + 1u];
     vec2 rg = unpackHalf2x16(slot0.x);
     vec2 bs = unpackHalf2x16(slot0.y);
-    vec2 ma = unpackHalf2x16(slot1.x);
     s.shadow = vec3(rg, bs.x);
     s.sss_depth = bs.y;
-    s.m2 = ma.x;
-    s.age = ma.y;
+    shadow_unpack_stats(slot1.x, s.m2, s.age, s.penumbra_world);
     shadow_unpack_guide(slot1.y, s.linear_z, s.normal_code);
     return s;
 }
@@ -93,6 +106,7 @@ void shadow_store_history(
     float sss_depth,
     float m2,
     float age,
+    float penumbra_world,
     float linear_z,
     float normal_code
 ) {
@@ -108,7 +122,7 @@ void shadow_store_history(
         packHalf2x16(vec2(clamped.b, clamp(sss_depth, -65000.0, 65000.0)))
     );
     uvec2 slot1 = uvec2(
-        packHalf2x16(vec2(clamp(m2, 0.0, 65000.0), clamp(age, 0.0, 255.0))),
+        shadow_pack_stats(m2, age, penumbra_world),
         shadow_pack_guide(linear_z, normal_code)
     );
     shadow_buf[base] = slot0;
