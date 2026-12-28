@@ -137,7 +137,7 @@ uniform int entityId;
 uniform vec4 entityColor;
 #endif
 
-vec3 light_color, ambient_color;
+vec3 light_color = vec3(0.0), ambient_color = vec3(0.0);
 
 // ------------
 //   Includes
