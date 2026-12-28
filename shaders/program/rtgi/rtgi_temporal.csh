@@ -537,7 +537,10 @@ void main() {
     float patch_slow = (previous_luminance + nb_sum_slow) * inv_cnt;
     float patch_sigma = (frame_sigma + nb_sum_sigma) * inv_cnt;
 
-    const float age_cap = float(RTGI_SPP_CAP) / float(RTGI_RAY_COUNT);
+    const float age_cap = max(
+        float(RTGI_SPP_CAP) / float(RTGI_RAY_COUNT),
+        min(float(RTGI_SPP_CAP), 64.0)
+    );
     float age_retention = clamp01(support * 6.25);
     float age = min(history.stats.z * age_retention + 1.0, age_cap);
     float min_alpha = (exact_static ? 0.005 : 0.01) * RTGI_MIN_ACCUM;

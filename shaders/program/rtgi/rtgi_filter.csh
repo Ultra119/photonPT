@@ -109,7 +109,11 @@ void main() {
 
     int bank = frameCounter & 1;
     bool even = bank == 0;
-    ivec2 active_size = rtgi_active_size(size);
+    uvec4 full_layout = texelFetch(rtgi_frame_state_sampler, ivec2(1, bank), 0);
+    uvec4 gi_layout = texelFetch(rtgi_frame_state_sampler, ivec2(2, bank), 0);
+    ivec2 active_size = (gi_layout.z > 0u && gi_layout.w > 0u)
+        ? min(ivec2(gi_layout.zw), size)
+        : rtgi_gi_active_size(ivec2(full_layout.xy), size);
     if (!rtgi_in_bounds(texel, active_size)) {
         imageStore(filter_output, texel, no_filter_sample);
         return;
@@ -129,7 +133,6 @@ void main() {
     uvec4 guide = even ? texelFetch(rtgi_guide_even_sampler, texel, 0)
                        : texelFetch(rtgi_guide_odd_sampler, texel, 0);
     uvec4 frame = texelFetch(rtgi_frame_state_sampler, ivec2(0, bank), 0);
-    uvec4 full_layout = texelFetch(rtgi_frame_state_sampler, ivec2(1, bank), 0);
     RtgiGrid grid = RtgiGrid(ivec2(full_layout.xy), ivec2(full_layout.zw), active_size);
     vec2 jitter = uintBitsToFloat(frame.zw);
     vec3 center_view;
@@ -145,34 +148,37 @@ void main() {
 
     int base_step = rtgi_atrous_step();
     // Bound wide strides in world blocks for sharp close corners, scaling gently
-    // with distance so far walls (15-40m) don't collapse to 1-texel kernels.
+    // with distance and squashing along foreshortened oblique axes so grazing
+    // slopes keep isotropic world-space support without 1D streaking or wide blobs.
     float depth_m = max(-center_view.z, 0.0);
+    vec2 axis_scale = inversesqrt(vec2(1.0) + sqr(normal.xy / grazing));
 #if RTGI_FILTER_PASS == 1
     float young_hint = missing_center ? 1.0 : (1.0 - smoothstep(2.0, 12.0, age));
     float max_world_step = min(mix(0.22, 0.35, young_hint) + 0.012 * depth_m, 0.75);
-    int step_px = is_foliage
-        ? base_step
-        : clamp(int(round(max_world_step / max(footprint, 1e-4))), 1, base_step);
+    ivec2 step_px = is_foliage
+        ? ivec2(base_step)
+        : clamp(ivec2(round((max_world_step / max(footprint, 1e-4)) * axis_scale)),
+                ivec2(1), ivec2(base_step));
 #elif RTGI_FILTER_PASS == 2
     float max_world_step = min(0.12 + 0.006 * depth_m, 0.42);
-    int step_px = is_foliage
-        ? base_step
-        : clamp(int(round(max_world_step / max(footprint, 1e-4))), 1, base_step);
+    ivec2 step_px = is_foliage
+        ? ivec2(base_step)
+        : clamp(ivec2(round((max_world_step / max(footprint, 1e-4)) * axis_scale)),
+                ivec2(1), ivec2(base_step));
 #elif RTGI_FILTER_PASS == 3
     float max_world_step = min(0.06 + 0.003 * depth_m, 0.22);
-    int step_px = is_foliage
-        ? base_step
-        : clamp(int(round(max_world_step / max(footprint, 1e-4))), 1, base_step);
+    ivec2 step_px = is_foliage
+        ? ivec2(base_step)
+        : clamp(ivec2(round((max_world_step / max(footprint, 1e-4)) * axis_scale)),
+                ivec2(1), ivec2(base_step));
 #else
     float max_world_step = min(0.04 + 0.002 * depth_m, 0.14);
-    int step_px = 1;
+    ivec2 step_px = ivec2(1);
 #endif
     float world_sigma = max(0.24, 1.8 * max_world_step);
     float inv_world_sigma_sq = 1.0 / sqr(world_sigma);
-    // Bound solid-surface à-trous chord so extreme grazing views at 10+ blocks
-    // keep local grazing support without smearing across 4-6 blocks into blobs.
-    float max_chord = min(2.0, 0.25 + float(step_px) * 1.5 * footprint / grazing);
-    float foliage_max_dist = min(1.5, 0.40 + 0.35 * float(step_px) * footprint);
+    float max_chord = min(1.5, 0.25 + 2.5 * max_world_step);
+    float foliage_max_dist = min(1.5, 0.40 + 0.35 * float(base_step) * footprint);
 
 #if RTGI_FILTER_PASS == 1
     // Pass 1 computes 3x3 same-surface spatial variance for all pixels so passes

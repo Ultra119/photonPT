@@ -5,16 +5,15 @@
 #include "voxel_dda.glsl"
 #include "rtgi_surface.glsl"
 
-const uint restir_gi_temporal_cap = 16u;
-// Lower M cap on spatial->temporal feedback prevents a single bright sample
-// from cloning into a long-lived ~10-texel mottled clump on lit walls while
-// still letting rare doorway/bounce hits flood dark rooms in ~4 frames.
-const uint restir_gi_feedback_cap = 6u;
+const uint restir_gi_temporal_cap = 6u;
 const int restir_gi_spatial_neighbors = 4;
 
-// Two-bank race-free spatial->temporal feedback in bufferObject.0:
-//   bank 0: persistent spatiotemporal output written by deferred1_b, read by next deferred1_a
-//   bank 1: transient temporal output written by deferred1_a, read by current deferred1_b
+// Two-bank race-free decoupled temporal/spatial layout in bufferObject.0:
+//   bank 0: persistent temporal-only history written by deferred1_e, read by next deferred1_b
+//   bank 1: transient temporal output written by deferred1_b, read by current deferred1_e
+// Keeping bank 0 strictly temporal-only (Ouyang 2021 / GRIS) eliminates both
+// multi-frame spatial random-walk blobs and the 90-degree corner m_c = 1.0
+// feedback attractor while low temporal_cap = 6 prevents per-pixel lock-in.
 const int restir_gi_history_bank = 0;
 const int restir_gi_temporal_bank = 1;
 
@@ -23,19 +22,15 @@ const uint restir_gi_kind_surface = 1u;
 const uint restir_gi_kind_env = 2u;
 
 // Symmetric shift-mapping guards for unbiased vertex reconnection.
-// Because every condition is symmetric in (src, dst) and J(a->b)*J(b->a) == 1
-// (as well as pdf_ratio(a->b)*pdf_ratio(b->a) == 1 with exact power-of-2 bounds),
-// rejecting singular concave-corner / grazing shifts preserves m_i + m_c == 1
-// identically while preventing >2x Jacobian or receiver-cosine fireflies.
-const float restir_gi_jacobian_max = 2.0;
-const float restir_gi_jacobian_min = 0.5;
-const float restir_gi_pdf_ratio_max = 2.0;
-const float restir_gi_pdf_ratio_min = 0.5;
-const float restir_gi_min_dist = 0.40;
-const float restir_gi_min_cos_hit = 0.20;
-const float restir_gi_min_cos_recv = 0.15;
-const float restir_gi_temporal_min_dist = 0.25;
-const float restir_gi_temporal_min_cos = 0.08;
+const float restir_gi_jacobian_max = 8.0;
+const float restir_gi_jacobian_min = 0.125;
+const float restir_gi_pdf_ratio_max = 8.0;
+const float restir_gi_pdf_ratio_min = 0.125;
+const float restir_gi_min_dist = 0.20;
+const float restir_gi_min_cos_hit = 0.02;
+const float restir_gi_min_cos_recv = 0.02;
+const float restir_gi_temporal_min_dist = 0.20;
+const float restir_gi_temporal_min_cos = 0.02;
 
 // 32-byte std430 SSBO slot (2 banks = 64 bytes per GI pixel in bufferObject.0).
 //   w0.xyz: floatBitsToUint(pos_or_dir) (voxel-space hit pos or unit sky dir)
@@ -248,7 +243,7 @@ bool restir_gi_temporal_eligible(
     vec3 origin, vec3 receiver_normal, RestirGiSample s, bool two_sided
 ) {
     if (s.kind == restir_gi_kind_env) {
-        return rtgi_receiver_cos(receiver_normal, s.pos_or_dir, two_sided) >= restir_gi_temporal_min_cos;
+        return rtgi_receiver_cos(receiver_normal, s.pos_or_dir, two_sided) > 1e-4;
     }
     if (s.kind != restir_gi_kind_surface) {
         return false;
@@ -278,7 +273,7 @@ vec2 restir_gi_shift_jacobian_pair(
     if (s.kind == restir_gi_kind_env) {
         float cos_r_src = rtgi_receiver_cos(src_normal, s.pos_or_dir, two_sided);
         float cos_r_dst = rtgi_receiver_cos(dst_normal, s.pos_or_dir, two_sided);
-        if (cos_r_src < restir_gi_min_cos_recv || cos_r_dst < restir_gi_min_cos_recv) {
+        if (cos_r_src <= 1e-4 || cos_r_dst <= 1e-4) {
             return vec2(0.0);
         }
         float pdf_ratio = cos_r_dst / cos_r_src;

@@ -27,16 +27,24 @@ vec4 sample_stbn(ivec2 texel, int frame) {
     return clamp(u, vec4(0.5 / 8388608.0), vec4(1.0 - 0.5 / 8388608.0));
 }
 
-// Multi-ray extension: ray 0 uses exact STBN; rays r >= 1 advance by the
-// low-discrepancy R2 lattice so rays within a pixel stay stratified while
-// preserving inter-pixel blue noise.
+// Multi-ray extension: ray 0 uses exact STBN; 2 rays use antithetic hemisphere
+// pairing (+0.5); 4 rays use exact 2x2 quadrant stratification; other counts
+// advance by the low-discrepancy R2 lattice, preserving inter-pixel blue noise.
 vec2 sample_stbn_ray(ivec2 texel, int frame, int ray_index, uint fallback_seed) {
     vec2 base = sample_stbn(texel, frame).rg;
+#if defined RTGI_RAY_COUNT && RTGI_RAY_COUNT == 4
+    vec2 u = 0.5 * base + vec2(0.5 * float(ray_index & 1), 0.5 * float((ray_index >> 1) & 1));
+    return clamp(u, vec2(0.5 / 8388608.0), vec2(1.0 - 0.5 / 8388608.0));
+#elif defined RTGI_RAY_COUNT && RTGI_RAY_COUNT == 2
+    vec2 u = ray_index == 0 ? base : fract(base + vec2(0.5));
+    return clamp(u, vec2(0.5 / 8388608.0), vec2(1.0 - 0.5 / 8388608.0));
+#else
     if (ray_index == 0) {
         return base;
     }
     vec2 u = fract(base + r2(ray_index, vec2(0.0)));
     return clamp(u, vec2(0.5 / 8388608.0), vec2(1.0 - 0.5 / 8388608.0));
+#endif
 }
 
 #endif
