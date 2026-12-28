@@ -5,50 +5,44 @@
 ![Screenshot](docs/images/image.png)
 
 > Based on [Photon Shaders](https://github.com/sixthsurge/photon) by [SixthSurge](https://github.com/sixthsurge).  
-> This fork brings real-time voxel path-traced global illumination and ray-traced contact occlusion to Photon while preserving its sky, clouds, water, shadows, and post-processing.
-
+> Brings real-time path-traced lighting, shadows, reflections, and clouds to Photon while keeping its signature atmosphere and smooth gameplay.
 ## Features (Over stock Photon)
 
-- Real-time voxel path-traced global illumination with multi-bounce color bleeding and skylight propagation
-- Physically based colored block lighting and indirect shadows (replaces LPV floodfill)
-- Ray-traced contact ambient occlusion (replaces GTAO/SSAO)
-- Two-sided translucent foliage light transmission and refined subsurface scattering
-- Improved specular energy conservation on rough surfaces
-- Reworked TAA for cleaner image stability and less ground jitter
-- Rebalanced quality presets (`Low`, `Medium`, `High`, `Ultra`, and a dedicated `Screenshot` mode)
 
-## Quality Presets
+- **Path-Traced Lighting:** Realistic bounce lighting, colored block lights, and natural skylight in caves and interiors
+- **Path-Traced Shadows:** Soft sun & moon shadows, colored light through stained glass, and dynamic cloud shadows
+- **Path-Traced Reflections:** Crisp, textured reflections on water, mirrors, metals, and polished blocks
+- **Path-Traced Clouds & Volumetric Fog:** Realistic multi-layered clouds, sunbeams, and glowing fog around torches and lanterns
+- **No RTX Required:** Works on any modern NVIDIA, AMD, or Intel GPU
 
-| Preset | Description |
-|---|---|
-| **Low** | Lightweight quarter-resolution path tracing for maximum performance |
-| **Medium** | Balanced half-resolution multi-bounce GI with volumetric fog and RT contact AO |
-| **High** | Default gameplay preset with wider GI range, colored shadows, and reflections |
-| **Ultra** | Full indirect resampling, water caustics, and colored light shafts |
-| **Screenshot** | Native-resolution multi-ray still-frame convergence mode (not intended for gameplay) |
+## Quality Presets & Recommended GPUs (1080p @ 60 FPS)
 
-## Installation & Downloads
+| Preset | Best For | Recommended GPU (NVIDIA / AMD / Intel) | VRAM |
+|---|---|---|---|
+| **Low** | Maximum FPS / budget GPUs | GTX 1660 · RX 6500 XT · RTX 3050 · Arc A580 | 4 GB+ |
+| **Medium** | Balanced visuals & FPS | RTX 2060 · RX 6600 · Arc A580 | 4–6 GB |
+| **High** | Everyday gameplay *(default)* | RTX 3060 / 4060 · RX 6600 XT / 7600 · Arc B580 | 6 GB+ |
+| **Ultra** | Maximum gameplay quality | RTX 3060 Ti / 4060 Ti · RX 6700 XT · Arc B580 | 6 GB+ |
+| **Screenshot** | Still shots *(not for gameplay)* | Any 6–8 GB+ GPU *(~10 FPS on RX 6800 XT / RTX 4070)* | 8 GB+ |
 
-1. Install [Iris Shaders](https://irisshaders.dev/download).
-2. Download the latest archive from the [repository](https://github.com/Ultra119/photon) (or clone it directly into `.minecraft/shaderpacks`).
-3. Place the shader pack in `.minecraft/shaderpacks` and select it in Video Settings → Shader Packs.
+*Expect ~20–25% lower FPS on OpenGL. For 1440p 60 FPS on `High`/`Ultra`, aim for RTX 4070 / RX 6800 XT / RX 7800 XT or higher.*
 
-## Requirements & Compatibility
+## Installation
 
-### Shader Loaders
-- **Iris** with `CUSTOM_IMAGES`, `COMPUTE_SHADERS`, and `SSBO` support (**required**)
-- **OptiFine is not supported**
+1. Install [Iris Shaders](https://irisshaders.dev/download) (**Iris 26.4+ with Vulkan** recommended for best FPS; **Iris 1.8+ OpenGL** also works).
+2. Download the latest archive from [GitHub](https://github.com/Ultra119/photon) and place it in `.minecraft/shaderpacks`.
+3. Select **Photon PT** in `Video Settings → Shader Packs`.
 
-#### Minimum GPU (Medium preset, 1080p @ 60 FPS)
-- **NVIDIA:** RTX 2060
-- **AMD:** RX 5600 XT
-- **Intel:** Arc A580
-- **_NOT_** macOS / Apple Metal (unsupported due to OpenGL compute, SSBO, and custom image limitations)
-- *Tip: Enable **TAAU** (TAA Upscaling) or use the **Low** preset on weaker GPUs or higher resolutions.*
+## Requirements
 
-### Mod Support
-- [Distant Horizons](https://modrinth.com/mod/distanthorizons)
-- [Voxy](https://modrinth.com/mod/voxy)
+- **Loader:** **Iris** only (**OptiFine is not supported**)
+- **Mods supported:** [Distant Horizons](https://modrinth.com/mod/distanthorizons), [Voxy](https://modrinth.com/mod/voxy)
+- **macOS:** Not supported on OpenGL; Vulkan (Iris 26.4+) is untested
+
+*Tips:*
+- *Use **Iris 26.4+ Vulkan** if available — it's notably faster and smoother than OpenGL on most GPUs.*
+- *On older GPUs (GTX 10-series, RX 400/500), switch to **OpenGL** if you run into Vulkan driver issues.*
+- *Turn on **TAAU** (upscaling) or drop a preset tier for extra FPS on weaker GPUs, integrated graphics (e.g. Radeon 780M), or 1440p/4K displays.*
 
 ## Credits & Acknowledgments
 
