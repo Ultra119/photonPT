@@ -851,22 +851,6 @@ float sample_cloud_macro_density_cached(vec3 pos, float dist_abs, vec3 zone_hft,
     return n3_density_world_cb(world_xz, n, h, max(dist_abs, 2000.0), 0, cb_cache, true);
 }
 
-// Sun-shadow tap density: uses crisp Nubis^3 erosion on near-surface tap i==0 (detail_mode = 1)
-// and optically matched macro density (detail_mode = 0) on deeper taps, reusing hoisted 24 km zone_hft and Cb cache.
-float sample_cloud_sun_density_cached(vec3 pos, float tap_dist, vec3 zone_hft, vec4 cb_cache) {
-    float depth = troposphere_max_depth();
-    float h = troposphere_height(pos);
-    if (h <= 0.0 || h >= depth) return 0.0;
-    vec2 world_xz = troposphere_world_xz(pos);
-    vec2 w = sample_cloud_weather_world(world_xz);
-    if (w.x <= 0.085 && cb_cache.w == 0.0) return 0.0;
-    vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
-    CloudNdf n = sample_cloud_ndf_with_zone(world_xz, w, hzd_shape, zone_hft);
-    int mode = (tap_dist > 0.0) ? 1 : 0;
-    float eff_dist = (abs(tap_dist) > 0.0) ? abs(tap_dist) : 2000.0;
-    return n3_density_world_cb(world_xz, n, h, eff_dist, mode, cb_cache, true);
-}
-
 // Full up-rezzed density for primary raymarch, sun optical depth, and cloud shadows.
 float sample_cloud_density(vec3 pos, float ray_dist) {
     float depth = troposphere_max_depth();

@@ -198,10 +198,7 @@ float cloud_sun_depth(
     for (int i = 0; i < count && depth < max_depth; ++i) {
         float dist = t + ds * mix(0.5, jitter, j_w);
         vec3 p = pos + dir * dist;
-        float tap_dist = (i == 0 && cam_dist < 9000.0 && view_trans >= 0.30)
-            ? (cam_dist + dist)
-            : -(cam_dist + dist);
-        depth += ds * sample_cloud_sun_density_cached(p, tap_dist, zone_hft, cb_cache);
+        depth += ds * sample_cloud_macro_density_cached(p, cam_dist + dist, zone_hft, cb_cache);
         t += ds;
         ds *= growth;
         j_w *= 0.64;
@@ -213,7 +210,7 @@ float cloud_sun_depth(
         float ds_far = rem / float(far_taps);
         for (int k = 0; k < far_taps && depth < max_depth; ++k) {
             float dist = near_limit + (float(k) + 0.5) * ds_far;
-            depth += ds_far * sample_cloud_sun_density_cached(pos + dir * dist, -90000.0, zone_hft, cb_cache);
+            depth += ds_far * sample_cloud_macro_density_cached(pos + dir * dist, 90000.0, zone_hft, cb_cache);
         }
     }
 #endif
