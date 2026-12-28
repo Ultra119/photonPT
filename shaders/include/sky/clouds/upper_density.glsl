@@ -96,9 +96,9 @@ float upper_mid_tau_vert(vec2 world_xz, vec2 mid_amt, out float out_as_share) {
         vec2 veil_uv = (0.65 * across + 1.15 * along) * 0.0000055 + 0.06 * warp;
         float v1 = textureLod(noisetex, veil_uv + 0.37, 0.0).r;
         float v2 = textureLod(noisetex, veil_uv * 2.6 + 0.11, 0.0).g;
-        float sheet = smoothstep(0.24, 0.80, 0.68 * v1 + 0.32 * v2);
-        float env = smoothstep(0.18, 0.70, macro.z + 0.28 * as_amt);
-        tau_as = 1.65 * as_amt * sheet * env;
+        float sheet = smoothstep(0.32, 0.84, 0.60 * v1 + 0.40 * v2);
+        float env = smoothstep(0.26, 0.78, macro.z + 0.16 * as_amt);
+        tau_as = 1.25 * as_amt * sheet * env;
     }
 
     float tau_mid = tau_ac + tau_as * (1.0 - 0.35 * clamp01(tau_ac));

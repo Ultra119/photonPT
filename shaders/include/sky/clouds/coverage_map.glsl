@@ -189,25 +189,23 @@ vec4 cloud_zone_cell_weights(vec2 adv, float size, out ivec2 c00) {
     );
 }
 
-// Cell archetype IDs: 0=clear, 1=day base, 2=cumulus, 3=towering, 4=streets, 5=undulatus.
+// Cell archetype IDs:
+//   0 = clear-sky window, 1 = day's dominant regime, 2 = gathered cumulus banks,
+//   3 = B2/B3 stratocumulus undulatus.
 int cloud_zone_corner_id(ivec2 cell) {
     float r = float(cf_hash_u(cell, 1543u)) * (1.0 / 4294967295.0);
-    if (r < 0.20) return 0;
-    if (r < 0.52) return 1;
-    if (r < 0.66) return 2;
-    if (r < 0.78) return 3;
-    if (r < 0.89) return 4;
-    return 5;
+    if (r < 0.22) return 0;
+    if (r < 0.64) return 1;
+    if (r < 0.82) return 2;
+    return 3;
 }
 
 // Vertical shape (max_h, h_from_cov, table_cu) for cell corner.
 vec3 cloud_zone_corner_shape(ivec2 cell, vec3 base_hft) {
     int id = cloud_zone_corner_id(cell);
     if (id <= 1) return base_hft;
-    if (id == 2) return vec3(0.88, 0.42, 0.50);
-    if (id == 3) return vec3(1.00, 0.45, 0.72);
-    if (id == 4) return vec3(0.62, 0.45, 0.50);
-    return vec3(0.46, 0.40, 0.40);
+    if (id == 2) return vec3(0.88, 0.42, 0.50); // gathered cumulus banks
+    return vec3(0.46, 0.40, 0.40);              // B2/B3 stratocumulus undulatus
 }
 
 // 4-corner mesoscale vertical shape blend.
@@ -240,9 +238,9 @@ vec2 clouds_eval_n17_const(
     vec2 adv_bank = wd * (dot(adv, wd) / stretch_c) + side * dot(adv, side);
     float macro_scale = size * bank_scale_c;
 
-    float foot_lo = mix(-0.40, -0.30, scattered);
-    float foot_hi = mix( 0.60,  0.70, scattered);
-    float island_gain = mix(1.00, 1.60, scattered);
+    float foot_lo = mix(-0.40, -0.34, scattered);
+    float foot_hi = mix( 0.60,  0.58, scattered);
+    float island_gain = mix(1.00, 1.15, scattered);
 
     float fp = cf_pfbm(adv_bank / (1778.0 * macro_scale), 4, 17u);
     float cov = clamp01((fp - foot_lo) / (foot_hi - foot_lo));
@@ -264,6 +262,15 @@ vec2 clouds_eval_n17_const(
     float gate_n = cf_pfbm(adv_gate / (5333.0 * macro_scale), 4, 307u);
     float gate = smoothstep(gate_lo, gate_hi, gate_n);
     // Gate small positive cov_bias on broken skies to keep lanes clear.
+    if (scattered > 0.01) {
+        vec2 scat_band_p = vec2(
+            dot(adv_gate, wd) / (18000.0 * size),
+            dot(adv_gate, side) / (10500.0 * size)
+        );
+        float scat_band = cf_pfbm(scat_band_p + vec2(4.7, 11.3), 3, 419u);
+        float scat_gate = smoothstep(-0.14, 0.24, scat_band);
+        gate = mix(gate, gate * mix(0.24, 1.22, scat_gate), scattered);
+    }
     float bias_gate = (cov_bias > 0.0)
         ? mix(smoothstep(0.0, 0.35, gate), 1.0, smoothstep(0.16, 0.36, cov_bias))
         : 1.0;
@@ -276,8 +283,14 @@ vec2 clouds_eval_n17_const(
         cov = mix(cov, fringe_cut * core_gather, 0.85 * coal_w);
     }
 
-    float type_min = mix(0.40, 0.75, scattered);
+    float type_min = mix(0.40, 0.46, scattered);
     float top_raw = mix(type_min, 1.0, clamp01(0.5 + 3.2 * cell_n));
+    // Broad towering banks (bank_scale >= 1.85) get stronger peak-vs-field height contrast
+    // so monumental turrets rise out of lower cumulus bases instead of wall-to-wall tall slabs.
+    if (bank_scale_c > 1.80) {
+        float peak_n = clamp01(0.5 + 2.8 * cell_n);
+        top_raw = mix(0.36, 1.0, peak_n * peak_n);
+    }
     return vec2(cov, clamp01(top_raw + type_bias));
 }
 
@@ -294,30 +307,30 @@ vec2 clouds_a3_streets_eval(
 ) {
     float u_along = dot(adv, wd);
     float u_across = dot(adv, side);
-    float meander = 950.0 * size * cf_pfbm(
-        vec2(u_along / (13000.0 * size), u_across / (9000.0 * size)), 2, 1301u
+    float meander = 1350.0 * size * cf_pfbm(
+        vec2(u_along / (15000.0 * size), u_across / (10500.0 * size)), 2, 1301u
     );
     float s_across = u_across + meander;
 
-    // Organic wind-aligned street corridors (non-periodic anisotropic 2-oct Perlin fBm)
-    vec2 lane_p = vec2(u_along / (9200.0 * size), s_across / (2400.0 * size));
+    // Organic wind-aligned street corridors with wider clean blue lanes
+    vec2 lane_p = vec2(u_along / (11500.0 * size), s_across / (3200.0 * size));
     float lane_n = cf_pfbm(lane_p, 2, 1307u);
-    float lane = smoothstep(-0.10, 0.18, lane_n);
+    float lane = smoothstep(-0.04, 0.22, lane_n);
 
-    // Individual cumulus puffs lining up along each street (near-isotropic 1.35:1)
-    vec2 puff_p = vec2(u_along / (2500.0 * size), s_across / (1850.0 * size));
-    float puff_fp = clamp01((cf_pfbm(puff_p, 4, 1319u) + 0.36) / 0.78);
-    float w1 = cf_worley2(puff_p * 0.85, 1361u);
+    // Individual cumulus puffs lining up along each street (broad cohesive puffs)
+    vec2 puff_p = vec2(u_along / (2800.0 * size), s_across / (2150.0 * size));
+    float puff_fp = clamp01((cf_pfbm(puff_p, 4, 1319u) + 0.34) / 0.76);
+    float w1 = cf_worley2(puff_p * 0.82, 1361u);
     float puff_isl = clamp01(1.0 - w1);
-    float puffs = clamp01(mix(puff_fp, puff_fp + 0.75 * (puff_isl - 0.44), 0.38));
+    float puffs = clamp01(mix(puff_fp, puff_fp + 0.65 * (puff_isl - 0.44), 0.30));
 
     // Macro patch envelope so street fields naturally start and fade
-    float env = smoothstep(-0.28, 0.16, cf_pfbm(
-        vec2(u_along / (15000.0 * size), u_across / (9000.0 * size)), 2, 1327u
+    float env = smoothstep(-0.24, 0.18, cf_pfbm(
+        vec2(u_along / (16500.0 * size), u_across / (10500.0 * size)), 2, 1327u
     ));
-    float cov = lane * mix(0.45, 1.0, puffs) * (0.62 + 0.38 * env);
-    cov = clamp01(cov + cov_slider_bias * smoothstep(0.08, 0.45, lane));
-    cov *= smoothstep(0.12, 0.28, cov);
+    float cov = lane * mix(0.48, 1.0, puffs) * (0.62 + 0.38 * env);
+    cov = clamp01(cov + cov_slider_bias * smoothstep(0.10, 0.48, lane));
+    cov *= smoothstep(0.14, 0.30, cov);
 
     float top_raw = mix(0.45, 1.0, clamp01(0.5 + 3.2 * cell_n));
     float top_type = clamp01(top_raw + 0.05 + mix(-0.10, 0.12, lane));
@@ -409,7 +422,6 @@ vec2 clouds_world_weather_field(vec2 pos) {
     float w_clear = 0.0;
     float w_base  = 1.0;
     float w_cu    = 0.0;
-    float w_tow   = 0.0;
     float w_a3    = 0.0;
     float w_b2    = 0.0;
 
@@ -425,8 +437,6 @@ vec2 clouds_world_weather_field(vec2 pos) {
             if (id == 0) w_clear += w;
             else if (id == 1) w_base += w;
             else if (id == 2) w_cu += w;
-            else if (id == 3) w_tow += w;
-            else if (id == 4) w_a3 += w;
             else w_b2 += w;
         }
     }
@@ -461,7 +471,7 @@ vec2 clouds_world_weather_field(vec2 pos) {
     if (w_base_scat > 0.005) {
         acc += w_base_scat * clouds_eval_n17_const(
             adv, drift, wd, side, size, cell_n,
-            1.135, 1.15, footprint, cov_bias, type_bias, 1.0
+            2.15, 1.45, footprint, cov_bias, type_bias, 1.0
         );
         active_w += w_base_scat;
     }
@@ -471,13 +481,6 @@ vec2 clouds_world_weather_field(vec2 pos) {
             mix(1.0, 2.35, 0.60), 1.65, 0.0, clamp(0.03 + cov_slider_bias, -0.60, 0.60), 0.0, 0.0
         );
         active_w += w_cu;
-    }
-    if (w_tow > 0.005) {
-        acc += w_tow * clouds_eval_n17_const(
-            adv, drift, wd, side, size, cell_n,
-            mix(1.0, 2.35, 0.48), 1.95, 0.0, clamp(0.03 + cov_slider_bias, -0.60, 0.60), 0.25, 0.0
-        );
-        active_w += w_tow;
     }
     if (w_a3 > 0.005) {
         acc += w_a3 * clouds_a3_streets_eval(adv, wd, side, size, cell_n, cov_slider_bias);
