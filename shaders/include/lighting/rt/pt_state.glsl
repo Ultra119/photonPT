@@ -26,9 +26,7 @@ bool rtgi_previous_frame(uint previous, uint current) {
         || (current == 0u && previous == rtgi_frame_counter_period - 1u);
 }
 
-// Each FP32 history bank stores RGB and metric first hit (mean), plus
-// centered luminance dispersion, sum of squared temporal weights, supported
-// frame age and signed consecutive lighting-change evidence (stats).
+// FP32 history bank: slow RGB mean + hit dist (mean), slow variance/weight/age + fast EMA luma (stats).
 float rtgi_mean_variance(vec4 stats) {
     return stats.y < 1.0 ? stats.x * stats.y / max(1.0 - stats.y, 1e-5) : 0.0;
 }

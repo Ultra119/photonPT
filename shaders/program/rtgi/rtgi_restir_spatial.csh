@@ -332,13 +332,20 @@ void main() {
     vec3 voxel_pos = scene_to_voxel_space(scene_pos);
 #ifdef RTGI_SPATIAL_DO_WC
     // Pack surface voxel and emitter_changed to shorten live ranges.
+    // Phase-rotating stride samples close block faces uniformly.
     uint wc_cell_packed = 0u;
     {
         ivec3 sv = ivec3(floor(voxel_pos - 0.02 * world_normal));
-        if (is_inside_voxel_grid(sv)) {
+        bool em_chg = (guide.w & rtgi_guide_emitter_changed) != 0u;
+        float wc_depth = -center_view.z;
+        int wc_mask = wc_depth < 1.5 ? 3 : (wc_depth < 3.5 ? 1 : 0);
+        bool wc_take = em_chg
+            || ((((texel.x + frameCounter) & wc_mask) == 0)
+                && (((texel.y + (frameCounter >> 2)) & wc_mask) == 0));
+        if (wc_take && is_inside_voxel_grid(sv)) {
             wc_cell_packed = (uint(sv.x) & 1023u) | ((uint(sv.y) & 255u) << 10u)
                 | ((uint(sv.z) & 1023u) << 18u) | (1u << 30u)
-                | (((guide.w & rtgi_guide_emitter_changed) != 0u) ? (1u << 31u) : 0u);
+                | (em_chg ? (1u << 31u) : 0u);
         }
     }
 #endif

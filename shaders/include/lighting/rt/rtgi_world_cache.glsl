@@ -14,7 +14,8 @@ const uint world_cache_size = 65536u;
 const uint world_cache_mask = world_cache_size - 1u;
 const int world_cache_max_probes = 4;
 const float world_cache_fp_scale = 2048.0;
-const uint world_cache_max_frame_samples = 1024u;
+// Headroom below uint32 max (8192 * 64 * 2048 < 2^30) to avoid saturation bias.
+const uint world_cache_max_frame_samples = 8192u;
 const uint world_cache_reset_bit = 1u << 30u;
 const uint world_cache_count_mask = 0x3FFFFFFFu;
 const float world_cache_max_age = 16.0;
