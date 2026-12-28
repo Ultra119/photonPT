@@ -163,73 +163,16 @@ CloudNdf sample_cloud_ndf(vec2 world_xz, vec4 hzd_shape) {
     return sample_cloud_ndf_from_w(world_xz, sample_cloud_weather_world(world_xz), hzd_shape);
 }
 
-// Fast 1-tap LUT fetches on 64x64 cloud_profile_lut (for sun shadow taps & cloud_scatter.csh)
-float hzd_lut_r_1tap(float u, float v) {
-    ivec2 c = clamp(ivec2(round(vec2(u, v) * 63.0)), ivec2(0), ivec2(63));
-    return texelFetch(cloud_profile_lut, c, 0).r;
-}
-float hzd_lut_g_1tap(float u, float v) {
-    ivec2 c = clamp(ivec2(round(vec2(u, v) * 63.0)), ivec2(0), ivec2(63));
-    return texelFetch(cloud_profile_lut, c, 0).g;
-}
-float hzd_lut_b_1tap(float u, float v) {
-    ivec2 c = clamp(ivec2(round(vec2(u, v) * 63.0)), ivec2(0), ivec2(63));
-    return texelFetch(cloud_profile_lut, c, 0).b;
-}
-
-// Hardware bilinear fetch on Iris 26.4+ Vulkan (cloud_profile_lut.dat.mcmeta has blur:true, clamp:true);
-// explicit 4-tap fallback on Iris 1.8 OpenGL (which binds raw .dat with GL_NEAREST).
-float hzd_lut_r(float u, float v) {
+// 64x64 Nubis Evolved vertical profile LUT (R: topTable, G: bottomTable, B: peakTable):
+// hardware bilinear textureLod on Iris 26.4+ Vulkan (mcmeta blur:true, clamp:true),
+// 1-tap nearest texelFetch on OpenGL (eliminates 12-tap manual bilinear per step).
+vec3 hzd_lut(float u, float v) {
 #ifdef HAS_HW_CUSTOM_LINEAR
     vec2 uv = (clamp(vec2(u, v), 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
-    return textureLod(cloud_profile_lut, uv, 0.0).r;
+    return textureLod(cloud_profile_lut, uv, 0.0).rgb;
 #else
-    vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
-    ivec2 i0 = ivec2(floor(p));
-    vec2 f = p - vec2(i0);
-    ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
-    ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
-    float c00 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.x), 0).r;
-    float c10 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.x), 0).r;
-    float c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).r;
-    float c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).r;
-    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
-#endif
-}
-
-float hzd_lut_g(float u, float v) {
-#ifdef HAS_HW_CUSTOM_LINEAR
-    vec2 uv = (clamp(vec2(u, v), 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
-    return textureLod(cloud_profile_lut, uv, 0.0).g;
-#else
-    vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
-    ivec2 i0 = ivec2(floor(p));
-    vec2 f = p - vec2(i0);
-    ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
-    ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
-    float c00 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.x), 0).g;
-    float c10 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.x), 0).g;
-    float c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).g;
-    float c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).g;
-    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
-#endif
-}
-
-float hzd_lut_b(float u, float v) {
-#ifdef HAS_HW_CUSTOM_LINEAR
-    vec2 uv = (clamp(vec2(u, v), 0.0, 1.0) * 63.0 + 0.5) * (1.0 / 64.0);
-    return textureLod(cloud_profile_lut, uv, 0.0).b;
-#else
-    vec2 p = vec2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0)) * 63.0;
-    ivec2 i0 = ivec2(floor(p));
-    vec2 f = p - vec2(i0);
-    ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
-    ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
-    float c00 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.x), 0).b;
-    float c10 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.x), 0).b;
-    float c01 = texelFetch(cloud_profile_lut, ivec2(x01.x, y01.y), 0).b;
-    float c11 = texelFetch(cloud_profile_lut, ivec2(x01.y, y01.y), 0).b;
-    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+    ivec2 c = clamp(ivec2(round(vec2(u, v) * 63.0)), ivec2(0), ivec2(63));
+    return texelFetch(cloud_profile_lut, c, 0).rgb;
 #endif
 }
 
@@ -528,8 +471,7 @@ float hzd_cb_incus_coarse(
 }
 
 // Core coarse HZD dimensional profile at (world_xz, h_m) using pre-fetched NDF & bounds.
-// fast_lut = true uses 1-tap LUT fetches (sun taps, scatter, coarse empty probe);
-// fast_lut = false uses full 4-tap bilinear LUT (primary view integration).
+// HZD coarse 3D base density P (before Nubis^3 erosion).
 float hzd_coarse_eval(
     vec2 world_xz,
     float h_m,
@@ -540,7 +482,6 @@ float hzd_coarse_eval(
     float table_cu,
     float size,
     float ray_dist,
-    bool fast_lut,
     out vec4 out_A,
     out float out_h
 ) {
@@ -558,14 +499,14 @@ float hzd_coarse_eval(
     float u_top = hzd_table_type(n.top_type, table_cu);
     float u_bot = clamp(n.bottom_type, 0.0, 1.0);
     float v_top = floor0 + clamp(h, 0.0, 1.0) * (1.0 - floor0);
-    float top_v = fast_lut ? hzd_lut_r_1tap(u_top, v_top) : hzd_lut_r(u_top, v_top);
+    float top_v = hzd_lut(u_top, v_top).r;
     if (top_v <= 0.001) return 0.0;
 
     float v_bot_max = floor0 + clamp(h + lump_max, 0.0, 1.0) * (1.0 - floor0);
-    float bot_max = fast_lut ? hzd_lut_g_1tap(u_bot, v_bot_max) : hzd_lut_g(u_bot, v_bot_max);
+    float bot_max = hzd_lut(u_bot, v_bot_max).g;
     if (bot_max <= 0.001) return 0.0;
 
-    float pk0 = fast_lut ? hzd_lut_b_1tap(u_top, u_bot) : hzd_lut_b(u_top, u_bot);
+    float pk0 = hzd_lut(u_top, u_bot).b;
     float inv_pk = top_v / max(pk0, 0.05);
     if (hzd_finish_gradient(clamp(inv_pk * bot_max, 0.0, 1.0), h) <= 0.002) {
         return 0.0;
@@ -595,7 +536,7 @@ float hzd_coarse_eval(
     // H7 baseLump: only fetch bot_v at actual lump height (reuses inv_pk!)
     float lump = clamp(base_lump * ((A.g - 0.695) / 0.105) * w_g, 0.0, lump_max);
     float v_bot = floor0 + clamp(h + lump, 0.0, 1.0) * (1.0 - floor0);
-    float bot_v = fast_lut ? hzd_lut_g_1tap(u_bot, v_bot) : hzd_lut_g(u_bot, v_bot);
+    float bot_v = hzd_lut(u_bot, v_bot).g;
     float gradient = hzd_finish_gradient(clamp(inv_pk * bot_v, 0.0, 1.0), h);
     if (gradient <= 0.002) return 0.0;
 
@@ -650,11 +591,11 @@ float hzd_belly_probe_band(
     const float v_hb = floor0 + hb * (1.0 - floor0);
     float u_top = hzd_table_type(n.top_type, n.table_cu);
     float u_bot = clamp(n.bottom_type, 0.0, 1.0);
-    float top_v = hzd_lut_r_1tap(u_top, v_hb);
+    float top_v = hzd_lut(u_top, v_hb).r;
     if (top_v <= 0.001) return 0.0;
-    float bot_v = hzd_lut_g_1tap(u_bot, v_hb);
+    float bot_v = hzd_lut(u_bot, v_hb).g;
     if (bot_v <= 0.001) return 0.0;
-    float g = clamp(top_v * bot_v / max(hzd_lut_b_1tap(u_top, u_bot), 0.05), 0.0, 1.0);
+    float g = clamp(top_v * bot_v / max(hzd_lut(u_top, u_bot).b, 0.05), 0.0, 1.0);
     if (g <= 0.01) return 0.0;
 
     vec2 drift = clouds_wind * world_age;
@@ -764,7 +705,6 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
     float h = 0.0;
     vec4 A = vec4(0.5);
     float table_cu = n.table_cu;
-    bool fast_lut = (detail_mode <= 0);
 
     // Real 3D HZD/Nubis cloud shaping for Asperitas (wave-rolled cloud ceiling with glowing thin
     // crests & dark hanging wave troughs — strictly gated on uniform > 0.01 -> 0.00 ms when off).
@@ -777,7 +717,7 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
     }
 
     if (cov_eff > 0.085 && h_m < top_m) {
-        P = hzd_coarse_eval(world_xz, h_m, bottom_m, top_m, cov_eff, n, table_cu, size, ray_dist, fast_lut, A, h);
+        P = hzd_coarse_eval(world_xz, h_m, bottom_m, top_m, cov_eff, n, table_cu, size, ray_dist, A, h);
     }
 
     // Sparse isolated Cumulonimbus incus / Massive 60-deg D2 cloud / Rotating Supercell mothership
