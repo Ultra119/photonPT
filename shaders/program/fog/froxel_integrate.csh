@@ -19,6 +19,7 @@ const ivec3 workGroups = ivec3(20, 23, 1);
 #endif
 
 uniform mat4 gbufferProjectionInverse;
+uniform sampler2D depthtex1;
 
 uniform float far;
 uniform int isEyeInWater;
@@ -26,6 +27,77 @@ uniform int frameCounter;
 
 #define FROXEL_FOG_SSBO_RW
 #include "/include/fog/froxel_fog.glsl"
+
+float froxel_column_max_surface_z(ivec2 xy) {
+    vec2 uv = (vec2(xy) + 0.5) / FROXEL_DIM_F.xy;
+    vec2 duv = 0.35 / FROXEL_DIM_F.xy;
+    vec2 sc = vec2(taau_render_scale);
+    float d0 = textureLod(depthtex1, clamp01(uv + vec2(-duv.x, -duv.y)) * sc, 0.0).r;
+    float d1 = textureLod(depthtex1, clamp01(uv + vec2( duv.x, -duv.y)) * sc, 0.0).r;
+    float d2 = textureLod(depthtex1, clamp01(uv + vec2(-duv.x,  duv.y)) * sc, 0.0).r;
+    float d3 = textureLod(depthtex1, clamp01(uv + vec2( duv.x,  duv.y)) * sc, 0.0).r;
+    float raw_d = max(max(d0, d1), max(d2, d3));
+    if (raw_d >= 0.99999) {
+        return 1e6;
+    }
+    float ndc_z = raw_d * 2.0 - 1.0;
+    vec2 zw = ndc_z * gbufferProjectionInverse[2].zw + gbufferProjectionInverse[3].zw;
+    return max0(-zw.x / zw.y);
+}
+
+// Depth-aware 3x3 XY bilateral filter on local scatter (diagonals reuse axial min depth).
+vec3 froxel_filtered_local_scatter(
+    uint curr_bank,
+    ivec2 xy,
+    int z,
+    float z_prev,
+    float z_next,
+    float surf_c,
+    float surf_l,
+    float surf_r,
+    float surf_d,
+    float surf_u,
+    out vec3 out_ext
+) {
+    vec3 sc_c;
+    froxel_load_local(curr_bank, ivec3(xy, z), sc_c, out_ext);
+
+    if (z_prev > surf_c + 0.15) {
+        return sc_c;
+    }
+
+    vec3 sum = sc_c * 4.0;
+    float w_sum = 4.0;
+    bool near_surface = (z_next > surf_c - 0.5);
+
+    const ivec2 offs[8] = ivec2[8](
+        ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1),
+        ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1)
+    );
+    float surf_nb[8] = float[8](
+        surf_l, surf_r, surf_d, surf_u,
+        min(surf_l, surf_d), min(surf_r, surf_d),
+        min(surf_l, surf_u), min(surf_r, surf_u)
+    );
+
+    for (int i = 0; i < 8; ++i) {
+        ivec2 nxy = xy + offs[i];
+        if (nxy.x >= 0 && nxy.x < FROXEL_X && nxy.y >= 0 && nxy.y < FROXEL_Y) {
+            float sn = surf_nb[i];
+            bool nb_hidden = (z_prev > sn + 0.15);
+            bool cross_edge = near_surface && (abs(sn - surf_c) > 1.5);
+            if (!nb_hidden && !cross_edge) {
+                vec3 sc_n, ext_n;
+                froxel_load_local(curr_bank, ivec3(nxy, z), sc_n, ext_n);
+                float w = (i < 4) ? 2.0 : 1.0;
+                sum += sc_n * w;
+                w_sum += w;
+            }
+        }
+    }
+
+    return sum * rcp(w_sum);
+}
 
 void main() {
     ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
@@ -42,26 +114,45 @@ void main() {
     vec3 view_dir = normalize(view_ray_h.xyz / max(abs(view_ray_h.w), 1e-6));
     float inv_neg_vz = rcp(max(-view_dir.z, 1e-4));
 
+    float surf_c = froxel_column_max_surface_z(xy);
+    float surf_l = froxel_column_max_surface_z(max(xy + ivec2(-1, 0), ivec2(0)));
+    float surf_r = froxel_column_max_surface_z(min(xy + ivec2(1, 0), ivec2(FROXEL_X - 1, FROXEL_Y - 1)));
+    float surf_d = froxel_column_max_surface_z(max(xy + ivec2(0, -1), ivec2(0)));
+    float surf_u = froxel_column_max_surface_z(min(xy + ivec2(0, 1), ivec2(FROXEL_X - 1, FROXEL_Y - 1)));
+
     uint curr_bank = froxel_hist_bank_offset(frameCounter & 1);
     float inv_z_count = 1.0 / float(FROXEL_Z);
 
     vec3 acc_scatter = vec3(0.0);
     vec3 acc_trans = vec3(1.0);
     float z_prev = 0.0;
+    vec3 prev_scat = vec3(0.0);
+    bool have_prev = false;
 
     for (int z = 0; z < FROXEL_Z; ++z) {
         float z_next = froxel_u_to_z(float(z + 1) * inv_z_count, z_scale);
         float ds = (z_next - z_prev) * inv_neg_vz;
-        z_prev = z_next;
 
-        vec3 local_scatter, local_ext;
-        froxel_load_local(curr_bank, ivec3(xy, z), local_scatter, local_ext);
+        vec3 local_ext;
+        vec3 local_scatter = froxel_filtered_local_scatter(
+            curr_bank, xy, z, z_prev, z_next,
+            surf_c, surf_l, surf_r, surf_d, surf_u,
+            local_ext
+        );
+
+        vec3 integ_scatter = local_scatter;
+        if (have_prev && z_next < surf_c - 0.5) {
+            integ_scatter = mix(local_scatter, prev_scat, 0.25);
+        }
+        prev_scat = local_scatter;
+        have_prev = (z_next < surf_c - 0.5);
+        z_prev = z_next;
 
         vec3 opt_depth = local_ext * ds;
         vec3 step_trans = exp(-opt_depth);
         vec3 slab_factor = (1.0 - step_trans) / max(opt_depth, vec3(eps));
 
-        acc_scatter += acc_trans * (local_scatter * ds * slab_factor);
+        acc_scatter += acc_trans * (integ_scatter * ds * slab_factor);
         acc_trans *= step_trans;
 
         froxel_store_integrated(ivec3(xy, z), acc_scatter, acc_trans);
