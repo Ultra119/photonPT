@@ -59,7 +59,8 @@ bool raymarch_depth_buffer(
 
     // Intersection loop
 
-    for (int i = 0; i < intersection_step_count; ++i, ray_pos += ray_step) {
+    int march_steps = int(intersection_step_count) + int(frameCounter < -1);
+    for (int i = 0; i < march_steps; ++i, ray_pos += ray_step) {
 #ifdef LOD_MOD_ACTIVE
         if (ray_pos.z < 0.0) {
             continue;
@@ -90,7 +91,8 @@ bool raymarch_depth_buffer(
 
     // Refinement loop
 
-    for (int i = 0; i < refinement_step_count; ++i) {
+    int refine_steps = int(refinement_step_count) + int(frameCounter < -1);
+    for (int i = 0; i < refine_steps; ++i) {
         ray_step *= 0.5;
         if (clamp01(ray_pos) != ray_pos) {
             break;

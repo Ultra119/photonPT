@@ -11,10 +11,12 @@
 
 #include "/include/global.glsl"
 
+#if !defined PROGRAM_SHADOW_SOLID || defined COLORWHEEL
 out vec2 uv;
 
 flat out uint material_mask;
 flat out vec3 tint;
+#endif
 
 // --------------
 //   Attributes
@@ -75,9 +77,15 @@ uniform int renderStage;
 #include "/include/lighting/voxel/voxel_update.glsl"
 
 void main() {
+#if defined PROGRAM_SHADOW_SOLID && !defined COLORWHEEL
+    vec2 uv = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
+    uint material_mask = uint(max0(mc_Entity.x - 10000.0));
+    vec3 tint = gl_Color.rgb;
+#else
     uv = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
     material_mask = uint(max0(mc_Entity.x - 10000.0));
     tint = gl_Color.rgb;
+#endif
 
 #if !defined PROGRAM_SHADOW_ENTITIES || (defined RTGI_VOXELIZE_ENTITIES && RTGI_VOXELIZE_ENTITIES == 1)
     update_rt_voxel_grid(material_mask, tint, at_midBlock, clamp01(gl_MultiTexCoord1.xy * (1.0 / 240.0)), mc_midTexCoord, uv);

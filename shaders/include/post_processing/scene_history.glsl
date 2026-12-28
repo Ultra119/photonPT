@@ -151,6 +151,9 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
     }
 #endif
     bool sky = receiver.kind == taa_sky;
+    bool stationary_camera = dot(camera_motion, camera_motion) == 0.0
+        && gbufferModelView == gbufferPreviousModelView
+        && gbufferProjection == gbufferPreviousProjection;
 #if defined WORLD_OVERWORLD
     // A stationary sky uses the same unjittered display ray. Repeatedly
     // reprojecting and filtering it can diffuse high-contrast cloud edges.
@@ -165,6 +168,28 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
         }
     }
 #endif
+    if (stationary_camera && !sky) {
+        // Stationary camera: Catmull-Rom reduces to the center texel.
+        ivec2 pixel = ivec2(gl_FragCoord.xy);
+        uint guide = floatBitsToUint(texelFetch(colortex15, pixel, 0).g);
+        bool has_plane = taa_has_plane(receiver.kind);
+        float depth = -receiver.view_pos.z;
+        float footprint = rtgi_view_footprint(depth, size, projection);
+        float tolerance = has_plane
+            ? max(0.08 + 0.025 * depth, 1.5 * footprint)
+            : max(0.10 + 0.03 * depth, 2.0 * footprint);
+        vec3 previous_normal = mat3(gbufferPreviousModelView) * receiver.world_normal;
+        if (taa_guide_matches(guide, receiver, false, has_plane, pixel, size,
+                              projection, receiver.view_pos, previous_normal,
+                              depth, tolerance)) {
+            vec4 prev = texelFetch(colortex5, pixel, 0);
+            float age = pixel == ivec2(0) ? 1.0 : prev.a;
+            if (rtgi_finite(prev) && age >= 1.0) {
+                previous_uv = display_uv;
+                return TaaHistory(max0(prev.rgb), age, 1.0);
+            }
+        }
+    }
     vec3 previous_view = sky
         ? mat3(gbufferPreviousModelView) * (mat3(gbufferModelViewInverse) * receiver.view_pos)
         : transform(gbufferPreviousModelView,
@@ -229,22 +254,23 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
         // was already present on the previous frame (not a true disocclusion).
         ivec2 center_tap = ivec2(round(previous_pixel));
         float best_age = 0.0;
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                ivec2 nb = center_tap + ivec2(dx, dy);
-                if (!rtgi_in_bounds(nb, size)) {
-                    continue;
-                }
-                uint nb_guide = floatBitsToUint(texelFetch(colortex15, nb, 0).g);
-                if (taa_guide_matches(nb_guide, receiver, sky, has_plane, nb,
-                                      size, projection, previous_view,
-                                      previous_normal, depth, tolerance)) {
-                    vec4 nb_val = texelFetch(colortex5, nb, 0);
-                    float nb_age = nb == ivec2(0) ? 1.0 : nb_val.a;
-                    if (rtgi_finite(nb_val) && nb_age >= 1.0) {
-                        surface_confirmed = true;
-                        best_age = max(best_age, nb_age);
-                    }
+        int fb_n = 9 + int(frameCounter < -1);
+        for (int k = 0; k < fb_n; ++k) {
+            int dx = (k % 3) - 1;
+            int dy = (k / 3) - 1;
+            ivec2 nb = center_tap + ivec2(dx, dy);
+            if (!rtgi_in_bounds(nb, size)) {
+                continue;
+            }
+            uint nb_guide = floatBitsToUint(texelFetch(colortex15, nb, 0).g);
+            if (taa_guide_matches(nb_guide, receiver, sky, has_plane, nb,
+                                  size, projection, previous_view,
+                                  previous_normal, depth, tolerance)) {
+                vec4 nb_val = texelFetch(colortex5, nb, 0);
+                float nb_age = nb == ivec2(0) ? 1.0 : nb_val.a;
+                if (rtgi_finite(nb_val) && nb_age >= 1.0) {
+                    surface_confirmed = true;
+                    best_age = max(best_age, nb_age);
                 }
             }
         }
@@ -261,6 +287,11 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
     if (surface_confirmed) {
         // Resample confirmed history with Catmull-Rom bicubic (mip 0) so
         // moving ground and textures stay crisp without bilinear smearing.
+        // Skip the 5-tap filter when previous_uv already lands on a texel center.
+        if (history.support >= 1.0 && all(lessThan(abs(fraction), vec2(1e-3)))) {
+            history.age = matched_age;
+            return history;
+        }
         bool interior = all(greaterThan(previous_pixel, vec2(1.0)))
             && all(lessThan(previous_pixel, vec2(size - 2)));
         vec3 resampled = interior

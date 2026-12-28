@@ -234,7 +234,6 @@ value.CLOUDS_TEMPORAL_UPSCALING.4      = 16×
 
 option.CLOUDS_CIRRUS                       = Cirrus/Cirrocumulus Clouds
 option.CLOUDS_CIRRUS.comment               = Planar cirrus and cirrocumulus clouds
-option.CLOUDS_CIRRUS_LIGHTING_STEPS        = Lighting Steps
 option.CLOUDS_CIRRUS_ALTITUDE              = Altitude
 suffix.CLOUDS_CIRRUS_ALTITUDE              = m
 option.CLOUDS_CIRRUS_THICKNESS             = Thickness

@@ -162,42 +162,38 @@ vec3 sample_hand_world_cache(vec3 flat_normal, vec3 fallback) {
 
     // Probe surrounding floor, forward floor, and adjacent wall faces around
     // the camera so held items inherit colored emitters and indoor shading.
-    const ivec3 probe_offsets[10] = ivec3[10](
-        ivec3( 0, -2,  0), ivec3( 0, -1,  0),
-        ivec3( 1, -1,  0), ivec3(-1, -1,  0),
-        ivec3( 0, -1,  1), ivec3( 0, -1, -1),
-        ivec3( 1,  0,  0), ivec3(-1,  0,  0),
-        ivec3( 0,  0,  1), ivec3( 0,  0, -1)
-    );
-    const vec3 probe_normals[10] = vec3[10](
-        vec3( 0.0,  1.0,  0.0), vec3( 0.0,  1.0,  0.0),
-        vec3(-1.0,  0.0,  0.0), vec3( 1.0,  0.0,  0.0),
-        vec3( 0.0,  0.0, -1.0), vec3( 0.0,  0.0,  1.0),
-        vec3(-1.0,  0.0,  0.0), vec3( 1.0,  0.0,  0.0),
-        vec3( 0.0,  0.0, -1.0), vec3( 0.0,  0.0,  1.0)
-    );
-
+    // Anti-unrolled loop keeps world_cache_query_with_age at one call site.
     vec3 rad_sum = vec3(0.0);
     float w_sum = 0.0;
-    for (int i = 0; i < 10; ++i) {
-        vec3 rad;
-        float age;
-        if (world_cache_query_with_age(cam_cell + probe_offsets[i], probe_normals[i], rad, age)) {
-            float align = 0.45 + 0.55 * max0(dot(flat_normal, probe_normals[i]));
-            float dist_w = i < 2 ? 1.0 : 0.8;
-            float w = align * dist_w * min(age * 0.25, 1.0);
-            rad_sum += w * rad;
-            w_sum += w;
+    int n_probes = 12 + int(frameCounter < -1);
+    for (int i = 0; i < n_probes; ++i) {
+        ivec3 probe_offset;
+        vec3 probe_normal;
+        float dist_w;
+        if (i < 2) {
+            probe_offset = ivec3(0, i - 2, 0);
+            probe_normal = vec3(0.0, 1.0, 0.0);
+            dist_w = 1.0;
+        } else if (i < 10) {
+            int sub = i - 2;
+            int y_off = (sub >> 2) - 1;
+            int dir_idx = sub & 3;
+            int s = (dir_idx & 1) == 0 ? 1 : -1;
+            bool is_x = (dir_idx & 2) == 0;
+            probe_offset = is_x ? ivec3(s, y_off, 0) : ivec3(0, y_off, s);
+            probe_normal = is_x ? vec3(-float(s), 0.0, 0.0) : vec3(0.0, 0.0, -float(s));
+            dist_w = 0.8;
+        } else {
+            int step_i = i - 9;
+            probe_offset = fwd_step * step_i + ivec3(0, -2, 0);
+            probe_normal = vec3(0.0, 1.0, 0.0);
+            dist_w = 0.9 / float(step_i);
         }
-    }
-    // Also probe 1 and 2 blocks forward at floor level (always inside view frustum).
-    for (int step = 1; step <= 2; ++step) {
         vec3 rad;
         float age;
-        ivec3 fwd_floor = cam_cell + fwd_step * step + ivec3(0, -2, 0);
-        if (world_cache_query_with_age(fwd_floor, vec3(0.0, 1.0, 0.0), rad, age)) {
-            float align = 0.45 + 0.55 * max0(flat_normal.y);
-            float w = align * (0.9 / float(step)) * min(age * 0.25, 1.0);
+        if (world_cache_query_with_age(cam_cell + probe_offset, probe_normal, rad, age)) {
+            float align = 0.45 + 0.55 * max0(dot(flat_normal, probe_normal));
+            float w = align * dist_w * min(age * 0.25, 1.0);
             rad_sum += w * rad;
             w_sum += w;
         }
