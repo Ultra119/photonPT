@@ -12,6 +12,7 @@
 #include "/include/sky/clouds/density.glsl"
 #include "/include/sky/clouds/parameters.glsl"
 #include "/include/sky/clouds/scatter_clipmap.glsl"
+#include "/include/sky/clouds/upper_density.glsl"
 
 const float cloud_albedo = 0.9999;
 const vec3 cloud_ground_albedo = vec3(0.19, 0.20, 0.17);
@@ -224,7 +225,8 @@ vec4 cloud_source_weights(
     vec2 coarse_origin,
     float scatter_depth_m,
     float z_pow,
-    float view_solar_side
+    float view_solar_side,
+    out float out_lv_sun
 ) {
     bool is_fractus = local_h < 0.0;
     float lh = abs(local_h);
@@ -313,18 +315,19 @@ vec4 cloud_source_weights(
     }
 #endif
 
-    // Reuse precomputed fine solar beam ONLY inside the high-res fine cascade (never coarse
-    // on primary view, which can bleed sun through backlit storm rims); d0_sky_map (192x108)
-    // safely reuses lv_beam across the full 40 km volume.
+    // Reuse precomputed fine solar beam ONLY inside the high-res fine cascade when upper clouds
+    // are inactive (when upper layers are active, lv_beam includes upper_t so reusing -log(lv_beam)
+    // would amplify upper optical depth by 1/0.27425 = 3.65x and double-shadow direct sun).
     float sun_tau;
+    bool allow_lv_beam = !upper_clouds_active();
 #if defined PROGRAM_DEFERRED0
-    if (lv_w > 0.85) {
+    if (allow_lv_beam && lv_w > 0.85) {
         sun_tau = -log(max(lv_beam, 1e-4)) * (1.0 / cloud_scatter_transport_scale);
     } else {
         sun_tau = cloud_sun_depth(lit_pos, light, jitter, cam_dist, view_trans, zone_hft, cb_cache);
     }
 #else
-    if (in_fine_lv && lv_w > 0.98 && (lv_beam < 0.22 || view_trans < 0.32)) {
+    if (allow_lv_beam && in_fine_lv && lv_w > 0.98 && (lv_beam < 0.22 || view_trans < 0.32)) {
         sun_tau = -log(max(lv_beam, 1e-4)) * (1.0 / cloud_scatter_transport_scale);
     } else {
         sun_tau = cloud_sun_depth(lit_pos, light, jitter, cam_dist, view_trans, zone_hft, cb_cache);
@@ -352,7 +355,8 @@ vec4 cloud_source_weights(
     // never cutting opaque distant clouds or coarse-LV shell edges.
     float thin_gate = mix(0.35, 1.0, 1.0 - exp(-sigma_t_local * 450.0));
     vec2 fb = vec2(fb_raw.x * thin_gate, fb_raw.y);
-    vec2 incident = (lv_w > 0.995) ? lv_inc : mix(fb, lv_inc, lv_w);
+    float lv_use = (lv_w > 0.995) ? 1.0 : lv_w;
+    float sky = mix(fb.y, lv_inc.y, lv_use);
 
     float direct = phase * exp(-sun_tau_dir) * mix(1.0, 0.74, far_soft);
     // Physical 3-order local scattering around the sunlit skin:
@@ -366,8 +370,12 @@ vec4 cloud_source_weights(
     float oct2_tau = exp(-0.50 * sun_tau_dir) * (1.0 - exp(-1.25 * sun_tau_dir));
     float oct2_ph = henyey_greenstein_phase_safe(cos_vl, 0.76);
     float oct2_fwd = mix(0.85, 0.55, far_soft) * oct2_ph * oct2_tau * smoothstep(0.30, 0.80, cos_vl);
-    float multi = (0.90 * incident.x + local_ms) * isotropic_phase + oct2_fwd;
-    float sky = incident.y;
+
+    // Split LV multi-scatter (already attenuated 1x by upper clouds in cloud_scatter.csh)
+    // from local direct/skin/fallback solar scatter (attenuated 1x at hit in draw_troposphere_clouds)
+    // so upper-layer shadows are applied strictly 1x with zero double-darkening.
+    out_lv_sun = (0.90 * lv_inc.x * lv_use) * isotropic_phase;
+    float local_sun = direct + (0.90 * fb.x * (1.0 - lv_use) + local_ms) * isotropic_phase + oct2_fwd;
 
     // Partition upper-sky ambient across (zenith, solar-horizon, anti-solar-horizon)
     // with exact conservation (w_zen + w_fwd + w_back == 1):
@@ -383,13 +391,14 @@ vec4 cloud_source_weights(
     float w_fwd = w_horiz * f_fwd;
     float w_back = w_horiz - w_fwd;
 
-    return vec4(direct + multi, sky * w_zen, sky * w_fwd, sky * w_back);
+    return vec4(local_sun, sky * w_zen, sky * w_fwd, sky * w_back);
 }
 
 struct CloudIntegral {
     float transmission;
     float moment;
-    vec4 weights; // x = direct+multi, y = sky_zen, z = sky_fwd, w = sky_back
+    float lv_sun;
+    vec4 weights; // x = local direct+multi, y = sky_zen, z = sky_fwd, w = sky_back
 };
 
 void integrate_cloud_step(
@@ -398,12 +407,14 @@ void integrate_cloud_step(
     float extinction,
     float t,
     float ds,
-    vec4 weights
+    vec4 weights,
+    float lv_sun
 ) {
     float sigma_t = extinction * density;
     float step_t = exp(-sigma_t * ds);
     float factor = cloud_albedo * (1.0 - step_t);
     integral.weights += integral.transmission * factor * weights;
+    integral.lv_sun += integral.transmission * factor * lv_sun;
     integral.moment += integral.transmission * (1.0 - step_t) * t;
     integral.transmission *= step_t;
 }
@@ -457,7 +468,7 @@ CloudsResult draw_troposphere_clouds(
     float dir_hl = length(dir.xz);
     vec2 dir_h = (dir_hl > 1e-4) ? (dir.xz / dir_hl) : light_h;
     float view_solar_side = 0.5 + 0.5 * dot(dir_h, light_h);
-    CloudIntegral integral = CloudIntegral(1.0, 0.0, vec4(0.0));
+    CloudIntegral integral = CloudIntegral(1.0, 0.0, 0.0, vec4(0.0));
 
 #if defined PROGRAM_DEFERRED0
     // 192x108 omnidirectional sky map for reflections & hemisphere SH: fast macro march (-0.7 ms/frame)
@@ -544,13 +555,14 @@ CloudsResult draw_troposphere_clouds(
         }
         empty = 0;
         float jitter = fract(light_dither.x + float(i) * 0.75487766);
+        float lv_sun_w;
         vec4 weights = cloud_source_weights(
             density * extinction,
             pos, light, phase, dir, jitter, interval.x + sample_t, local_h, integral.transmission,
             zone_hft, cb_cache, fine_origin, coarse_origin, scatter_depth_m, z_pow,
-            view_solar_side
+            view_solar_side, lv_sun_w
         );
-        integrate_cloud_step(integral, density, extinction, sample_t, ds, weights);
+        integrate_cloud_step(integral, density, extinction, sample_t, ds, weights, lv_sun_w);
         // Keep crisp 28 m skin at entry, then smoothly relax step size even on translucent edges
         // so tall overhead cloud rims always finish cleanly without hitting the step budget.
         if (integral.transmission <= 0.25) {
@@ -564,6 +576,7 @@ CloudsResult draw_troposphere_clouds(
     if (integral.transmission < 0.025) {
         float opacity = 1.0 - integral.transmission;
         integral.weights /= opacity;
+        integral.lv_sun /= opacity;
         integral.moment /= opacity;
         integral.transmission = 0.0;
     }
@@ -574,6 +587,9 @@ CloudsResult draw_troposphere_clouds(
     float hit_mu = dot(hit, light) / max(hit_r, 1.0);
     vec3 incident = sunlight_color * active_light_color;
     vec3 direct = incident * atmosphere_transmittance(hit, light);
+    // Top-down shadow cast onto lower clouds by ~5 km altocumulus/altostratus & ~8.5 km cirrus/cirrostratus
+    // (applied 1x to local direct/skin/fallback; integral.lv_sun already includes 1x upper shadow from cloud_scatter.csh)
+    float upper_trans = upper_cloud_sun_transmittance(hit, light);
     vec3 terrain_irrad = incident * atmosphere_transmittance(vec3(0.0, planet_radius, 0.0), light);
     // Curved-Earth twilight terminator over +/-100 km: near sunrise/sunset, clouds on the
     // anti-solar horizon sit at lower local sun elevation (entering Earth's shadow earlier)
@@ -594,7 +610,7 @@ CloudsResult draw_troposphere_clouds(
     vec3 sky_sc = sky_total * (sky_color * (1.40 / tau)) * curve_sky_scale;
 #endif
 
-    vec3 scattering = integral.weights.x * direct
+    vec3 scattering = (integral.lv_sun + integral.weights.x * upper_trans) * direct
         + sky_sc + ground_acc * ground;
     vec3 radiance = clouds_aerial_perspective(
         scattering, integral.transmission, eye, hit, dir, clear_sky
