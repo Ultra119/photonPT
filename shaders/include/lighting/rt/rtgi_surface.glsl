@@ -19,8 +19,20 @@ ivec2 rtgi_active_size(ivec2 size) {
     return clamp(ivec2(ceil(vec2(size) * taau_render_scale - 0.5)), ivec2(0), size);
 }
 
+ivec2 rtgi_gi_active_size(ivec2 full_size, ivec2 gi_size) {
+    ivec2 full_active = rtgi_active_size(full_size);
+    ivec2 scaled = rtgi_active_size(gi_size);
+#if defined TAA && defined TAAU
+    // Never let TAAU shrink effective RTGI resolution below 0.25x display size.
+    ivec2 floor_size = ivec2(ceil(vec2(full_size) * 0.25 - 0.5));
+    return clamp(max(scaled, floor_size), ivec2(0), min(gi_size, full_active));
+#else
+    return min(scaled, full_active);
+#endif
+}
+
 RtgiGrid rtgi_grid(ivec2 full_size, ivec2 gi_size) {
-    return RtgiGrid(full_size, rtgi_active_size(full_size), rtgi_active_size(gi_size));
+    return RtgiGrid(full_size, rtgi_active_size(full_size), rtgi_gi_active_size(full_size, gi_size));
 }
 
 bool rtgi_in_bounds(ivec2 texel, ivec2 size) {

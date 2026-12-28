@@ -173,6 +173,32 @@ void main() {
 
     ivec2 full_texel = rtgi_anchor(texel, grid);
     RtgiOpaqueDepth surface = rtgi_opaque_depth(full_texel);
+#if RTGI_RESOLUTION != 2
+    if (surface.kind == rtgi_sky) {
+        ivec2 lo = texel * grid.full_active / grid.gi_active;
+        ivec2 hi = min((texel + 1) * grid.full_active / grid.gi_active, grid.full_active);
+        ivec2 c0 = lo;
+        RtgiOpaqueDepth s0 = rtgi_opaque_depth(c0);
+        if (s0.kind == rtgi_world) {
+            full_texel = c0;
+            surface = s0;
+        } else {
+            ivec2 c1 = ivec2(hi.x - 1, lo.y);
+            RtgiOpaqueDepth s1 = rtgi_opaque_depth(c1);
+            if (s1.kind == rtgi_world) {
+                full_texel = c1;
+                surface = s1;
+            } else {
+                ivec2 c2 = ivec2(lo.x, hi.y - 1);
+                RtgiOpaqueDepth s2 = rtgi_opaque_depth(c2);
+                if (s2.kind == rtgi_world) {
+                    full_texel = c2;
+                    surface = s2;
+                }
+            }
+        }
+    }
+#endif
     if (surface.kind != rtgi_world) {
         // Hand and LoD are shaded by the receiver-local fallback in D4.
         uvec4 guide = rtgi_pack_guide(full_texel, 0.0, vec2(0.0), 0u,
@@ -261,6 +287,9 @@ void main() {
     uint distance_count = 0u;
     uint bounce_emitter_packed = 0u;
     bool valid_batch = rtgi_finite(direct_emitter);
+#if RTGI_RAY_COUNT != 1
+    uint valid_rays = 0u;
+#endif
 #ifdef RTGI_RESTIR_GI
     RestirGiReservoir initial_gi = restir_gi_empty_reservoir();
 #endif
@@ -269,7 +298,8 @@ void main() {
     if (valid_batch) {
         const int r = 0;
 #else
-    for (int r = 0; r < RTGI_RAY_COUNT && valid_batch; ++r) {
+    if (valid_batch)
+    for (int r = 0; r < RTGI_RAY_COUNT; ++r) {
 #endif
         uint ray_seed = lowbias32(seed + uint(r + 1) * 0x27d4eb2du);
         vec2 primary_u = sample_stbn_ray(texel, frameCounter, r, ray_seed);
@@ -294,17 +324,19 @@ void main() {
             || !rtgi_finite(vec4(indirect_tinted, 0.0))
             || any(lessThan(pt_direct, vec3(0.0)))
             || any(lessThan(pt_indirect, vec3(0.0)))) {
+#if RTGI_RAY_COUNT == 1
             valid_batch = false;
-#if RTGI_RAY_COUNT != 1
-            break;
 #endif
         } else {
+#if RTGI_RAY_COUNT != 1
+        ++valid_rays;
+#endif
         if (bounce_emitter_packed == 0u && pt.bounce_emitter_packed != 0u) {
             bounce_emitter_packed = pt.bounce_emitter_packed;
         }
 
 #ifdef RTGI_RESTIR_GI
-        accum_radiance += pt_direct / float(RTGI_RAY_COUNT);
+        accum_radiance += pt_direct;
         if (pt.hit_source == rtgi_hit_voxel
             || pt.hit_source == rtgi_hit_volume_exit
             || pt.hit_source == rtgi_hit_distance_limit) {
@@ -329,7 +361,7 @@ void main() {
             }
         }
 #else
-        accum_radiance += (pt_direct + indirect_tinted) / float(RTGI_RAY_COUNT);
+        accum_radiance += pt_direct + indirect_tinted;
 #endif
 
         if (pt.hit_source == rtgi_hit_voxel) {
@@ -343,13 +375,24 @@ void main() {
         }
     }
 
+#if RTGI_RAY_COUNT != 1
+    valid_batch = valid_batch && valid_rays > 0u;
+    float ray_norm = valid_rays > 0u ? (1.0 / float(valid_rays)) : 0.0;
+    accum_radiance *= ray_norm;
+#endif
+
 #ifdef RTGI_RESTIR_GI
     if (valid_batch) {
-        initial_gi.count = uint(RTGI_RAY_COUNT);
+#if RTGI_RAY_COUNT == 1
+        const uint eff_rays = 1u;
+#else
+        uint eff_rays = valid_rays;
+#endif
+        initial_gi.count = eff_rays;
         if (initial_gi.sample_data.kind != restir_gi_kind_empty
             && initial_gi.target_pdf > 0.0 && initial_gi.w_sum > 0.0) {
             initial_gi.weight = initial_gi.w_sum
-                / (float(RTGI_RAY_COUNT) * initial_gi.target_pdf);
+                / (float(eff_rays) * initial_gi.target_pdf);
         } else {
             initial_gi.sample_data = restir_gi_empty_sample();
             initial_gi.weight = 0.0;

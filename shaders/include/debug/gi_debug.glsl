@@ -160,27 +160,30 @@ vec3 gi_debug_stamp_swatch(vec3 color, ivec2 texel) {
         : color;
 }
 
+vec2 gi_debug_active_uv(vec2 uv, ivec2 tex_size) {
+    ivec2 active_sz = rtgi_gi_active_size(ivec2(view_res), tex_size);
+    return uv * (vec2(active_sz) / max(vec2(tex_size), vec2(1.0)));
+}
+
 // View dispatcher
 vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
 #if GI_DEBUG == GI_DEBUG_OFF
     return fallback;
 #else
-    vec2 rtgi_uv = taau_framebuffer_uv(uv);
-
     // The temporal pass ping-pongs: ping writes accum, !ping writes history.
     bool ping = (frameCounter & 1) == 0;
 
 #if GI_DEBUG == GI_DEBUG_RAW
-    return gi_debug_tonemap(texture(rtgi_raw_sampler, rtgi_uv).rgb);
+    return gi_debug_tonemap(texture(rtgi_raw_sampler, gi_debug_active_uv(uv, textureSize(rtgi_raw_sampler, 0))).rgb);
 #elif GI_DEBUG == GI_DEBUG_HISTORY
     return gi_debug_tonemap(
-        ping ? texture(rtgi_accum_sampler, rtgi_uv).rgb
-             : texture(rtgi_history_sampler, rtgi_uv).rgb
+        ping ? texture(rtgi_accum_sampler, gi_debug_active_uv(uv, textureSize(rtgi_accum_sampler, 0))).rgb
+             : texture(rtgi_history_sampler, gi_debug_active_uv(uv, textureSize(rtgi_history_sampler, 0))).rgb
     );
 #elif GI_DEBUG == GI_DEBUG_FILTERED
-    return gi_debug_tonemap(texture(rtgi_filtered_sampler, rtgi_uv).rgb);
+    return gi_debug_tonemap(texture(rtgi_filtered_sampler, gi_debug_active_uv(uv, textureSize(rtgi_filtered_sampler, 0))).rgb);
 #elif GI_DEBUG == GI_DEBUG_VARIANCE
-    ivec2 var_size = rtgi_active_size(textureSize(rtgi_stats_even_sampler, 0));
+    ivec2 var_size = rtgi_gi_active_size(ivec2(view_res), textureSize(rtgi_stats_even_sampler, 0));
     ivec2 var_texel = clamp(ivec2(uv * vec2(var_size)), ivec2(0), var_size - 1);
     vec4 stats = ping ? texelFetch(rtgi_stats_even_sampler, var_texel, 0)
                       : texelFetch(rtgi_stats_odd_sampler, var_texel, 0);
@@ -199,7 +202,7 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
                    : mix(col_yellow, col_red, (t_var - 0.66) * 3.0);
     return var_color;
 #elif GI_DEBUG == GI_DEBUG_SPP
-    ivec2 spp_size = rtgi_active_size(textureSize(rtgi_stats_even_sampler, 0));
+    ivec2 spp_size = rtgi_gi_active_size(ivec2(view_res), textureSize(rtgi_stats_even_sampler, 0));
     ivec2 spp_texel = clamp(ivec2(uv * vec2(spp_size)), ivec2(0), spp_size - 1);
     vec4 stats = ping ? texelFetch(rtgi_stats_even_sampler, spp_texel, 0)
                       : texelFetch(rtgi_stats_odd_sampler, spp_texel, 0);
@@ -208,7 +211,7 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     return mix(vec3(0.0, 0.15, 0.45), vec3(1.0, 0.85, 0.20), spp_t);
 #elif GI_DEBUG == GI_DEBUG_RESET
     // Temporal reset reason visualization.
-    ivec2 state_size = rtgi_active_size(textureSize(rtgi_state_sampler, 0));
+    ivec2 state_size = rtgi_gi_active_size(ivec2(view_res), textureSize(rtgi_state_sampler, 0));
     ivec2 state_texel = clamp(
         ivec2(uv * vec2(state_size)),
         ivec2(0),
@@ -236,7 +239,7 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     return vec3(1.00, 0.65, 0.00); // Adaptive change
 #elif GI_DEBUG == GI_DEBUG_BYPASS
     // Filter convergence and estimated error of the temporal mean.
-    ivec2 bp_size = rtgi_active_size(textureSize(rtgi_stats_even_sampler, 0));
+    ivec2 bp_size = rtgi_gi_active_size(ivec2(view_res), textureSize(rtgi_stats_even_sampler, 0));
     ivec2 bp_texel = clamp(ivec2(uv * vec2(bp_size)), ivec2(0), bp_size - 1);
     vec4 stats = ping ? texelFetch(rtgi_stats_even_sampler, bp_texel, 0)
                       : texelFetch(rtgi_stats_odd_sampler, bp_texel, 0);
@@ -254,9 +257,9 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     vec3 bp_blurred = (bp_se_gate <= bp_count_ramp) ? bp_noisy : bp_fresh;
     return mix(bp_blurred, bp_sharp, bp_count_ramp * bp_se_gate);
 #elif GI_DEBUG == GI_DEBUG_HIT
-    return gi_debug_hit_mask(gi_debug_smooth_3x3(rtgi_hit_sampler, rtgi_uv));
+    return gi_debug_hit_mask(gi_debug_smooth_3x3(rtgi_hit_sampler, gi_debug_active_uv(uv, textureSize(rtgi_hit_sampler, 0))));
 #elif GI_DEBUG == GI_DEBUG_EMITTER
-    ivec2 size = rtgi_active_size(textureSize(rtgi_emitter_debug_sampler, 0));
+    ivec2 size = rtgi_gi_active_size(ivec2(view_res), textureSize(rtgi_emitter_debug_sampler, 0));
     ivec2 pixel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
     vec4 emitter = texelFetch(rtgi_emitter_debug_sampler, pixel, 0);
     if (emitter.a < 2.0) {
@@ -264,7 +267,7 @@ vec3 gi_debug_view(ivec2 texel, vec2 uv, vec3 fallback) {
     }
     return gi_debug_tonemap(emitter.rgb);
 #elif GI_DEBUG == GI_DEBUG_REJECT
-    ivec2 reject_size = rtgi_active_size(textureSize(rtgi_reject_sampler, 0));
+    ivec2 reject_size = rtgi_gi_active_size(ivec2(view_res), textureSize(rtgi_reject_sampler, 0));
     ivec2 reject_texel = clamp(ivec2(uv * vec2(reject_size)), ivec2(0), reject_size - 1);
     return gi_debug_reject_mask(texelFetch(rtgi_reject_sampler, reject_texel, 0));
 #else

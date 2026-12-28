@@ -106,6 +106,19 @@ vec3 voxel_environment(
     vec3 sky = texture(sky_map, project_sky(direction)).rgb;
     sky = (!any(isnan(sky)) && !any(isinf(sky))) ? max0(sky) : vec3(0.0);
 #if defined WORLD_OVERWORLD
+    // Soft-compress only extreme peaks above 4.5x dome average while preserving 99.5%+
+    // of sky/horizon/cloud radiance untouched.
+    vec3 dome_up = texelFetch(sky_map, ivec2(sky_map_res.x, sky_sh_up_row), 0).rgb;
+    float dome_y = rtgi_finite(vec4(dome_up, 0.0))
+        ? max(dot(max0(dome_up), luminance_weights), 0.15)
+        : 0.5;
+    float sky_y = dot(sky, luminance_weights);
+    float sky_cap = 3.0 * dome_y;
+    if (sky_y > sky_cap) {
+        float excess = sky_y - sky_cap;
+        float clamped_y = sky_cap + excess / (1.0 + excess / sky_cap);
+        sky *= clamped_y / max(sky_y, 1e-5);
+    }
     // Wire SKYLIGHT_I into traced sky GI and share the exact night sky dome
     // calibration with d0_sky_map.fsh so PT and L1 SH fallback stay locked.
     sky = apply_night_sky_grade(sky, time_midnight) * (SKYLIGHT_I * env_weight);

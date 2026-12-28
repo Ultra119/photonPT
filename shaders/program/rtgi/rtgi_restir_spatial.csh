@@ -376,7 +376,12 @@ void main() {
         vec3 view_normal = mat3(gbufferModelView) * world_normal;
         float footprint = rtgi_view_footprint(-center_view.z, grid.gi_active, gbufferProjection);
         float grazing = max(abs(dot(view_normal, normalize(center_view))), 0.02);
-        float max_chord = min(2.0, 0.25 + 3.0 * footprint / grazing);
+        // Bound spatial chord tightly in world space so oblique/grazing slopes
+        // never clone reservoirs across 2-block foreshortened spans.
+        float max_chord = min(0.85, 0.25 + 2.75 * footprint);
+        float n_xy_len = length(view_normal.xy);
+        vec2 fore_dir = n_xy_len > 1e-4 ? (view_normal.xy / n_xy_len) : vec2(0.0);
+        float fore_squash = clamp(grazing, 0.05, 1.0);
 
 #if RTGI_RESOLUTION == 0
         const float max_search_radius = 6.0;
@@ -407,7 +412,11 @@ void main() {
             float rad = search_radius * sqrt(
                 (float(k) + 0.15 + 0.85 * rad_u) / float(spatial_budget)
             );
-            ivec2 tap = texel + ivec2(round(rad * vec2(cos(angle), sin(angle))));
+            vec2 offset_px = rad * vec2(cos(angle), sin(angle));
+            if (!two_sided) {
+                offset_px -= (1.0 - fore_squash) * dot(offset_px, fore_dir) * fore_dir;
+            }
+            ivec2 tap = texel + ivec2(round(offset_px));
             if (tap == texel || !rtgi_in_bounds(tap, grid.gi_active)) {
                 continue;
             }
@@ -790,9 +799,12 @@ void main() {
         float c_pdf = 0.0;
         uint c_trans_p = packUnorm4x8(vec4(1.0, 1.0, 1.0, 0.0));
         {
-            RestirGiReservoir cg = restir_gi_unpack(
-                load_gi_reservoir(texel, target_res, restir_gi_temporal_bank)
-            );
+            RestirGiSlot cg_slot = load_gi_reservoir(texel, target_res, restir_gi_temporal_bank);
+            // Persist the pre-spatial temporal reservoir into bank 0 (decoupled
+            // ReSTIR GI) so spatial clones never random-walk across blocks or
+            // enter the 90-degree corner m_c = 1.0 feedback attractor.
+            store_gi_reservoir(texel, target_res, restir_gi_history_bank, cg_slot);
+            RestirGiReservoir cg = restir_gi_unpack(cg_slot);
             uint cc = min(cg.count, 63u);
             gi_st |= (cc << 5u) | (cc << 17u);
             if (cg.sample_data.kind != restir_gi_kind_empty && cg.weight > 0.0) {
@@ -1046,10 +1058,6 @@ void main() {
                 origin, world_normal, combined_gi, gi_winning_trans, two_sided
             );
         }
-        RestirGiReservoir feedback_gi = combined_gi;
-        feedback_gi.count = min(feedback_gi.count, restir_gi_feedback_cap);
-        restir_gi_set_trans(feedback_gi, gi_winning_trans);
-        store_gi_reservoir(texel, target_res, restir_gi_history_bank, restir_gi_pack(feedback_gi));
         bool ok_gi = rtgi_finite(vec4(indirect_gi, 0.0))
             && all(greaterThanEqual(indirect_gi, vec3(0.0)));
         valid_added = valid_added && ok_gi;

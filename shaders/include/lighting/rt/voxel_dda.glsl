@@ -1268,11 +1268,36 @@ vec3 rtgi_receiver_origin(usampler3D grid, vec3 voxel_pos, vec3 world_normal, ui
     if (!voxel_empty_for_transport(start_id) && !voxel_emitter_id(start_id)) {
         float nudge_dist = voxel_is_foliage_id(material) ? 0.22 : 0.06;
         vec3 nudged = voxel_pos + nudge_dist * world_normal;
+        bool escaped = false;
         if (all(greaterThanEqual(nudged, vec3(0.0)))
             && all(lessThan(nudged, rt_voxel_size_f))) {
             uint nudged_id = voxel_block_id(texelFetch(grid, ivec3(floor(nudged)), 0).r);
-            if (voxel_empty_for_transport(nudged_id)) {
+            if (voxel_empty_for_transport(nudged_id) || voxel_emitter_id(nudged_id)) {
                 origin = nudged;
+                escaped = true;
+            }
+        }
+        if (!escaped && !voxel_is_foliage_id(material)) {
+            vec3 an = abs(world_normal);
+            int axis = (an.x >= an.y && an.x >= an.z) ? 0 : (an.y >= an.z ? 1 : 2);
+            float sgn = world_normal[axis] >= 0.0 ? 1.0 : -1.0;
+            ivec3 step_n = ivec3(0);
+            step_n[axis] = int(sgn);
+            ivec3 out_cell = start_cell + step_n;
+            if (is_inside_voxel_grid(out_cell)) {
+                uint out_id = voxel_block_id(texelFetch(grid, out_cell, 0).r);
+                if (voxel_empty_for_transport(out_id) || voxel_emitter_id(out_id)) {
+                    float face_plane = float(start_cell[axis]) + (sgn > 0.0 ? 1.0 : 0.0);
+                    float to_face = (face_plane - voxel_pos[axis]) * sgn;
+                    if (to_face >= 0.0 && to_face <= 0.35) {
+                        vec3 snapped = voxel_pos;
+                        snapped[axis] = face_plane + sgn * voxel_receiver_bias;
+                        if (all(greaterThanEqual(snapped, vec3(0.0)))
+                            && all(lessThan(snapped, rt_voxel_size_f))) {
+                            origin = snapped;
+                        }
+                    }
+                }
             }
         }
     }
