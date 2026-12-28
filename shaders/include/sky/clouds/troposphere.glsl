@@ -568,8 +568,7 @@ CloudsResult draw_troposphere_clouds(
         float sample_t = t + 0.5 * ds;
         vec3 pos = origin + dir * sample_t;
         if (!cloud_column_is_empty_cb(pos, cb_cache)) {
-            float lh;
-            float d = cloud_view_density_mode_cached(pos, sample_t, interval.x + sample_t, 0, zone_hft, cb_cache, lh);
+            float d = cloud_view_density_mode_cached(pos, sample_t, interval.x + sample_t, 0, zone_hft, cb_cache);
             if (d > 0.0) {
                 float st_t = exp(-extinction * d * ds);
                 moment += transmission * (1.0 - st_t) * sample_t;
@@ -717,9 +716,9 @@ CloudsResult draw_troposphere_clouds(
     float transmission = 1.0;
     float moment = 0.0;
     float w_sum = 0.0;
-    // Antithetic pair of stratified free-flight vertices (only 4 floats live across primary loop!)
-    float p0a_t = 0.0, p0a_lh = 0.5;
-    float p0b_t = 0.0, p0b_lh = 0.5;
+    // Antithetic pair of stratified free-flight vertices (only 2 floats live across primary loop!)
+    float p0a_t = 0.0;
+    float p0b_t = 0.0;
 
     // 1. Primary raymarch: exact noiseless transmittance + antithetic R1 reservoir sampling
     for (int i = 0; i < budget && t < span && transmission > 0.02; ++i) {
@@ -745,9 +744,8 @@ CloudsResult draw_troposphere_clouds(
             : min(min(coarse, skin + 0.006 * cam_dist), span - t);
         float sample_t = t + dither * ds;
         vec3 pos = origin + dir * sample_t;
-        float local_h;
-        int view_mode = probe ? -1 : ((transmission < 0.35) ? 1 : 2);
-        float density = cloud_view_density_mode_cached(pos, sample_t, interval.x + sample_t, view_mode, vec3(zone_hft), cb_cache, local_h);
+        int view_mode = probe ? -1 : 1;
+        float density = cloud_view_density_mode_cached(pos, sample_t, interval.x + sample_t, view_mode, vec3(zone_hft), cb_cache);
         if (probe) {
             if (density <= 0.0) { t += ds; continue; }
             fine = true;
@@ -768,9 +766,9 @@ CloudsResult draw_troposphere_clouds(
         transmission *= step_t;
         w_sum += w_step;
         float u_a = fract(light_dither.x + float(i) * 0.61803399);
-        if (u_a * w_sum < w_step) { p0a_t = sample_t; p0a_lh = local_h; }
+        if (u_a * w_sum < w_step) p0a_t = sample_t;
         float u_b = fract(u_a + 0.5);
-        if (u_b * w_sum < w_step) { p0b_t = sample_t; p0b_lh = local_h; }
+        if (u_b * w_sum < w_step) p0b_t = sample_t;
         if (transmission <= 0.25) skin *= cloud_deep_growth;
         else skin = min(skin * 1.18, coarse);
     }
