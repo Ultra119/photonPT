@@ -15,6 +15,7 @@
 
 #include "/include/lighting/cloud_shadow_projection.glsl"
 #include "/include/sky/clouds/common.glsl"
+#include "/include/sky/horizon.glsl"
 #include "/include/sky/clouds/density.glsl"
 #include "/include/sky/clouds/parameters.glsl"
 #include "/include/sky/clouds/scatter_clipmap.glsl"
@@ -529,7 +530,7 @@ void cloud_pt_close_cache(
 // (used for water/glossy reflections & hemisphere ambient SH without temporal accumulation).
 CloudsResult draw_troposphere_clouds(
     vec3 eye,
-    vec3 dir,
+    vec3 view_dir,
     vec3 clear_sky,
     float distance_to_terrain,
     float dither,
@@ -544,6 +545,7 @@ CloudsResult draw_troposphere_clouds(
         && clouds_params.convection.y <= 0.02) {
         return clouds_not_hit;
     }
+    vec3 dir = cloud_horizon_direction(view_dir, troposphere_bottom() - length(eye));
     vec2 interval = troposphere_view_interval(eye, dir);
     float span = min(interval.y - interval.x, CLOUDS_VOLUMETRIC_DISTANCE);
     if (distance_to_terrain >= 0.0) span = min(span, distance_to_terrain - interval.x);
@@ -641,7 +643,7 @@ CloudsResult draw_troposphere_clouds(
     );
 
     vec3 scattering = cloud_albedo * opacity * ((lv_sun + local_sun * upper_trans) * direct_col + ambient_rad);
-    vec3 radiance = clouds_aerial_perspective(scattering, transmission, eye, hit, dir, clear_sky);
+    vec3 radiance = clouds_aerial_perspective(scattering, transmission, eye, hit, view_dir, clear_sky);
     return CloudsResult(vec4(radiance, opacity * opacity), transmission, apparent_distance, true);
 }
 
@@ -687,7 +689,7 @@ vec3 cloud_pt_sample_hg_u(vec3 wi, float g, float xi_cos, float xi_phi) {
 //   - Remaining deep orders closed into the 3D World-Space Radiance Cache (multi_sun + 3-lobe sky)
 CloudsResult draw_troposphere_clouds(
     vec3 eye,
-    vec3 dir,
+    vec3 view_dir,
     vec3 clear_sky,
     float distance_to_terrain,
     float dither,
@@ -702,6 +704,7 @@ CloudsResult draw_troposphere_clouds(
         && clouds_params.convection.y <= 0.02) {
         return clouds_not_hit;
     }
+    vec3 dir = cloud_horizon_direction(view_dir, troposphere_bottom() - length(eye));
     vec2 interval = troposphere_view_interval(eye, dir);
     float span = min(interval.y - interval.x, CLOUDS_VOLUMETRIC_DISTANCE);
     if (distance_to_terrain >= 0.0) {
@@ -1153,10 +1156,9 @@ CloudsResult draw_troposphere_clouds(
     float upper_trans = upper_cloud_sun_transmittance(hit_final, light);
     // Apply camera-path extinction before averaging the two direct samples.
     // All higher orders share their first vertex on the camera ray.
-    float haze = cloud_air_haze(dir);
-    fwd_sky = cloud_air_background(dir, clear_sky, haze);
-    vec3 tr_a = cloud_air_transmission(eye, dir, p0a_dist, haze);
-    vec3 tr_b = cloud_air_transmission(eye, dir, p0b_dist, haze);
+    fwd_sky = cloud_air_background(view_dir, clear_sky);
+    vec3 tr_a = cloud_air_transmission(eye, view_dir, p0a_dist);
+    vec3 tr_b = cloud_air_transmission(eye, view_dir, p0b_dist);
 #if CLOUDS_PT_BOUNCES <= 1
     vec3 tr_path = tr_a;
 #else

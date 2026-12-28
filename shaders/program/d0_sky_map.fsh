@@ -123,7 +123,6 @@ uniform float biome_may_snow;
 // ------------
 
 #define ATMOSPHERE_SCATTERING_LUT depthtex0
-#define CLOUDS_USE_SKY_MAP_HORIZON
 #ifdef CLOUDS_VOLUMETRIC_PRECOMPUTE_LOCAL_COVERAGE
 #define CLOUDS_USE_LOCAL_COVERAGE_MAP
 #endif
@@ -350,23 +349,6 @@ void main() {
                 sky_map = integrate_sky_map_sh_component(2);
 #else
                 sky_map = vec3(0.0);
-#endif
-                break;
-            }
-            case 3: {
-#if defined WORLD_OVERWORLD
-                vec3 dome = integrate_sky_map_dome();
-                vec3 target = max_of(dome) > 1e-6
-                    ? dome
-                    : overcast_horizon_mist(
-                          sky_color,
-                          sun_color,
-                          moon_color,
-                          vec3(0.0, 1.0, 0.0)
-                      );
-                sky_map = smooth_sky_metric(texel, target);
-#else
-                sky_map = ambient_color;
 #endif
                 break;
             }

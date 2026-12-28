@@ -10,7 +10,7 @@ const ivec2 sky_map_res = ivec2(191, 108);
 const vec2 sky_map_pixel_size = rcp(vec2(sky_map_res));
 
 // Reserved column (x = 191) row indices in colortex4:
-//   0: light_color, 1: ambient_color, 2: sky_sh_up (E_up/pi), 3: overcast_mist,
+//   0: light_color, 1: ambient_color, 2: sky_sh_up (E_up/pi),
 //   4..6: sky_clock_row (stationarity/weather/deck), 8..10: L1 sky SH,
 //   101: air_fog_ambient_color.
 const int sky_sh_up_row = 2;

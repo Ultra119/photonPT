@@ -40,7 +40,6 @@ flat in OverworldFogParameters fog_params;
 
 
 flat in float rainbow_amount;
-flat in float sky_overcast;
 #endif
 
 // ------------
@@ -336,8 +335,7 @@ void main() {
             sky_dir,
             atmosphere,
             clouds_and_aurora,
-            clouds_apparent_distance,
-            sky_overcast
+            clouds_apparent_distance
         );
 #else
         fragment_color = draw_sky(direction_world);
