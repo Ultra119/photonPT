@@ -16,21 +16,9 @@ layout(rgba16f) writeonly uniform image2D colorimg9;
 layout(rg16f) writeonly uniform image2D colorimg10;
 
 #if defined WORLD_OVERWORLD
-vec3 sun_color = vec3(0.0);
-vec3 moon_color = vec3(0.0);
-vec3 sky_color = vec3(0.0);
-vec3 cloud_sky_zenith = vec3(0.0);
-vec3 cloud_sky_fwd = vec3(0.0);
-vec3 cloud_sky_back = vec3(0.0);
 #define CLOUD_HAS_SKY_RADIANCE
 
-float aurora_amount = 0.0;
-mat2x3 aurora_colors = mat2x3(0.0);
-
 #include "/include/sky/clouds/parameters.glsl"
-CloudsParameters clouds_params = CloudsParameters(
-    vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0)
-);
 #endif
 
 // ------------
@@ -121,6 +109,15 @@ uniform float biome_humidity;
 #if defined WORLD_OVERWORLD
 #include "/include/sky/clouds/scatter_clipmap.glsl"
 #include "/include/sky/atmosphere.glsl"
+#define sun_color        (cloud_d1_sun.rgb)
+#define aurora_amount    (cloud_d1_sun.a)
+#define moon_color       (cloud_d1_moon.rgb)
+#define sky_color        (cloud_d1_sky.rgb)
+#define cloud_sky_zenith (cloud_d1_cloud_sky_zen.rgb)
+#define cloud_sky_fwd    (cloud_d1_cloud_sky_fwd.rgb)
+#define cloud_sky_back   (cloud_d1_cloud_sky_back.rgb)
+#define aurora_colors    mat2x3(cloud_d1_aurora0.rgb, cloud_d1_aurora1.rgb)
+#define clouds_params    CloudsParameters(cloud_d1_geom, cloud_d1_low, cloud_d1_conv, cloud_d1_org, cloud_d1_opt, cloud_d1_high)
 #include "/include/sky/aurora.glsl"
 #include "/include/sky/clouds.glsl"
 
@@ -177,19 +174,6 @@ void main() {
     vec2 clouds_data = vec2(0.0);
 
 #if defined WORLD_OVERWORLD
-    sun_color          = cloud_d1_sun.rgb;
-    aurora_amount      = cloud_d1_sun.a;
-    moon_color         = cloud_d1_moon.rgb;
-    sky_color          = cloud_d1_sky.rgb;
-    cloud_sky_zenith   = cloud_d1_cloud_sky_zen.rgb;
-    cloud_sky_fwd      = cloud_d1_cloud_sky_fwd.rgb;
-    cloud_sky_back     = cloud_d1_cloud_sky_back.rgb;
-    aurora_colors      = mat2x3(cloud_d1_aurora0.rgb, cloud_d1_aurora1.rgb);
-    clouds_params      = CloudsParameters(
-        cloud_d1_geom, cloud_d1_low, cloud_d1_conv,
-        cloud_d1_org, cloud_d1_opt, cloud_d1_high
-    );
-
     ivec2 checkerboard_pos = CLOUDS_TEMPORAL_UPSCALING * texel
         + clouds_checkerboard_offset(frameCounter % checkerboard_area);
 

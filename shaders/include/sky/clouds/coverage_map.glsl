@@ -622,9 +622,9 @@ vec2 sample_clouds_coverage_map(vec2 pos) {
     float radius = max(abs(pos.x), abs(pos.y));
     const vec4 ends = 124.0 * coverage_pitch;
     const vec4 starts = 96.0 * coverage_pitch;
-    if (radius <= starts.x) return sample_coverage_level(pos, 0);
-    int level = radius <= starts.y ? 1 : radius <= starts.z ? 2 : 3;
+    int level = radius <= starts.x ? 0 : (radius <= starts.y ? 1 : (radius <= starts.z ? 2 : 3));
     vec2 column = sample_coverage_level(pos, level);
+    if (level == 0) return column;
     int finer = level - 1;
     if (radius >= ends[finer]) return column;
     float weight = smoothstep(starts[finer], ends[finer], radius);
