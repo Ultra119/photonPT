@@ -195,8 +195,8 @@ float restir_target_pdf(
     return restir_target_pdf_from_geom(emission, cos_x, cos_y, distance_sq);
 }
 
-bool restir_trace_visibility(
-    usampler3D grid, vec3 origin, RestirSample s,
+bool restir_trace_visibility_cell(
+    usampler3D grid, vec3 origin, ivec3 cell,
     vec3 light_normal, vec3 delta, float distance_sq, out vec3 transmittance
 ) {
     transmittance = vec3(0.0);
@@ -205,12 +205,21 @@ bool restir_trace_visibility(
     float tol = max(voxel_endpoint_epsilon, 1e-4 * dist);
     float end = min(dist + tol, rt_primary_max_distance);
     VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility);
-    if (hit.status != voxel_hit_surface || hit.cell != s.cell
+    if (hit.status != voxel_hit_surface || hit.cell != cell
         || hit.normal != light_normal || abs(hit.distance - dist) > tol) {
         return false;
     }
     transmittance = hit.transmittance;
     return true;
+}
+
+bool restir_trace_visibility(
+    usampler3D grid, vec3 origin, RestirSample s,
+    vec3 light_normal, vec3 delta, float distance_sq, out vec3 transmittance
+) {
+    return restir_trace_visibility_cell(
+        grid, origin, s.cell, light_normal, delta, distance_sq, transmittance
+    );
 }
 
 bool restir_update(
@@ -233,9 +242,7 @@ RestirReservoir restir_sample_initial(
     usampler3D grid, vec3 origin, vec3 normal, uint seed, bool two_sided, int num_candidates
 ) {
     RestirReservoir r = restir_empty_reservoir();
-    vec3 best_light_normal = vec3(0.0);
     vec3 best_delta = vec3(0.0);
-    float best_dist_sq = 0.0;
     vec3 tree_normal = two_sided ? vec3(0.0) : normal;
     EmitterLocalCache lcache = build_emitter_local_cache(
         origin, tree_normal, rt_primary_max_distance
@@ -315,17 +322,20 @@ RestirReservoir restir_sample_initial(
         float ris_w = p_hat / p_area;
         float choose_u = random_dimension(cseed, EMITTER_ROOT_LEVEL + 4);
         if (restir_update(r, cand, ris_w, p_hat, choose_u)) {
-            best_light_normal = lnorm;
             best_delta = delta;
-            best_dist_sq = dist_sq;
         }
     }
 
     r.count = uint(num_candidates);
     if (r.sample_data.valid && r.target_pdf > 0.0 && r.w_sum > 0.0) {
+        int b_ax;
+        float b_sd;
+        restir_decode_face(r.sample_data.face, b_ax, b_sd);
+        vec3 best_light_normal = vec3(0.0);
+        best_light_normal[b_ax] = b_sd;
         vec3 trans;
         if (restir_trace_visibility(grid, origin, r.sample_data, best_light_normal,
-                                    best_delta, best_dist_sq, trans)) {
+                                    best_delta, dot(best_delta, best_delta), trans)) {
             r.weight = r.w_sum / (float(r.count) * r.target_pdf);
             r.tinted = any(lessThan(trans, vec3(0.999)));
         } else {

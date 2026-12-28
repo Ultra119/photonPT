@@ -4,7 +4,7 @@
 #include "/include/global.glsl"
 
 const vec2 workGroupsRender = vec2(1.0, 1.0);
-layout(local_size_x = 8, local_size_y = 8) in;
+layout(local_size_x = 8, local_size_y = 4) in;
 
 // ------------
 //   Uniforms
@@ -72,7 +72,7 @@ uniform vec3 view_light_dir;
 #include "/include/lighting/shadows/ssrt.glsl"
 #include "/include/lighting/shadows/shadow_denoise.glsl"
 
-shared vec4 tile_raw[8][8];
+shared vec4 tile_raw[4][8];
 
 bool shadow_material_is_thin_plant(uint material_mask) {
     return material_mask == 2u || material_mask == 3u || material_mask == 4u
@@ -393,7 +393,7 @@ void main() {
 
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
-            ivec2 p = clamp(local_id + ivec2(dx, dy), ivec2(0), ivec2(7));
+            ivec2 p = clamp(local_id + ivec2(dx, dy), ivec2(0), ivec2(7, 3));
             vec4 s = tile_raw[p.y][p.x];
             if (s.a > 0.5) {
                 m1_rgb += s.rgb;

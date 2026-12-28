@@ -9,7 +9,7 @@ const vec2 workGroupsRender = vec2(1.0, 1.0);
 #else
 const vec2 workGroupsRender = vec2(0.5, 0.5);
 #endif
-layout(local_size_x = 8, local_size_y = 8) in;
+layout(local_size_x = 8, local_size_y = 4) in;
 
 // Each invocation reads only the previous bank and writes only the current
 // bank. Use image loads here so neither image also needs a sampler binding.
@@ -174,53 +174,54 @@ RtgiHistory gather_history(
     if (history.weight < 0.15) {
         ivec2 center_tap = ivec2(round(vec2(base) + fraction));
         float fb_chord = is_foliage ? 0.85 : min(3.0, 0.20 + 3.0 * footprint / grazing);
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                ivec2 tap = center_tap + ivec2(dx, dy);
-                if (!rtgi_in_bounds(tap, grid.gi_active)) {
-                    continue;
-                }
-                ivec2 bo = tap - base;
-                if (all(greaterThanEqual(bo, ivec2(0))) && all(lessThanEqual(bo, ivec2(1)))) {
-                    continue;
-                }
-                uvec4 guide = load_guide(tap, previous_even);
-                vec3 view_pos;
-                if (!rtgi_guide_matches(guide, material)
-                    || !rtgi_view_from_guide(guide, grid.full_size, previous_jitter,
-                                             gbufferPreviousProjection, view_pos)) {
-                    continue;
-                }
-                vec3 tap_normal = mat3(gbufferPreviousModelView) * rtgi_guide_normal(guide);
-                float gw = is_foliage
-                    ? rtgi_foliage_weight(view_pos - predicted_view, normal, tap_normal, material, fb_chord)
-                    : rtgi_geometry_weight(view_pos - predicted_view, normal,
-                                           tap_normal, footprint, fb_chord);
-                if (gw <= 0.10) {
-                    continue;
-                }
-                vec4 mean = previous_even ? imageLoad(rtgi_accum_img, tap)
-                                          : imageLoad(rtgi_history_img, tap);
-                vec4 stats = previous_even ? imageLoad(rtgi_stats_even_img, tap)
-                                           : imageLoad(rtgi_stats_odd_img, tap);
-                if (!rtgi_finite(mean) || any(lessThan(mean.rgb, vec3(0.0)))
-                    || !rtgi_finite(stats) || stats.x < 0.0 || stats.y <= 0.0
-                    || stats.y > 1.0 || stats.z < 1.0) {
-                    continue;
-                }
-                vec2 d = vec2(tap) - (vec2(base) + fraction);
-                float weight = gw * (0.45 / (0.5 + dot(d, d)));
-                history.weight += weight;
-                float a = weight / history.weight;
-                float delta = dot(mean.rgb - history.mean.rgb, luminance_weights);
-                history.stats.x = mix(history.stats.x, stats.x, a) + a * (1.0 - a) * sqr(delta);
-                history.stats.yz = mix(history.stats.yz, stats.yz, a);
-                history.mean.rgb = mix(history.mean.rgb, mean.rgb, a);
-                if (weight > best_weight) {
-                    best_weight = weight;
-                    history.stats.w = stats.w;
-                    history.mean.a = mean.a;
-                }
+        int fb_n = 9 + int(frameCounter < -1);
+        for (int k = 0; k < fb_n; ++k) {
+            int dx = (k % 3) - 1;
+            int dy = (k / 3) - 1;
+            ivec2 tap = center_tap + ivec2(dx, dy);
+            if (!rtgi_in_bounds(tap, grid.gi_active)) {
+                continue;
+            }
+            ivec2 bo = tap - base;
+            if (all(greaterThanEqual(bo, ivec2(0))) && all(lessThanEqual(bo, ivec2(1)))) {
+                continue;
+            }
+            uvec4 guide = load_guide(tap, previous_even);
+            vec3 view_pos;
+            if (!rtgi_guide_matches(guide, material)
+                || !rtgi_view_from_guide(guide, grid.full_size, previous_jitter,
+                                         gbufferPreviousProjection, view_pos)) {
+                continue;
+            }
+            vec3 tap_normal = mat3(gbufferPreviousModelView) * rtgi_guide_normal(guide);
+            float gw = is_foliage
+                ? rtgi_foliage_weight(view_pos - predicted_view, normal, tap_normal, material, fb_chord)
+                : rtgi_geometry_weight(view_pos - predicted_view, normal,
+                                       tap_normal, footprint, fb_chord);
+            if (gw <= 0.10) {
+                continue;
+            }
+            vec4 mean = previous_even ? imageLoad(rtgi_accum_img, tap)
+                                      : imageLoad(rtgi_history_img, tap);
+            vec4 stats = previous_even ? imageLoad(rtgi_stats_even_img, tap)
+                                       : imageLoad(rtgi_stats_odd_img, tap);
+            if (!rtgi_finite(mean) || any(lessThan(mean.rgb, vec3(0.0)))
+                || !rtgi_finite(stats) || stats.x < 0.0 || stats.y <= 0.0
+                || stats.y > 1.0 || stats.z < 1.0) {
+                continue;
+            }
+            vec2 d = vec2(tap) - (vec2(base) + fraction);
+            float weight = gw * (0.45 / (0.5 + dot(d, d)));
+            history.weight += weight;
+            float a = weight / history.weight;
+            float delta = dot(mean.rgb - history.mean.rgb, luminance_weights);
+            history.stats.x = mix(history.stats.x, stats.x, a) + a * (1.0 - a) * sqr(delta);
+            history.stats.yz = mix(history.stats.yz, stats.yz, a);
+            history.mean.rgb = mix(history.mean.rgb, mean.rgb, a);
+            if (weight > best_weight) {
+                best_weight = weight;
+                history.stats.w = stats.w;
+                history.mean.a = mean.a;
             }
         }
         history.weight = min(history.weight, 0.85);
@@ -241,42 +242,43 @@ void rtgi_neighborhood_change(
     float sum_prev = center_prev;
     sample_count = 1;
     changed_count = 0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            ivec2 tap = texel + ivec2(x, y);
-            if (tap == texel || !rtgi_in_bounds(tap, grid.gi_active)) {
-                continue;
-            }
-            ivec2 prev_tap = tap + prev_shift;
-            if (!rtgi_in_bounds(prev_tap, grid.gi_active)) {
-                continue;
-            }
-            uvec4 guide = load_guide(tap, even);
-            if ((guide.w & rtgi_guide_raw_valid) == 0u || !rtgi_guide_matches(guide, material)) {
-                continue;
-            }
-            uvec4 p_guide = load_guide(prev_tap, previous_even);
-            if (!rtgi_guide_matches(p_guide, material)) {
-                continue;
-            }
-            vec4 raw = texelFetch(rtgi_raw_sampler, tap, 0);
-            vec4 prev_mean = previous_even ? imageLoad(rtgi_accum_img, prev_tap)
-                                           : imageLoad(rtgi_history_img, prev_tap);
-            vec3 tap_view;
-            if (!rtgi_finite(raw) || any(lessThan(raw.rgb, vec3(0.0)))
-                || !rtgi_finite(prev_mean) || any(lessThan(prev_mean.rgb, vec3(0.0)))
-                || !rtgi_view_from_guide(guide, grid.full_size, jitter, gbufferProjection, tap_view)) {
-                continue;
-            }
-            vec3 tap_normal = transpose(mat3(gbufferModelViewInverse)) * rtgi_guide_normal(guide);
-            if (rtgi_geometry_weight(tap_view - center_view, view_normal, tap_normal,
-                                     footprint, 0.25 + 3.0 * footprint) > 0.5) {
-                sum_raw += dot(raw.rgb, luminance_weights);
-                sum_prev += dot(prev_mean.rgb, luminance_weights);
-                ++sample_count;
-                if ((guide.w & rtgi_guide_emitter_changed) != 0u) {
-                    ++changed_count;
-                }
+    int nb_n = 9 + int(frameCounter < -1);
+    for (int k = 0; k < nb_n; ++k) {
+        int x = (k % 3) - 1;
+        int y = (k / 3) - 1;
+        ivec2 tap = texel + ivec2(x, y);
+        if (tap == texel || !rtgi_in_bounds(tap, grid.gi_active)) {
+            continue;
+        }
+        ivec2 prev_tap = tap + prev_shift;
+        if (!rtgi_in_bounds(prev_tap, grid.gi_active)) {
+            continue;
+        }
+        uvec4 guide = load_guide(tap, even);
+        if ((guide.w & rtgi_guide_raw_valid) == 0u || !rtgi_guide_matches(guide, material)) {
+            continue;
+        }
+        uvec4 p_guide = load_guide(prev_tap, previous_even);
+        if (!rtgi_guide_matches(p_guide, material)) {
+            continue;
+        }
+        vec4 raw = texelFetch(rtgi_raw_sampler, tap, 0);
+        vec4 prev_mean = previous_even ? imageLoad(rtgi_accum_img, prev_tap)
+                                       : imageLoad(rtgi_history_img, prev_tap);
+        vec3 tap_view;
+        if (!rtgi_finite(raw) || any(lessThan(raw.rgb, vec3(0.0)))
+            || !rtgi_finite(prev_mean) || any(lessThan(prev_mean.rgb, vec3(0.0)))
+            || !rtgi_view_from_guide(guide, grid.full_size, jitter, gbufferProjection, tap_view)) {
+            continue;
+        }
+        vec3 tap_normal = transpose(mat3(gbufferModelViewInverse)) * rtgi_guide_normal(guide);
+        if (rtgi_geometry_weight(tap_view - center_view, view_normal, tap_normal,
+                                 footprint, 0.25 + 3.0 * footprint) > 0.5) {
+            sum_raw += dot(raw.rgb, luminance_weights);
+            sum_prev += dot(prev_mean.rgb, luminance_weights);
+            ++sample_count;
+            if ((guide.w & rtgi_guide_emitter_changed) != 0u) {
+                ++changed_count;
             }
         }
     }
@@ -384,36 +386,37 @@ void main() {
                 vec3 view_n = transpose(mat3(gbufferModelViewInverse)) * world_normal;
                 float grazing = max(abs(dot(view_n, normalize(view_pos))), 0.02);
                 float max_chord = min(6.0, 0.15 + 2.5 * footprint / grazing);
-                for (int dy = -1; dy <= 1; ++dy) {
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        if (dx == 0 && dy == 0) {
-                            continue;
-                        }
-                        ivec2 nb = texel + ivec2(dx, dy);
-                        if (!rtgi_in_bounds(nb, grid.gi_active)) {
-                            continue;
-                        }
-                        uvec4 nb_guide = load_guide(nb, even);
-                        vec3 nb_view;
-                        if (!rtgi_view_from_guide(nb_guide, grid.full_size, jitter,
-                                                  gbufferProjection, nb_view)) {
-                            continue;
-                        }
-                        bool same_surf = false;
-                        if (rtgi_guide_matches(nb_guide, material)) {
-                            vec3 nb_n = transpose(mat3(gbufferModelViewInverse))
-                                * rtgi_guide_normal(nb_guide);
-                            float nb_gw = rtgi_is_foliage(material)
-                                ? rtgi_foliage_weight(nb_view - view_pos, view_n, nb_n, material, 0.85)
-                                : rtgi_geometry_weight(nb_view - view_pos, view_n, nb_n,
-                                                       footprint, max_chord);
-                            same_surf = nb_gw > 0.05;
-                        }
-                        if (same_surf) {
-                            ++same_surface_nbrs;
-                        } else if (-nb_view.z < center_depth - max(0.04, 0.015 * center_depth)) {
-                            ++fg_nbrs;
-                        }
+                int ph_n = 9 + int(frameCounter < -1);
+                for (int k = 0; k < ph_n; ++k) {
+                    int dx = (k % 3) - 1;
+                    int dy = (k / 3) - 1;
+                    if (dx == 0 && dy == 0) {
+                        continue;
+                    }
+                    ivec2 nb = texel + ivec2(dx, dy);
+                    if (!rtgi_in_bounds(nb, grid.gi_active)) {
+                        continue;
+                    }
+                    uvec4 nb_guide = load_guide(nb, even);
+                    vec3 nb_view;
+                    if (!rtgi_view_from_guide(nb_guide, grid.full_size, jitter,
+                                              gbufferProjection, nb_view)) {
+                        continue;
+                    }
+                    bool same_surf = false;
+                    if (rtgi_guide_matches(nb_guide, material)) {
+                        vec3 nb_n = transpose(mat3(gbufferModelViewInverse))
+                            * rtgi_guide_normal(nb_guide);
+                        float nb_gw = rtgi_is_foliage(material)
+                            ? rtgi_foliage_weight(nb_view - view_pos, view_n, nb_n, material, 0.85)
+                            : rtgi_geometry_weight(nb_view - view_pos, view_n, nb_n,
+                                                   footprint, max_chord);
+                        same_surf = nb_gw > 0.05;
+                    }
+                    if (same_surf) {
+                        ++same_surface_nbrs;
+                    } else if (-nb_view.z < center_depth - max(0.04, 0.015 * center_depth)) {
+                        ++fg_nbrs;
                     }
                 }
                 bool isolated_peephole = (same_surface_nbrs <= 1) && (fg_nbrs >= 3);

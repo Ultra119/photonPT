@@ -207,24 +207,23 @@ float sample_rt_ao(
     float sum = 0.0;
     float weight_sum = 0.0;
 
-    for (int y = 0; y <= 1; ++y) {
-        for (int x = 0; x <= 1; ++x) {
-            ivec2 offset = ivec2(x, y);
-            ivec2 tap = base + offset;
-            float weight = rtgi_bilinear_weight(offset, fraction);
-            if (weight <= 0.0 || !rtgi_in_bounds(tap, grid.gi_active)) {
-                continue;
-            }
-            vec4 sample_value = texelFetch(colortex6, tap, 0);
-            vec3 tap_view;
-            if (!rt_ao_view_pos(sample_value, tap, grid, jitter, gbufferProjection, tap_view)) {
-                continue;
-            }
-            vec3 tap_normal = rotation * decode_unit_vector(unpack_unorm_2x8(sample_value.a));
-            weight *= rtgi_geometry_weight(tap_view - view_pos, normal, tap_normal, footprint, chord);
-            sum += weight * sample_value.r;
-            weight_sum += weight;
+    int ao_n = 4 + int(frameCounter < -1);
+    for (int k = 0; k < ao_n; ++k) {
+        ivec2 offset = ivec2(k & 1, k >> 1);
+        ivec2 tap = base + offset;
+        float weight = rtgi_bilinear_weight(offset, fraction);
+        if (weight <= 0.0 || !rtgi_in_bounds(tap, grid.gi_active)) {
+            continue;
         }
+        vec4 sample_value = texelFetch(colortex6, tap, 0);
+        vec3 tap_view;
+        if (!rt_ao_view_pos(sample_value, tap, grid, jitter, gbufferProjection, tap_view)) {
+            continue;
+        }
+        vec3 tap_normal = rotation * decode_unit_vector(unpack_unorm_2x8(sample_value.a));
+        weight *= rtgi_geometry_weight(tap_view - view_pos, normal, tap_normal, footprint, chord);
+        sum += weight * sample_value.r;
+        weight_sum += weight;
     }
     return weight_sum > 1e-4 ? sum / weight_sum : 1.0;
 }
