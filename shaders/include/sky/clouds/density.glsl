@@ -883,24 +883,9 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
 
     float d = P;
     if (detail_mode >= 1) {
-        // P2.5d Edge Character (close foreground rays < 6 km; skip on asperitas wave ceiling)
         float crisp = smoothstep(0.22, 0.70, h);
-        if (detail_mode == 2 && ray_dist > 0.0 && ray_dist < 6000.0
-            && anvil_band < 0.25 && cb_tower_w < 0.25 && asperitas < 0.25) {
-            vec4 dummy_A;
-            float dummy_h;
-            float d_up = hzd_coarse_eval(
-                world_xz, h_m + 80.0, bottom_m, top_m, cov_eff, n, table_cu, size, ray_dist, false, true, dummy_A, dummy_h
-            );
-            float up_face = clamp(0.5 + (P - d_up) / 0.16, 0.0, 1.0);
-            vec2 probe = clouds_wind_dir * 1100.0;
-            float d_cov = sample_cloud_weather_world(world_xz - probe).x
-                        - sample_cloud_weather_world(world_xz + probe).x;
-            float lead = clamp(0.5 + d_cov / 0.28, 0.0, 1.0);
-            crisp = clamp(up_face * (0.45 + 1.10 * lead), 0.0, 1.0);
-        }
 
-        // Gently steer T & erosion strength by P2.5d crispness while keeping b22b8fe texture intact
+        // Gently steer T & erosion strength by height crispness while keeping b22b8fe texture intact
         T = mix(T * 0.45, mix(T, 1.0, 0.35 * type_billow), crisp);
         T = mix(T, 0.94, cb_tower_w * smoothstep(0.10, 0.35, h));
         T = mix(T, 0.06, anvil_band);
