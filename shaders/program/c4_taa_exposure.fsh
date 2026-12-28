@@ -74,7 +74,7 @@ uniform vec2 taa_offset;
                               // which further reduces ghosting but can
                               // introduce flickering artifacts
 #define TAA_OFFCENTER_REJECTION \
-    0.04 // Subtle crispness boost in motion without leaking raw jitter
+    0.09 // Bicubic resampling compensation
 #define TAAU_CONFIDENCE_REJECTION \
     3.5 // Controls the impact of the "confidence-of-quality" factor on temporal
         // upscaling. Tradeoff between image clarity and time taken to converge
@@ -163,7 +163,8 @@ vec3 neighborhood_clipping(
     float motion_pixels,
     out bool history_clipped,
     out vec3 out_min_color,
-    out vec3 out_max_color
+    out vec3 out_max_color,
+    out float pixel_outlier
 ) {
     vec3 min_color, max_color;
 
@@ -209,6 +210,7 @@ vec3 neighborhood_clipping(
     max_color += max_of(max_color, a, c, g, i);
     max_color *= 0.5;
 
+    pixel_outlier = 0.0;
 #ifdef TAA_VARIANCE_CLIPPING
     // Variance clipping ("An Excursion in Temporal Supersampling")
     mat2x3 moments;
@@ -219,12 +221,16 @@ vec3 neighborhood_clipping(
 
     // Strictness parameter: wider AABB reduces sub-pixel ping-pong flicker on
     // foliage, distant edges, and water sparkles while still clipping ghosts.
-    float static_gamma = mix(2.30, 2.75, linear_step(0.20, 1.0, distance_factor));
-    float moving_gamma = mix(1.45, 1.90, linear_step(0.20, 1.0, distance_factor));
-    float gamma = mix(static_gamma, moving_gamma, smoothstep(0.15, 2.0, motion_pixels));
+    float static_gamma = mix(2.35, 2.75, linear_step(0.20, 1.0, distance_factor));
+    float moving_gamma = mix(1.50, 1.90, linear_step(0.20, 1.0, distance_factor));
+    float gamma = mix(static_gamma, moving_gamma, smoothstep(0.05, 1.25, motion_pixels));
 
     vec3 mu = moments[0];
     vec3 sigma = sqrt(max0(moments[1] - moments[0] * moments[0]));
+
+    // Detect isolated 1-px pinholes (edges <= 1.41, isolated gaps ~2.83).
+    float center_z = abs(e.x - mu.x) / max(sigma.x, 0.02);
+    pixel_outlier = smoothstep(1.55, 2.55, center_z);
 
     min_color = max(min_color, mu - gamma * sigma);
     max_color = min(max_color, mu + gamma * sigma);
@@ -302,15 +308,22 @@ void main() {
         float distance_to_camera = receiver.kind == taa_sky ? far : length(receiver.view_pos);
         float distance_factor = 1.0 - exp2(-0.025 * distance_to_camera);
         float motion_pixels = length((uv - previous_uv) * vec2(size));
-        float motion_t = smoothstep(0.15, 2.0, motion_pixels);
+        float motion_t = smoothstep(0.05, 1.25, motion_pixels);
+        float stationary_w = 1.0 - smoothstep(0.01, 0.25, motion_pixels);
+        vec2 pixel_offset = 1.0 - abs(2.0 * fract(vec2(size) * previous_uv) - 1.0);
+        float center_align = sqrt(pixel_offset.x * pixel_offset.y);
 #ifndef TAAU
-        float min_alpha = mix(0.03, mix(0.09, 0.05, distance_factor), motion_t);
+        float min_alpha = mix(0.032, mix(0.12, 0.11, distance_factor), motion_t);
+        // Sub-pixel resampling compensation during slow motion.
+        float resamp_alpha = 0.11 * sqrt(max0(1.0 - center_align)) * (1.0 - stationary_w);
+        min_alpha = max(min_alpha, resamp_alpha);
 #else
         float min_alpha = mix(0.22, 0.07, distance_factor);
 #endif
         float alpha = max(1.0 / (history.age + 1.0), min_alpha);
         current_color = reinhard(current_color);
         vec3 history_color = reinhard(history.color);
+        float pixel_outlier = 0.0;
 
 #ifndef TAAU
         bool history_clipped;
@@ -318,8 +331,8 @@ void main() {
         history_color = neighborhood_clipping(texel, last_texel, current_color,
                                               history_color, distance_factor,
                                               motion_pixels, history_clipped,
-                                              min_color, max_color);
-        // Damp sub-pixel shimmer when history hugs the AABB edge or flashes in luma.
+                                              min_color, max_color, pixel_outlier);
+        // Damp sub-pixel shimmer when stationary.
         float luma_span = max(max_color.x - min_color.x, 1e-4);
         float luma_margin = min(history_color.x - min_color.x,
                                 max_color.x - history_color.x) / luma_span;
@@ -331,9 +344,11 @@ void main() {
         float luma_diff = abs(curr_luma - hist_luma) / max(max(curr_luma, hist_luma), 0.15);
         float luma_flicker = smoothstep(0.10, 0.50, luma_diff);
 
-        float flicker_damp = max(edge_flicker, luma_flicker);
-        alpha *= mix(1.0 - 0.68 * flicker_damp, 1.0 - 0.35 * flicker_damp, motion_t);
-        alpha = max(alpha, mix(0.015, 0.035, motion_t));
+        float flicker_damp = max(edge_flicker, 0.50 * luma_flicker);
+        float damped_alpha = max(alpha * (1.0 - 0.55 * flicker_damp), 0.020);
+        alpha = mix(alpha, damped_alpha, stationary_w);
+        // Suppress isolated 1-px foliage pinhole flashes.
+        alpha = max(alpha * (1.0 - 0.65 * pixel_outlier), 0.020);
 #else
         vec3 min_color = texture(colortex1, pos).rgb * 2.0 - 1.0;
         vec3 max_color = texture(colortex2, pos).rgb * 2.0 - 1.0;
@@ -350,13 +365,11 @@ void main() {
 
         alpha *= pow(confidence, TAAU_CONFIDENCE_REJECTION);
         alpha *= 1.0 - TAAU_FLICKER_REDUCTION * flicker_reduction;
-        alpha *= mix(1.0 - 0.55 * luma_flicker, 1.0 - 0.25 * luma_flicker, motion_t);
-        alpha = max(alpha, 0.025);
+        alpha *= 1.0 - 0.35 * luma_flicker * stationary_w;
+        alpha = max(alpha, mix(0.04, 0.025, stationary_w));
 #endif
 
-        vec2 pixel_offset = 1.0 - abs(2.0 * fract(vec2(size) * previous_uv) - 1.0);
-        float offcenter = mix(1.0 - TAA_OFFCENTER_REJECTION, 1.0,
-                              sqrt(pixel_offset.x * pixel_offset.y));
+        float offcenter = mix(1.0 - TAA_OFFCENTER_REJECTION * (1.0 - pixel_outlier), 1.0, center_align);
         float history_weight = (1.0 - alpha) * history.support * offcenter;
         current_color = reinhard_inverse(mix(current_color, history_color, history_weight));
     }
