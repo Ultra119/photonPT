@@ -1112,17 +1112,24 @@ CloudsResult draw_troposphere_clouds(
     float upper_trans = upper_cloud_sun_transmittance(hit_final, light);
     // Apply camera-path extinction before averaging the two direct samples.
     // All higher orders share their first vertex on the camera ray.
-    fwd_sky = cloud_air_background(view_dir, clear_sky);
+    vec3 camera_sky = cloud_air_background(view_dir, clear_sky);
     vec3 tr_a = cloud_air_transmission(eye, view_dir, p0a_dist);
     vec3 tr_b = cloud_air_transmission(eye, view_dir, p0b_dist);
+    vec3 sky_a = cloud_endpoint_sky(eye, view_dir, p0a_dist, camera_sky);
+    vec3 sky_b = sky_a;
+    if (p0a_t != p0b_t) {
+        sky_b = cloud_endpoint_sky(eye, view_dir, p0b_dist, camera_sky);
+    }
 #if CLOUDS_PT_BOUNCES <= 1
     vec3 tr_path = tr_a;
+    fwd_sky = sky_a;
 #else
     vec3 tr_path = u_lobe < 0.5 ? tr_a : tr_b;
+    fwd_sky = u_lobe < 0.5 ? sky_a : sky_b;
 #endif
     vec3 single = 0.5 * phase0 * (tr_a * exp(-sun_tau0a) + tr_b * exp(-sun_tau0b));
     vec3 multiple = (lv_sun + local_sun * upper_trans) * direct_col + ambient_rad_f;
-    vec3 airlight = (1.0 - 0.5 * (tr_a + tr_b)) * fwd_sky;
+    vec3 airlight = 0.5 * (max0(camera_sky - tr_a * sky_a) + max0(camera_sky - tr_b * sky_b));
     vec3 radiance = opacity * (airlight + cloud_albedo
         * (single * upper_trans * direct_col + multiple * tr_path));
     fwd_weight = (cloud_albedo * opacity * fwd_escape) * tr_path;

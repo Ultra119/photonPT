@@ -327,18 +327,19 @@ vec3 atmosphere_scattering_scaled(
     vec3 moon_color,
     vec3 moon_dir,
     bool use_klein_nishina_phase,
-    float mie_scale,
-    float mu_lift
+    vec3 local_up,
+    vec3 molecular_scale,
+    vec3 mie_scale
 ) {
     // Calculate nu, mu, mu_s
 
-    float mu = ray_dir.y + mu_lift;
+    float mu = dot(ray_dir, local_up);
 
     float nu_sun = dot(ray_dir, sun_dir);
     float nu_moon = dot(ray_dir, moon_dir);
 
-    float mu_sun = sun_dir.y;
-    float mu_moon = moon_dir.y;
+    float mu_sun = clamp(dot(sun_dir, local_up), -1.0, 1.0);
+    float mu_moon = clamp(dot(moon_dir, local_up), -1.0, 1.0);
 
     float horizon_mu = mix(
         -0.01,
@@ -496,8 +497,8 @@ vec3 atmosphere_scattering_scaled(
     vec3 mie_phase_moon = atmosphere_mie_phase_moon(nu_moon);
 
     vec3 atmosphere
-        = (scattering_sc + scattering_sm * mie_phase_sun * mie_scale) * sun_color
-        + (scattering_mc + scattering_mm * mie_phase_moon * mie_scale) * moon_color;
+        = (scattering_sc * molecular_scale + scattering_sm * mie_phase_sun * mie_scale) * sun_color
+        + (scattering_mc * molecular_scale + scattering_mm * mie_phase_moon * mie_scale) * moon_color;
 
     return atmosphere_post_processing(atmosphere);
 }
@@ -517,8 +518,9 @@ vec3 atmosphere_scattering(
         moon_color,
         moon_dir,
         use_klein_nishina_phase,
-        1.0,
-        0.0
+        vec3(0.0, 1.0, 0.0),
+        vec3(1.0),
+        vec3(1.0)
     );
 }
 

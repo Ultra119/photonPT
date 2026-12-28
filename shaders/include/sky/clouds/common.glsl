@@ -72,6 +72,34 @@ vec3 cloud_air_transmission(vec3 ray_origin, vec3 ray_dir, float distance_to_ent
     return air_transmittance;
 }
 
+// The sky LUT has angular axes only. Reorient it at the endpoint and
+// approximate the shorter air column with an exponential density profile.
+// Normalize the integrated source by (1 - exp(-tau)) / tau so thick
+// horizon paths do not lose radiance in proportion to density alone.
+vec3 cloud_endpoint_sky(vec3 eye, vec3 dir, float dist, vec3 camera_sky) {
+#ifdef ATMOSPHERE_SCATTERING_LUT
+    vec3 hit = eye + dir * dist;
+    vec3 up = normalize(hit);
+    float rise = max0(length(hit) - length(eye));
+    vec2 density = exp(-rise / air_scale_heights);
+    float mu = max0(dot(up, dir));
+    vec2 c = sqrt(half_pi * planet_radius / air_scale_heights);
+    vec2 column = air_scale_heights * c / (1.0 + (c - 1.0) * mu);
+    vec2 remaining = column * density;
+    vec3 tau0 = air_extinction_coefficients * column.xyx;
+    vec3 tau1 = air_extinction_coefficients * remaining.xyx;
+    vec3 norm = (tau0 / (1.0 - exp(-tau0)))
+        * mix((1.0 - exp(-tau1)) / max(tau1, vec3(1e-5)),
+              1.0 - 0.5 * tau1, lessThan(tau1, vec3(0.001)));
+    return atmosphere_scattering_scaled(
+        dir, sun_color, sun_dir, moon_color, moon_dir, false,
+        up, density.x * norm, density.y * norm
+    );
+#else
+    return camera_sky;
+#endif
+}
+
 vec3 clouds_aerial_perspective(
     vec3 clouds_scattering,
     float clouds_transmittance,
@@ -81,8 +109,10 @@ vec3 clouds_aerial_perspective(
     vec3 clear_sky
 ) {
     vec3 sky = cloud_air_background(ray_dir, clear_sky);
-    vec3 tr = cloud_air_transmission(ray_origin, ray_dir, length(ray_end - ray_origin));
-    return clouds_scattering * tr + (1.0 - clouds_transmittance) * (1.0 - tr) * sky;
+    float dist = length(ray_end - ray_origin);
+    vec3 tr = cloud_air_transmission(ray_origin, ray_dir, dist);
+    vec3 behind = cloud_endpoint_sky(ray_origin, ray_dir, dist, sky);
+    return clouds_scattering * tr + (1.0 - clouds_transmittance) * max0(sky - tr * behind);
 }
 
 CloudsResult blend_layers(CloudsResult old, CloudsResult new) {
