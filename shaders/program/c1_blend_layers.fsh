@@ -580,7 +580,7 @@ void main() {
     vec4 foreground = vec4(0.0, 0.0, 0.0, 1.0);
 #if defined WORLD_OVERWORLD
     float cloud_distance;
-    vec4 cloud = read_clouds_and_aurora(refracted_uv, cloud_distance);
+    vec4 cloud = read_clouds_and_aurora(refracted_uv, cloud_distance, false);
     if (cloud_distance < view_distance && !front_is_hand && !back_is_hand) {
         foreground = cloud;
         fragment_color -= foreground.rgb;
