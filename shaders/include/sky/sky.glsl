@@ -15,7 +15,6 @@
 #include "/include/misc/lightning_flash.glsl"
 #include "/include/sky/atmosphere.glsl"
 #include "/include/sky/projection.glsl"
-#include "/include/sky/horizon.glsl"
 #include "/include/sky/rainbow.glsl"
 #include "/include/sky/stars.glsl"
 #include "/include/utility/geometry.glsl"
@@ -137,35 +136,11 @@ vec3 draw_galaxy(vec3 ray_dir, out float galaxy_luminance) {
 }
 #endif
 
-// The far terrain fades into this same atmosphere. Clouds are composited
-// separately along the actual view ray, once on each side of the border.
-vec3 sky_with_horizon_haze(vec3 ray_dir, vec3 atmosphere, float overcast) {
-    float viewer_cloud_alt = CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL);
-    float haze = horizon_mist_weight(ray_dir.y, overcast, viewer_cloud_alt);
-    vec3 overcast_horizon = texelFetch(colortex4, ivec2(191, 3), 0).rgb;
-    if (any(isnan(overcast_horizon)) || any(isinf(overcast_horizon))
-        || max_of(overcast_horizon) <= 1e-6) {
-#if defined PROGRAM_DEFERRED0
-        overcast_horizon = overcast_horizon_mist(
-            ambient_color, sun_color, moon_color, ray_dir
-        );
-#else
-        overcast_horizon = ambient_color * rcp(tau);
-#endif
-    }
-    return mix(
-        atmosphere,
-        overcast_horizon,
-        haze
-    );
-}
-
 vec3 draw_sky(
     vec3 ray_dir,
     vec3 atmosphere,
     vec4 clouds_and_aurora,
-    float clouds_apparent_distance,
-    float overcast
+    float clouds_apparent_distance
 ) {
     vec3 sky = vec3(0.0);
 
@@ -207,13 +182,8 @@ vec3 draw_sky(
 
     // Atmosphere
 
-    atmosphere = sky_with_horizon_haze(ray_dir, atmosphere, overcast);
-
     sky *= atmosphere_transmittance(ray_dir.y, planet_radius);
-#ifdef CLOUDS_VOLUMETRIC
-    // The solar/lunar discs are behind the same weather as the atmosphere.
-    sky *= 1.0 - horizon_mist_weight(ray_dir.y, overcast, CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL));
-#else
+#ifndef CLOUDS_VOLUMETRIC
     sky *= 1.0 - rainStrength;
 #endif
     sky += atmosphere;
@@ -301,8 +271,7 @@ vec3 draw_sky(vec3 ray_dir) {
         ray_dir,
         atmosphere,
         clouds_and_aurora,
-        clouds_apparent_distance,
-        clouds_overcast_factor()
+        clouds_apparent_distance
     );
 }
 #endif

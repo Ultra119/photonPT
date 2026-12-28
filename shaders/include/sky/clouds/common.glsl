@@ -2,7 +2,6 @@
 #define INCLUDE_SKY_CLOUDS_COMMON
 
 #include "/include/sky/atmosphere.glsl"
-#include "/include/sky/horizon.glsl"
 #include "/include/sky/clouds/constants.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/utility/fast_math.glsl"
@@ -44,38 +43,7 @@ float clouds_overcast_factor() {
     return clamp01(max(dry_overcast * 0.85, rainStrength));
 }
 
-// Analytic under-cloud horizon mist fallback when colortex4 is unavailable.
-vec3 overcast_horizon_mist(
-    vec3 sky_col,
-    vec3 sun_col,
-    vec3 moon_col,
-    vec3 ray_dir
-) {
-    bool moonlit = sun_dir.y < -0.04;
-    vec3 active_light_dir = moonlit ? moon_dir : sun_dir;
-    vec3 active_light_col = moonlit ? moon_col : sun_col;
-
-    vec3 cloud_direct = sunlight_color
-        * atmosphere_transmittance(
-            max(active_light_dir.y, 0.02),
-            clouds_params.geometry.x
-        ) * active_light_col;
-
-    float overcast = clouds_overcast_factor();
-    float deck_direct_trans = exp(-4.5 * overcast);
-    float day_blend = smoothstep(-0.04, 0.04, sun_dir.y);
-    float dir_scatter = mix(0.03, 0.06, day_blend) * deck_direct_trans
-        * mix(0.85, 1.25, 0.5 + 0.5 * dot(ray_dir, active_light_dir))
-        * smoothstep(-0.02, 0.15, active_light_dir.y);
-
-    float sky_trans = mix(0.65, 0.35, rainStrength);
-    return max0(
-        sky_col * (rcp(tau) * sky_trans)
-        + cloud_direct * (dir_scatter * rcp(tau))
-    );
-}
-
-vec3 cloud_air_background(vec3 ray_dir, vec3 clear_sky, float haze) {
+vec3 cloud_air_background(vec3 ray_dir, vec3 clear_sky) {
 #if defined PROGRAM_DEFERRED1 && defined ATMOSPHERE_SCATTERING_LUT
     vec3 aerial_sky = atmosphere_scattering(
         ray_dir,
@@ -88,26 +56,10 @@ vec3 cloud_air_background(vec3 ray_dir, vec3 clear_sky, float haze) {
 #else
     vec3 aerial_sky = clear_sky;
 #endif
-#if defined CLOUDS_USE_SKY_MAP_HORIZON
-    vec3 overcast_mist = texelFetch(colortex4, ivec2(191, 3), 0).rgb;
-    if (any(isnan(overcast_mist)) || any(isinf(overcast_mist))
-        || max_of(overcast_mist) <= 1e-6) {
-        overcast_mist = overcast_horizon_mist(sky_color, sun_color, moon_color, ray_dir);
-    }
-#else
-    vec3 overcast_mist
-        = overcast_horizon_mist(sky_color, sun_color, moon_color, ray_dir);
-#endif
-    return mix(aerial_sky, overcast_mist, haze);
+    return aerial_sky;
 }
 
-float cloud_air_haze(vec3 ray_dir) {
-    return horizon_mist_weight(
-        ray_dir.y, clouds_overcast_factor(), CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL)
-    );
-}
-
-vec3 cloud_air_transmission(vec3 ray_origin, vec3 ray_dir, float distance_to_entry, float overcast_haze) {
+vec3 cloud_air_transmission(vec3 ray_origin, vec3 ray_dir, float distance_to_entry) {
     if (distance_to_entry < 1.0) return vec3(1.0);
     float min_altitude;
     vec2 airmass = atmosphere_segment_airmass(
@@ -117,15 +69,6 @@ vec3 cloud_air_transmission(vec3 ray_origin, vec3 ray_dir, float distance_to_ent
         exp(-air_extinction_coefficients * airmass.xyx)
     );
 
-    float tangent = smoothstep(4.0e4, 1.0e5, distance_to_entry);
-
-    air_transmittance
-        = mix(air_transmittance, vec3(air_transmittance.x), 0.8 * overcast_haze);
-
-    // Moist air below a deck loses contrast faster than clear Rayleigh air.
-    air_transmittance *= exp(-distance_to_entry * (0.000046 * overcast_haze));
-    // At the planetary tangent the ground test rejects the entire shell.
-    air_transmittance *= 1.0 - tangent;
     return air_transmittance;
 }
 
@@ -137,9 +80,8 @@ vec3 clouds_aerial_perspective(
     vec3 ray_dir,
     vec3 clear_sky
 ) {
-    float haze = cloud_air_haze(ray_dir);
-    vec3 sky = cloud_air_background(ray_dir, clear_sky, haze);
-    vec3 tr = cloud_air_transmission(ray_origin, ray_dir, length(ray_end - ray_origin), haze);
+    vec3 sky = cloud_air_background(ray_dir, clear_sky);
+    vec3 tr = cloud_air_transmission(ray_origin, ray_dir, length(ray_end - ray_origin));
     return clouds_scattering * tr + (1.0 - clouds_transmittance) * (1.0 - tr) * sky;
 }
 

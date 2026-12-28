@@ -30,6 +30,14 @@ CloudsResult draw_clouds(
         fwd_weight,
         fwd_sky
     );
+    // Fade only the virtual extension, including its deferred forward light.
+    if (ray_dir.y < 0.0 && r < troposphere_bottom()) {
+        float extent = min(0.07, (troposphere_bottom() - r) * (4.0 / 35000.0));
+        float coverage = 1.0 - smoothstep(0.5 * extent, extent, -ray_dir.y);
+        result.scattering *= coverage;
+        result.transmittance = mix(1.0, result.transmittance, coverage);
+        fwd_weight *= coverage;
+    }
     bool has_fwd = max_of(fwd_weight) > 1e-4;
     if (result.transmittance < 1e-3 && !has_fwd && r < troposphere_bottom()
         && length(air_viewer_pos + ray_dir * result.apparent_distance)
