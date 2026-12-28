@@ -269,26 +269,26 @@ bool restir_gi_temporal_eligible(
 // delta/inversesqrt inside restir_gi_target_pdf.
 // Returns 0 when the shift is symmetrically rejected near concave corners or
 // grazing receiver/hit angles where Jacobian or cos_dst/cos_src would spike.
-float restir_gi_shift_jacobian_ex(
+// Returns vec2(jacobian, dst_cos_r); x == 0.0 on rejection.
+// Return by value to avoid SPIR-V loop OpPhi register bloat.
+vec2 restir_gi_shift_jacobian_pair(
     vec3 src_origin, vec3 src_normal, vec3 dst_origin, vec3 dst_normal, RestirGiSample s,
-    bool two_sided, out float dst_cos_r
+    bool two_sided
 ) {
-    dst_cos_r = 0.0;
     if (s.kind == restir_gi_kind_env) {
         float cos_r_src = rtgi_receiver_cos(src_normal, s.pos_or_dir, two_sided);
         float cos_r_dst = rtgi_receiver_cos(dst_normal, s.pos_or_dir, two_sided);
         if (cos_r_src < restir_gi_min_cos_recv || cos_r_dst < restir_gi_min_cos_recv) {
-            return 0.0;
+            return vec2(0.0);
         }
         float pdf_ratio = cos_r_dst / cos_r_src;
         if (!(pdf_ratio >= restir_gi_pdf_ratio_min && pdf_ratio <= restir_gi_pdf_ratio_max)) {
-            return 0.0;
+            return vec2(0.0);
         }
-        dst_cos_r = cos_r_dst;
-        return 1.0;
+        return vec2(1.0, cos_r_dst);
     }
     if (s.kind != restir_gi_kind_surface) {
-        return 0.0;
+        return vec2(0.0);
     }
     vec3 d_src = s.pos_or_dir - src_origin;
     vec3 d_dst = s.pos_or_dir - dst_origin;
@@ -297,41 +297,39 @@ float restir_gi_shift_jacobian_ex(
     float min_l2 = sqr(restir_gi_min_dist);
     float max_l2 = sqr(rt_primary_max_distance);
     if (!(l2_src >= min_l2 && l2_dst >= min_l2 && l2_src < max_l2 && l2_dst < max_l2)) {
-        return 0.0;
+        return vec2(0.0);
     }
     vec3 dir_src = d_src * inversesqrt(l2_src);
     vec3 dir_dst = d_dst * inversesqrt(l2_dst);
     float cos_r_src = rtgi_receiver_cos(src_normal, dir_src, two_sided);
     float cos_r_dst = rtgi_receiver_cos(dst_normal, dir_dst, two_sided);
     if (cos_r_src < restir_gi_min_cos_recv || cos_r_dst < restir_gi_min_cos_recv) {
-        return 0.0;
+        return vec2(0.0);
     }
     vec3 n1 = restir_gi_decode_normal(s.normal_face);
     float cos_src = dot(n1, -dir_src);
     float cos_dst = dot(n1, -dir_dst);
     if (cos_src < restir_gi_min_cos_hit || cos_dst < restir_gi_min_cos_hit) {
-        return 0.0;
+        return vec2(0.0);
     }
     float jacobian = (cos_dst / cos_src) * (l2_src / l2_dst);
     if (!(jacobian >= restir_gi_jacobian_min && jacobian <= restir_gi_jacobian_max)) {
-        return 0.0;
+        return vec2(0.0);
     }
     float pdf_ratio = (cos_r_dst / cos_r_src) * jacobian;
     if (!(pdf_ratio >= restir_gi_pdf_ratio_min && pdf_ratio <= restir_gi_pdf_ratio_max)) {
-        return 0.0;
+        return vec2(0.0);
     }
-    dst_cos_r = cos_r_dst;
-    return jacobian;
+    return vec2(jacobian, cos_r_dst);
 }
 
 float restir_gi_shift_jacobian(
     vec3 src_origin, vec3 src_normal, vec3 dst_origin, vec3 dst_normal, RestirGiSample s,
     bool two_sided
 ) {
-    float dst_cos_r;
-    return restir_gi_shift_jacobian_ex(
-        src_origin, src_normal, dst_origin, dst_normal, s, two_sided, dst_cos_r
-    );
+    return restir_gi_shift_jacobian_pair(
+        src_origin, src_normal, dst_origin, dst_normal, s, two_sided
+    ).x;
 }
 
 bool restir_gi_surface_exists(usampler3D grid, RestirGiSample s) {
@@ -349,10 +347,10 @@ bool restir_gi_surface_exists(usampler3D grid, RestirGiSample s) {
     return !voxel_empty_for_transport(block_id);
 }
 
-bool restir_gi_trace_visibility_geom(
-    usampler3D grid, vec3 origin, vec3 pos_or_dir, uint kind, out vec3 transmittance
+// Bit 31: visible, bits 0..23: RGB8 transmittance.
+uint restir_gi_trace_visibility_packed(
+    usampler3D grid, vec3 origin, vec3 pos_or_dir, uint kind
 ) {
-    transmittance = vec3(1.0);
     bool is_env = (kind == restir_gi_kind_env);
     vec3 dir;
     float seg_end;
@@ -363,31 +361,32 @@ bool restir_gi_trace_visibility_geom(
         vec3 delta = pos_or_dir - origin;
         float dist_sq = dot(delta, delta);
         if (!(dist_sq > 1e-5) || dist_sq >= sqr(rt_primary_max_distance)) {
-            return false;
+            return 0u;
         }
         float dist = sqrt(dist_sq);
         if (dist <= 0.02) {
-            return true;
+            return (1u << 31u) | 0x00FFFFFFu;
         }
         dir = delta / dist;
         seg_end = max(dist - 0.015, 0.001);
     } else {
-        return false;
+        return 0u;
     }
     // Single unified DDA call so env (sky) and surface lanes inside a mixed
     // Wave32 march in lockstep instead of serializing two inlined DDA loops.
     VoxelHit hit = trace_voxel_segment(grid, origin, dir, seg_end, voxel_ray_visibility);
     if (hit.status == voxel_distance_limit || (is_env && hit.status == voxel_volume_exit)) {
-        transmittance = hit.transmittance;
-        return true;
+        return (1u << 31u) | (packUnorm4x8(vec4(clamp01(hit.transmittance), 0.0)) & 0x00FFFFFFu);
     }
-    return false;
+    return 0u;
 }
 
 bool restir_gi_trace_visibility(
     usampler3D grid, vec3 origin, RestirGiSample s, out vec3 transmittance
 ) {
-    return restir_gi_trace_visibility_geom(grid, origin, s.pos_or_dir, s.kind, transmittance);
+    uint p = restir_gi_trace_visibility_packed(grid, origin, s.pos_or_dir, s.kind);
+    transmittance = (p != 0u) ? unpackUnorm4x8(p & 0x00FFFFFFu).rgb : vec3(1.0);
+    return (p >> 31u) != 0u;
 }
 
 vec3 restir_gi_shade(

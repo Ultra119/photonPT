@@ -98,24 +98,24 @@ vec3 max_of(vec3 a, vec3 b, vec3 c, vec3 d, vec3 f) {
 
 // FidelityFX contrast-adaptive sharpening filter
 // https://github.com/GPUOpen-Effects/FidelityFX-CAS
-vec3 cas_filter(sampler2D sampler, ivec2 texel, const float sharpness) {
+vec3 cas_filter(sampler2D tex_sampler, ivec2 texel, const float sharpness) {
 #ifndef CAS
-    return display_eotf(texelFetch(sampler, texel, 0).rgb);
+    return display_eotf(texelFetch(tex_sampler, texel, 0).rgb);
 #endif
 
     // Fetch 3x3 neighborhood
     // a b c
     // d e f
     // g h i
-    vec3 a = texelFetch(sampler, texel + ivec2(-1, -1), 0).rgb;
-    vec3 b = texelFetch(sampler, texel + ivec2(0, -1), 0).rgb;
-    vec3 c = texelFetch(sampler, texel + ivec2(1, -1), 0).rgb;
-    vec3 d = texelFetch(sampler, texel + ivec2(-1, 0), 0).rgb;
-    vec3 e = texelFetch(sampler, texel, 0).rgb;
-    vec3 f = texelFetch(sampler, texel + ivec2(1, 0), 0).rgb;
-    vec3 g = texelFetch(sampler, texel + ivec2(-1, 1), 0).rgb;
-    vec3 h = texelFetch(sampler, texel + ivec2(0, 1), 0).rgb;
-    vec3 i = texelFetch(sampler, texel + ivec2(1, 1), 0).rgb;
+    vec3 a = texelFetch(tex_sampler, texel + ivec2(-1, -1), 0).rgb;
+    vec3 b = texelFetch(tex_sampler, texel + ivec2(0, -1), 0).rgb;
+    vec3 c = texelFetch(tex_sampler, texel + ivec2(1, -1), 0).rgb;
+    vec3 d = texelFetch(tex_sampler, texel + ivec2(-1, 0), 0).rgb;
+    vec3 e = texelFetch(tex_sampler, texel, 0).rgb;
+    vec3 f = texelFetch(tex_sampler, texel + ivec2(1, 0), 0).rgb;
+    vec3 g = texelFetch(tex_sampler, texel + ivec2(-1, 1), 0).rgb;
+    vec3 h = texelFetch(tex_sampler, texel + ivec2(0, 1), 0).rgb;
+    vec3 i = texelFetch(tex_sampler, texel + ivec2(1, 1), 0).rgb;
 
     // Convert to sRGB before performing CAS
     a = display_eotf(a);

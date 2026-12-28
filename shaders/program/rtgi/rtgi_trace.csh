@@ -120,16 +120,6 @@ void store_di_reservoir(ivec2 texel, ivec2 target_res, int bank, uvec4 reservoir
         di_reservoirs[idx] = reservoir;
     }
 }
-
-// Matches restir_pack_bounce_witness in rtgi_restir.glsl without pulling all of
-// rtgi_restir.glsl into the primary path-trace kernel.
-uint rtgi_pack_bounce_witness_cell(ivec3 cell) {
-    if (!is_inside_voxel_grid(cell)) {
-        return 0u;
-    }
-    return (uint(cell.x) & 1023u) | ((uint(cell.y) & 255u) << 10u)
-        | ((uint(cell.z) & 1023u) << 18u) | (1u << 30u);
-}
 #endif
 
 void store_trace(ivec2 texel, vec4 raw, uvec4 guide, vec4 hits, vec4 emitter, uvec4 reservoir) {
@@ -268,7 +258,7 @@ void main() {
     uint hit_count = 0u;
     uint exit_count = 0u;
     uint distance_count = 0u;
-    ivec3 bounce_emitter_cell = ivec3(-1);
+    uint bounce_emitter_packed = 0u;
     bool valid_batch = rtgi_finite(direct_emitter);
 #ifdef RTGI_RESTIR_GI
     RestirGiReservoir initial_gi = restir_gi_empty_reservoir();
@@ -292,34 +282,38 @@ void main() {
             voxel_sampler, colortex4, direct_light_col, light_dir,
             ray_seed, primary_u, sample_emitters_this_pixel, two_sided, ray_bounces
         );
-        vec3 indirect_tinted = pt.indirect_radiance * pt.primary_transmittance;
+        vec3 pt_direct = vec3(pt.direct_rgb);
+        vec3 pt_indirect = vec3(pt.indirect_radiance);
+        vec3 pt_trans = vec3(pt.primary_transmittance);
+        float pt_dist = float(pt.primary_distance);
+        vec3 indirect_tinted = pt_indirect * pt_trans;
         if (pt.hit_source == rtgi_hit_invalid
-            || !rtgi_finite(vec4(pt.direct_rgb, pt.primary_distance))
-            || !rtgi_finite(vec4(pt.indirect_radiance, 0.0))
+            || !rtgi_finite(vec4(pt_direct, pt_dist))
+            || !rtgi_finite(vec4(pt_indirect, 0.0))
             || !rtgi_finite(vec4(indirect_tinted, 0.0))
-            || any(lessThan(pt.direct_rgb, vec3(0.0)))
-            || any(lessThan(pt.indirect_radiance, vec3(0.0)))) {
+            || any(lessThan(pt_direct, vec3(0.0)))
+            || any(lessThan(pt_indirect, vec3(0.0)))) {
             valid_batch = false;
 #if RTGI_RAY_COUNT != 1
             break;
 #endif
         } else {
-        if (bounce_emitter_cell.x < 0 && pt.bounce_emitter_cell.x >= 0) {
-            bounce_emitter_cell = pt.bounce_emitter_cell;
+        if (bounce_emitter_packed == 0u && pt.bounce_emitter_packed != 0u) {
+            bounce_emitter_packed = pt.bounce_emitter_packed;
         }
 
 #ifdef RTGI_RESTIR_GI
-        accum_radiance += pt.direct_rgb / float(RTGI_RAY_COUNT);
+        accum_radiance += pt_direct / float(RTGI_RAY_COUNT);
         if (pt.hit_source == rtgi_hit_voxel
             || pt.hit_source == rtgi_hit_volume_exit
             || pt.hit_source == rtgi_hit_distance_limit) {
             uint gi_kind = pt.hit_source == rtgi_hit_voxel
                 ? restir_gi_kind_surface : restir_gi_kind_env;
             uint n_face = gi_kind == restir_gi_kind_surface
-                ? restir_gi_encode_normal(pt.first_normal) : 0u;
+                ? restir_gi_encode_normal(vec3(pt.first_normal)) : 0u;
             RestirGiSample gi_s = RestirGiSample(
-                pt.first_pos_or_dir, n_face, pt.indirect_radiance,
-                pt.bounce_emitter_cell, gi_kind
+                pt.first_pos_or_dir, n_face, pt_indirect,
+                pt_unpack_emitter_cell(pt.bounce_emitter_packed), gi_kind
             );
             float p_hat = restir_gi_target_pdf(origin, world_normal, gi_s, two_sided);
             if (p_hat > 0.0) {
@@ -329,16 +323,16 @@ void main() {
                 if (restir_gi_update(
                         initial_gi, gi_s, w_init, p_hat, random_dimension(ray_seed, 11)
                     )) {
-                    restir_gi_set_trans(initial_gi, pt.primary_transmittance);
+                    restir_gi_set_trans(initial_gi, pt_trans);
                 }
             }
         }
 #else
-        accum_radiance += (pt.direct_rgb + indirect_tinted) / float(RTGI_RAY_COUNT);
+        accum_radiance += (pt_direct + indirect_tinted) / float(RTGI_RAY_COUNT);
 #endif
 
         if (pt.hit_source == rtgi_hit_voxel) {
-            hit_distance_sum += pt.primary_distance;
+            hit_distance_sum += pt_dist;
             ++hit_count;
         } else if (pt.hit_source == rtgi_hit_volume_exit) {
             ++exit_count;
@@ -367,13 +361,15 @@ void main() {
 #endif
 
 #ifdef RTGI_USE_RESTIR_DI
-    if (has_emitters && bounce_emitter_cell.x >= 0
-        && is_inside_voxel_grid(bounce_emitter_cell)
-        && emitter_index_member(texelFetch(voxel_sampler, bounce_emitter_cell, 0).r)) {
-        packed_reservoir.x = rtgi_pack_bounce_witness_cell(bounce_emitter_cell);
-        if (imageLoad(rtgi_frame_state_img, ivec2(4, bank)).x != uint(frameCounter)) {
-            imageStore(rtgi_frame_state_img, ivec2(4, bank),
-                       uvec4(uint(frameCounter), rtgi_frame_tag, 0u, 0u));
+    if (has_emitters && bounce_emitter_packed != 0u) {
+        ivec3 bounce_emitter_cell = pt_unpack_emitter_cell(bounce_emitter_packed);
+        if (is_inside_voxel_grid(bounce_emitter_cell)
+            && emitter_index_member(texelFetch(voxel_sampler, bounce_emitter_cell, 0).r)) {
+            packed_reservoir.x = bounce_emitter_packed;
+            if (imageLoad(rtgi_frame_state_img, ivec2(4, bank)).x != uint(frameCounter)) {
+                imageStore(rtgi_frame_state_img, ivec2(4, bank),
+                           uvec4(uint(frameCounter), rtgi_frame_tag, 0u, 0u));
+            }
         }
     }
 #endif

@@ -48,6 +48,7 @@ uniform float near;
 uniform float far;
 
 uniform float frameTimeCounter;
+uniform int frameCounter;
 uniform float rainStrength;
 uniform float wetness;
 
@@ -107,6 +108,7 @@ void main() {
     // 1cm leaf/plant sway is sub-texel in the distorted shadow map).
     bool has_vertex_animation = false;
     if (dot(pos, pos) < sqr(96.0)) {
+#if !defined PROGRAM_SHADOW_SOLID
 #ifdef WATER_DISPLACEMENT
         has_vertex_animation = has_vertex_animation || material_mask == MATERIAL_WATER;
 #endif
@@ -116,6 +118,7 @@ void main() {
             || material_mask == MATERIAL_OPEN_EYEBLOSSOM
             || material_mask == MATERIAL_TALL_PLANTS_LOWER
             || material_mask == MATERIAL_TALL_PLANTS_UPPER;
+#endif
 #endif
 #ifdef WAVING_LEAVES
         has_vertex_animation = has_vertex_animation || material_mask == MATERIAL_LEAVES;

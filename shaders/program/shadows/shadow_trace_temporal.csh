@@ -9,7 +9,6 @@ layout(local_size_x = 8, local_size_y = 4) in;
 //   Uniforms
 // ------------
 
-uniform sampler2D noisetex;
 uniform sampler2D colortex1; // gbuffer 0
 uniform sampler2D colortex2; // gbuffer 1
 uniform sampler2D colortex4; // sky map
@@ -30,7 +29,6 @@ uniform mat4 gbufferPreviousModelView;
 uniform mat4 gbufferPreviousProjection;
 
 uniform mat4 shadowModelView;
-uniform mat4 shadowModelViewInverse;
 uniform mat4 shadowProjection;
 uniform mat4 shadowProjectionInverse;
 

@@ -14,8 +14,8 @@ vec4 bicubic_weights(float v) {
     return vec4(x, y, z, w) * (1.0 / 6.0);
 }
 
-vec4 bicubic_filter_lod(sampler2D sampler, vec2 coord, int lod) {
-    vec2 res = textureSize(sampler, lod);
+vec4 bicubic_filter_lod(sampler2D tex_sampler, vec2 coord, int lod) {
+    vec2 res = textureSize(tex_sampler, lod);
     vec2 view_pixel_size = 1.0 / res;
 
     coord = coord * res - 0.5;
@@ -33,10 +33,10 @@ vec4 bicubic_filter_lod(sampler2D sampler, vec2 coord, int lod) {
 
     offset *= view_pixel_size.xxyy;
 
-    vec4 sample0 = textureLod(sampler, offset.xz, lod);
-    vec4 sample1 = textureLod(sampler, offset.yz, lod);
-    vec4 sample2 = textureLod(sampler, offset.xw, lod);
-    vec4 sample3 = textureLod(sampler, offset.yw, lod);
+    vec4 sample0 = textureLod(tex_sampler, offset.xz, lod);
+    vec4 sample1 = textureLod(tex_sampler, offset.yz, lod);
+    vec4 sample2 = textureLod(tex_sampler, offset.xw, lod);
+    vec4 sample3 = textureLod(tex_sampler, offset.yw, lod);
 
     float sx = s.x / (s.x + s.y);
     float sy = s.z / (s.z + s.w);
@@ -44,8 +44,8 @@ vec4 bicubic_filter_lod(sampler2D sampler, vec2 coord, int lod) {
     return mix(mix(sample3, sample2, sx), mix(sample1, sample0, sx), sy);
 }
 
-vec4 bicubic_filter(sampler2D sampler, vec2 coord) {
-    return bicubic_filter_lod(sampler, coord, 0);
+vec4 bicubic_filter(sampler2D tex_sampler, vec2 coord) {
+    return bicubic_filter_lod(tex_sampler, coord, 0);
 }
 
 // Source: https://gist.github.com/TheRealMJP/c83b8c0f46b63f3a88a5986f4fa982b1
@@ -74,8 +74,8 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
-vec4 catmull_rom_filter(sampler2D sampler, vec2 coord, out float confidence) {
-    vec2 res = textureSize(sampler, 0);
+vec4 catmull_rom_filter(sampler2D tex_sampler, vec2 coord, out float confidence) {
+    vec2 res = textureSize(tex_sampler, 0);
     vec2 view_pixel_size = 1.0 / res;
 
     // We're going to sample a a 4x4 grid of texels surrounding the target UV
@@ -116,25 +116,25 @@ vec4 catmull_rom_filter(sampler2D sampler, vec2 coord, out float confidence) {
 
     vec4 result = vec4(0.0);
     result
-        += textureLod(sampler, vec2(tex_pos_0.x, tex_pos_0.y), 0.0) * w0.x * w0.y;
-    result += textureLod(sampler, vec2(tex_pos_12.x, tex_pos_0.y), 0.0) * w12.x
+        += textureLod(tex_sampler, vec2(tex_pos_0.x, tex_pos_0.y), 0.0) * w0.x * w0.y;
+    result += textureLod(tex_sampler, vec2(tex_pos_12.x, tex_pos_0.y), 0.0) * w12.x
         * w0.y;
     result
-        += textureLod(sampler, vec2(tex_pos_3.x, tex_pos_0.y), 0.0) * w3.x * w0.y;
+        += textureLod(tex_sampler, vec2(tex_pos_3.x, tex_pos_0.y), 0.0) * w3.x * w0.y;
 
-    result += textureLod(sampler, vec2(tex_pos_0.x, tex_pos_12.y), 0.0) * w0.x
+    result += textureLod(tex_sampler, vec2(tex_pos_0.x, tex_pos_12.y), 0.0) * w0.x
         * w12.y;
-    result += textureLod(sampler, vec2(tex_pos_12.x, tex_pos_12.y), 0.0) * w12.x
+    result += textureLod(tex_sampler, vec2(tex_pos_12.x, tex_pos_12.y), 0.0) * w12.x
         * w12.y;
-    result += textureLod(sampler, vec2(tex_pos_3.x, tex_pos_12.y), 0.0) * w3.x
+    result += textureLod(tex_sampler, vec2(tex_pos_3.x, tex_pos_12.y), 0.0) * w3.x
         * w12.y;
 
     result
-        += textureLod(sampler, vec2(tex_pos_0.x, tex_pos_3.y), 0.0) * w0.x * w3.y;
-    result += textureLod(sampler, vec2(tex_pos_12.x, tex_pos_3.y), 0.0) * w12.x
+        += textureLod(tex_sampler, vec2(tex_pos_0.x, tex_pos_3.y), 0.0) * w0.x * w3.y;
+    result += textureLod(tex_sampler, vec2(tex_pos_12.x, tex_pos_3.y), 0.0) * w12.x
         * w3.y;
     result
-        += textureLod(sampler, vec2(tex_pos_3.x, tex_pos_3.y), 0.0) * w3.x * w3.y;
+        += textureLod(tex_sampler, vec2(tex_pos_3.x, tex_pos_3.y), 0.0) * w3.x * w3.y;
 
     // Calculate confidence-of-quality factor using UE method (maximum weight)
     confidence = max_of(vec4(w0.x, w1.x, w2.x, w3.x))
@@ -143,19 +143,19 @@ vec4 catmull_rom_filter(sampler2D sampler, vec2 coord, out float confidence) {
     return result;
 }
 
-vec4 catmull_rom_filter(sampler2D sampler, vec2 coord) {
+vec4 catmull_rom_filter(sampler2D tex_sampler, vec2 coord) {
     float confidence;
-    return catmull_rom_filter(sampler, coord, confidence);
+    return catmull_rom_filter(tex_sampler, coord, confidence);
 }
 
 // Approximation from Siggraph 2016 SMAA presentation
 // Ignores the corner texels, reducing the overhead from 9 to 5 bilinear samples
 vec4 catmull_rom_filter_fast(
-    sampler2D sampler,
+    sampler2D tex_sampler,
     vec2 coord,
     const float sharpness
 ) {
-    vec2 res = vec2(textureSize(sampler, 0));
+    vec2 res = vec2(textureSize(tex_sampler, 0));
     vec2 view_pixel_size = 1.0 / res;
 
     vec2 position = res * coord;
@@ -172,7 +172,7 @@ vec4 catmull_rom_filter_fast(
 
     vec2 w12 = w1 + w2;
     vec2 tc12 = view_pixel_size * (center_position + w2 / w12);
-    vec4 center_color = textureLod(sampler, vec2(tc12.x, tc12.y), 0.0);
+    vec4 center_color = textureLod(tex_sampler, vec2(tc12.x, tc12.y), 0.0);
 
     vec2 tc0 = view_pixel_size * (center_position - 1.0);
     vec2 tc3 = view_pixel_size * (center_position + 2.0);
@@ -183,20 +183,20 @@ vec4 catmull_rom_filter_fast(
     float l3 = w3.x * w12.y;
     float l4 = w12.x * w3.y;
 
-    vec4 color = textureLod(sampler, vec2(tc12.x, tc0.y), 0.0) * l0
-        + textureLod(sampler, vec2(tc0.x, tc12.y), 0.0) * l1 + center_color * l2
-        + textureLod(sampler, vec2(tc3.x, tc12.y), 0.0) * l3
-        + textureLod(sampler, vec2(tc12.x, tc3.y), 0.0) * l4;
+    vec4 color = textureLod(tex_sampler, vec2(tc12.x, tc0.y), 0.0) * l0
+        + textureLod(tex_sampler, vec2(tc0.x, tc12.y), 0.0) * l1 + center_color * l2
+        + textureLod(tex_sampler, vec2(tc3.x, tc12.y), 0.0) * l3
+        + textureLod(tex_sampler, vec2(tc12.x, tc3.y), 0.0) * l4;
 
     return color / (l0 + l1 + l2 + l3 + l4);
 }
 
 vec3 catmull_rom_filter_fast_rgb(
-    sampler2D sampler,
+    sampler2D tex_sampler,
     vec2 coord,
     const float sharpness
 ) {
-    vec2 res = vec2(textureSize(sampler, 0));
+    vec2 res = vec2(textureSize(tex_sampler, 0));
     vec2 view_pixel_size = 1.0 / res;
 
     vec2 position = res * coord;
@@ -213,17 +213,17 @@ vec3 catmull_rom_filter_fast_rgb(
 
     vec2 w12 = w1 + w2;
     vec2 tc12 = view_pixel_size * (center_position + w2 / w12);
-    vec3 center_color = textureLod(sampler, vec2(tc12.x, tc12.y), 0.0).rgb;
+    vec3 center_color = textureLod(tex_sampler, vec2(tc12.x, tc12.y), 0.0).rgb;
 
     vec2 tc0 = view_pixel_size * (center_position - 1.0);
     vec2 tc3 = view_pixel_size * (center_position + 2.0);
 
     vec4 color
-        = vec4(textureLod(sampler, vec2(tc12.x, tc0.y), 0.0).rgb, 1.0) * (w12.x * w0.y)
-        + vec4(textureLod(sampler, vec2(tc0.x, tc12.y), 0.0).rgb, 1.0) * (w0.x * w12.y)
+        = vec4(textureLod(tex_sampler, vec2(tc12.x, tc0.y), 0.0).rgb, 1.0) * (w12.x * w0.y)
+        + vec4(textureLod(tex_sampler, vec2(tc0.x, tc12.y), 0.0).rgb, 1.0) * (w0.x * w12.y)
         + vec4(center_color, 1.0) * (w12.x * w12.y)
-        + vec4(textureLod(sampler, vec2(tc3.x, tc12.y), 0.0).rgb, 1.0) * (w3.x * w12.y)
-        + vec4(textureLod(sampler, vec2(tc12.x, tc3.y), 0.0).rgb, 1.0) * (w12.x * w3.y);
+        + vec4(textureLod(tex_sampler, vec2(tc3.x, tc12.y), 0.0).rgb, 1.0) * (w3.x * w12.y)
+        + vec4(textureLod(tex_sampler, vec2(tc12.x, tc3.y), 0.0).rgb, 1.0) * (w12.x * w3.y);
 
     return color.rgb / color.a;
 }
