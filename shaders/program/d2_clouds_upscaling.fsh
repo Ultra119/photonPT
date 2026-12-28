@@ -279,7 +279,7 @@ void main() {
         src_max_texel
     );
 
-    ivec2 offset = clouds_checkerboard_offsets[frameCounter % checkerboard_area];
+    ivec2 offset = clouds_checkerboard_offset(frameCounter % checkerboard_area);
     vec2 sample_pos = vec2(dst_texel - offset) / float(CLOUDS_TEMPORAL_UPSCALING);
     float apparent_distance, ambient_scattering;
     vec4 current = sample_valid_clouds_smooth(

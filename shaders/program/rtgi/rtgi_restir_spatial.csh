@@ -137,6 +137,10 @@ const int restir_spatial_max_neighbors = 3;
 const int restir_di_spatial_max_neighbors = 3;
 #endif
 
+uint nb_tap_get(uvec4 taps, uint idx) {
+    return (idx < 2u) ? ((idx == 0u) ? taps.x : taps.y) : ((idx == 2u) ? taps.z : taps.w);
+}
+
 uvec4 load_guide(ivec2 texel, bool even) {
     return even ? texelFetch(rtgi_guide_even_sampler, texel, 0)
                 : texelFetch(rtgi_guide_odd_sampler, texel, 0);
@@ -352,7 +356,7 @@ void main() {
 #if (defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI) || defined RTGI_SPATIAL_DO_GI
     vec3 origin = vec3(0.0);
     // Pack neighbor texels as 1 uint each to reduce VGPR usage.
-    uint neighbor_tap_p[restir_spatial_max_neighbors];
+    uvec4 neighbor_tap_p = uvec4(0u);
     int valid_neighbors = 0;
     uint pixel_key = uint(texel.x) | (uint(texel.y) << 16u);
     uint seed = lowbias32(pixel_key ^ 0x517cc1b7u) ^ lowbias32(uint(frameCounter) + 0x94d049bbu);
@@ -423,7 +427,11 @@ void main() {
             if (any(lessThan(n_voxel, vec3(0.0))) || any(greaterThanEqual(n_voxel, rt_voxel_size_f))) {
                 continue;
             }
-            neighbor_tap_p[valid_neighbors] = uint(tap.x) | (uint(tap.y) << 16u);
+            uint packed_tap = uint(tap.x) | (uint(tap.y) << 16u);
+            if (valid_neighbors == 0) neighbor_tap_p.x = packed_tap;
+            else if (valid_neighbors == 1) neighbor_tap_p.y = packed_tap;
+            else if (valid_neighbors == 2) neighbor_tap_p.z = packed_tap;
+            else neighbor_tap_p.w = packed_tap;
             ++valid_neighbors;
         }
     }
@@ -483,7 +491,7 @@ void main() {
         float m_neighbors = 0.0;
         int di_limit = min(valid_neighbors, restir_di_spatial_max_neighbors);
         for (int i = 0; i < di_limit; ++i) {
-            ivec2 nb_tap = ivec2(int(neighbor_tap_p[i] & 65535u), int(neighbor_tap_p[i] >> 16u));
+            ivec2 nb_tap = ivec2(int(nb_tap_get(neighbor_tap_p, uint(i)) & 65535u), int(nb_tap_get(neighbor_tap_p, uint(i)) >> 16u));
             uvec4 packed_n = load_reservoir(nb_tap, target_res, bank);
             uint n_cnt = (packed_n.y >> 20u) & 2047u;
             if (n_cnt > 0u) {
@@ -558,7 +566,7 @@ void main() {
                     if (((di_st >> uint(13 + i)) & 1u) == 0u) {
                         continue;
                     }
-                    ivec2 nb_tap = ivec2(int(neighbor_tap_p[i] & 65535u), int(neighbor_tap_p[i] >> 16u));
+                    ivec2 nb_tap = ivec2(int(nb_tap_get(neighbor_tap_p, uint(i)) & 65535u), int(nb_tap_get(neighbor_tap_p, uint(i)) >> 16u));
                     uvec4 n_packed = load_reservoir(nb_tap, target_res, bank);
                     RestirReservoir nr = restir_unpack(n_packed);
                     total_count += nr.count;
@@ -631,7 +639,7 @@ void main() {
                             uint last_p1 = (di_st >> 21u) & 3u;
                             bool hit_last = false;
                             if (last_p1 > 0u) {
-                                uint lt_p = neighbor_tap_p[last_p1 - 1u];
+                                uint lt_p = nb_tap_get(neighbor_tap_p, last_p1 - 1u);
                                 uvec4 prev_n = load_reservoir(
                                     ivec2(int(lt_p & 65535u), int(lt_p >> 16u)), target_res, bank
                                 );
@@ -716,7 +724,7 @@ void main() {
         if (di_win_enc > 0u && win_pdf > 0.0 && comb_w_sum > 0.0 && ((di_st >> 20u) & 1u) != 0u) {
             ivec2 win_tap = (di_win_enc == 4u)
                 ? texel
-                : ivec2(int(neighbor_tap_p[di_win_enc - 1u] & 65535u), int(neighbor_tap_p[di_win_enc - 1u] >> 16u));
+                : ivec2(int(nb_tap_get(neighbor_tap_p, di_win_enc - 1u) & 65535u), int(nb_tap_get(neighbor_tap_p, di_win_enc - 1u) >> 16u));
             RestirReservoir combined = restir_unpack(load_reservoir(win_tap, target_res, bank));
             combined.count = total_count;
             combined.target_pdf = win_pdf;
@@ -798,7 +806,7 @@ void main() {
 
         float m_gi_neighbors = 0.0;
         for (int i = 0; i < valid_neighbors; ++i) {
-            ivec2 nb_tap = ivec2(int(neighbor_tap_p[i] & 65535u), int(neighbor_tap_p[i] >> 16u));
+            ivec2 nb_tap = ivec2(int(nb_tap_get(neighbor_tap_p, uint(i)) & 65535u), int(nb_tap_get(neighbor_tap_p, uint(i)) >> 16u));
             uint n_cnt = load_gi_reservoir_count(
                 nb_tap, target_res, restir_gi_temporal_bank
             );
@@ -866,7 +874,7 @@ void main() {
                     if (((gi_st >> uint(13 + i)) & 1u) == 0u) {
                         continue;
                     }
-                    ivec2 nb_tap = ivec2(int(neighbor_tap_p[i] & 65535u), int(neighbor_tap_p[i] >> 16u));
+                    ivec2 nb_tap = ivec2(int(nb_tap_get(neighbor_tap_p, uint(i)) & 65535u), int(nb_tap_get(neighbor_tap_p, uint(i)) >> 16u));
                     RestirGiSlot nb_slot = load_gi_reservoir(nb_tap, target_res, restir_gi_temporal_bank);
                     RestirGiReservoir nr = restir_gi_unpack(nb_slot);
                     uint tc = min(((gi_st >> 17u) & 127u) + nr.count, 127u);
@@ -953,7 +961,7 @@ void main() {
                                     uint last_p1 = (gi_st >> 29u) & 3u;
                                     bool hit_last = false;
                                     if (last_p1 > 0u) {
-                                        uint lt_p = neighbor_tap_p[last_p1 - 1u];
+                                        uint lt_p = nb_tap_get(neighbor_tap_p, last_p1 - 1u);
                                         RestirGiSlot prev_slot = load_gi_reservoir(
                                             ivec2(int(lt_p & 65535u), int(lt_p >> 16u)),
                                             target_res, restir_gi_temporal_bank
@@ -1021,7 +1029,7 @@ void main() {
         if (win_enc > 0u && win_pdf > 0.0 && comb_w_sum > 0.0 && ((gi_st >> 28u) & 1u) != 0u) {
             ivec2 win_tap = (win_enc == 5u)
                 ? texel
-                : ivec2(int(neighbor_tap_p[win_enc - 1u] & 65535u), int(neighbor_tap_p[win_enc - 1u] >> 16u));
+                : ivec2(int(nb_tap_get(neighbor_tap_p, win_enc - 1u) & 65535u), int(nb_tap_get(neighbor_tap_p, win_enc - 1u) >> 16u));
             RestirGiReservoir wr = restir_gi_unpack(
                 load_gi_reservoir(win_tap, target_res, restir_gi_temporal_bank)
             );

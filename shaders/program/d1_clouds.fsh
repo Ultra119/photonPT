@@ -170,7 +170,7 @@ void main() {
 
 #if defined WORLD_OVERWORLD
     ivec2 checkerboard_pos = CLOUDS_TEMPORAL_UPSCALING * texel
-        + clouds_checkerboard_offsets[frameCounter % checkerboard_area];
+        + clouds_checkerboard_offset(frameCounter % checkerboard_area);
 
     vec2 new_uv = (vec2(checkerboard_pos) + 0.5) / vec2(view_res)
         * rcp(float(taau_render_scale));

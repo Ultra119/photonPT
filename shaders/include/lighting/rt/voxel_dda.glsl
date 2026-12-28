@@ -55,18 +55,19 @@ float rtgi_receiver_cos(vec3 normal, vec3 direction, bool two_sided) {
     return nd >= 0.0 ? (rtgi_leaf_front_prob * nd) : (rtgi_leaf_back_prob * -nd);
 }
 
-bool voxel_box_interval(VoxelRay ray, vec3 lo, vec3 hi, out vec3 entry, out float leave) {
+// Returns vec4(entry, leave); el.w > max_of(el.xyz) iff the ray intersects [lo, hi].
+// Return by value to avoid SPIR-V loop-carried OpUndef phi bloat.
+vec4 voxel_box_interval_el(VoxelRay ray, vec3 lo, vec3 hi) {
     // A parallel ray on a cell boundary belongs to the higher-index cell.
     vec3 parallel_origin = mix(lo, ray.origin, ray.parallel);
     if (any(lessThan(parallel_origin, lo)) || any(greaterThanEqual(parallel_origin, hi))) {
-        return false;
+        return vec4(vec3(voxel_infinity), -voxel_infinity);
     }
     vec3 a = (lo - ray.origin) * ray.inverse;
     vec3 b = (hi - ray.origin) * ray.inverse;
-    entry = mix(min(a, b), vec3(-voxel_infinity), ray.parallel);
+    vec3 entry = mix(min(a, b), vec3(-voxel_infinity), ray.parallel);
     vec3 exit_t = mix(max(a, b), vec3(voxel_infinity), ray.parallel);
-    leave = min_of(exit_t);
-    return leave > max_of(entry);
+    return vec4(entry, min_of(exit_t));
 }
 
 vec3 voxel_entry_normal(bvec3 axes, vec3 step_dir) {
@@ -75,37 +76,38 @@ vec3 voxel_entry_normal(bvec3 axes, vec3 step_dir) {
     return vec3(0.0, 0.0, -step_dir.z);
 }
 
-bool voxel_box_hit(
-    VoxelRay ray, vec3 lo, vec3 hi, float segment_start, float segment_end,
-    vec3 entry_normal, out float distance, out vec3 normal
+// Returns vec4(normal, distance) on hit (w >= 0.0), or vec4(0.0, 0.0, 0.0, -1.0) on miss.
+vec4 voxel_box_hit_nd(
+    VoxelRay ray, vec3 lo, vec3 hi, float segment_start, float segment_end, vec3 entry_normal
 ) {
-    vec3 entry;
-    float leave;
-    if (!voxel_box_interval(ray, lo, hi, entry, leave)) {
-        return false;
+    vec4 el = voxel_box_interval_el(ray, lo, hi);
+    float enter = max_of(el.xyz);
+    if (!(el.w > enter)) {
+        return vec4(0.0, 0.0, 0.0, -1.0);
     }
-    float enter = max_of(entry);
-    distance = max(enter, segment_start);
-    if (min(leave, segment_end) <= distance) {
-        return false;
+    float dist = max(enter, segment_start);
+    if (min(el.w, segment_end) <= dist) {
+        return vec4(0.0, 0.0, 0.0, -1.0);
     }
     // Treat boundary-flush sub-voxel entries as surface hits despite ULP rounding.
     float boundary_eps = max(1e-4, 1e-4 * segment_start);
+    vec3 n;
     if (enter >= segment_start - boundary_eps) {
-        normal = voxel_entry_normal(equal(entry, vec3(enter)), sign(ray.direction));
+        n = voxel_entry_normal(equal(el.xyz, vec3(enter)), sign(ray.direction));
     } else if (entry_normal != vec3(0.0)) {
-        normal = entry_normal;
+        n = entry_normal;
     } else {
-        normal = vec3(0.0);
+        n = vec3(0.0);
     }
-    return true;
+    return vec4(n, dist);
 }
 
-bool voxel_box_hit(
-    VoxelRay ray, vec3 lo, vec3 hi, float segment_start, float segment_end,
-    out float distance, out vec3 normal
+bool voxel_box_intersects(
+    VoxelRay ray, vec3 lo, vec3 hi, float segment_start, float segment_end
 ) {
-    return voxel_box_hit(ray, lo, hi, segment_start, segment_end, vec3(0.0), distance, normal);
+    vec4 el = voxel_box_interval_el(ray, lo, hi);
+    float enter = max_of(el.xyz);
+    return el.w > enter && min(el.w, segment_end) > max(enter, segment_start);
 }
 
 // 4-bit step-half quadrant mask for stairs:
@@ -127,86 +129,73 @@ uint voxel_stair_quadrant_mask(ivec3 cell, uint shape) {
     return 0x5u;
 }
 
-bool voxel_stair_hit(
-    VoxelRay ray, ivec3 cell_i, uint shape, float start, float end,
-    vec3 entry_normal, out float distance, out vec3 normal
+vec4 voxel_stair_hit_nd(
+    VoxelRay ray, ivec3 cell_i, uint shape, float start, float end, vec3 entry_normal
 ) {
     vec3 cell = vec3(cell_i);
     bool top = shape == VOXEL_SHAPE_STAIRS_T_N || shape >= VOXEL_SHAPE_STAIRS_T_E;
     uint qmask = voxel_stair_quadrant_mask(cell_i, shape);
     float sy0 = top ? 0.0 : 0.5;
 
-    bool any_hit = voxel_box_hit(
+    vec4 best = voxel_box_hit_nd(
         ray,
         cell + vec3(0.0, top ? 0.5 : 0.0, 0.0),
         cell + vec3(1.0, top ? 1.0 : 0.5, 1.0),
-        start, end, entry_normal, distance, normal
+        start, end, entry_normal
     );
-    if (!any_hit) {
-        distance = end;
-        normal = vec3(0.0);
-    }
     int nq = 4 + int(end < -1.0);
     for (int qi = 0; qi < nq; ++qi) {
         if ((qmask & (1u << uint(qi))) == 0u) {
             continue;
         }
         vec3 qlo = cell + vec3(float(qi & 1) * 0.5, sy0, float(qi >> 1) * 0.5);
-        float bd;
-        vec3 bn;
-        if (voxel_box_hit(ray, qlo, qlo + vec3(0.5), start, end, entry_normal, bd, bn)) {
-            if (!any_hit || bd < distance) {
-                any_hit = true;
-                distance = bd;
-                normal = bn;
-            }
+        vec4 qhit = voxel_box_hit_nd(ray, qlo, qlo + vec3(0.5), start, end, entry_normal);
+        if (qhit.w >= 0.0 && (best.w < 0.0 || qhit.w < best.w)) {
+            best = qhit;
         }
     }
-    return any_hit;
+    return best;
 }
 
-bool voxel_custom_box_at(ivec3 cell, out EmitterBox box) {
-    uint sw = texelFetch(voxel_shape_sampler, cell, 0).r;
-    if ((sw & (3u << 30u)) != (3u << 30u)) {
-        box = EmitterBox(vec3(0.0), vec3(1.0));
-        return false;
-    }
+bool voxel_has_custom_box(uint sw) {
+    return (sw & (3u << 30u)) == (3u << 30u);
+}
+
+EmitterBox voxel_custom_box_decode(uint sw) {
     uvec3 qlo = uvec3(sw & 15u, (sw >> 4u) & 15u, (sw >> 8u) & 15u);
     uvec3 qhi = max(
         uvec3((sw >> 12u) & 15u, (sw >> 16u) & 15u, (sw >> 20u) & 15u) + 1u,
         qlo + 1u
     );
-    box = EmitterBox(vec3(qlo) * (1.0 / 16.0), vec3(qhi) * (1.0 / 16.0));
-    return true;
+    return EmitterBox(vec3(qlo) * (1.0 / 16.0), vec3(qhi) * (1.0 / 16.0));
 }
 
-bool voxel_shape_hit(
+vec4 voxel_shape_hit_nd(
     VoxelRay ray, ivec3 cell, uint payload, uint block_id, uint shape, float start, float end,
-    vec3 entry_normal, out float distance, out vec3 normal
+    vec3 entry_normal
 ) {
     vec3 base = vec3(cell);
     if ((payload >> 31u) != 0u) {
         EmitterBox box = voxel_emitter_box_from_payload(payload);
         if (emitter_box_is_full_cube(box) && entry_normal != vec3(0.0)) {
-            distance = start;
-            normal = entry_normal;
-            return true;
+            return vec4(entry_normal, start);
         }
-        return voxel_box_hit(ray, base + box.lo, base + box.hi, start, end, entry_normal, distance, normal);
+        return voxel_box_hit_nd(ray, base + box.lo, base + box.hi, start, end, entry_normal);
     }
     EmitterBox box = EmitterBox(vec3(0.0), vec3(1.0));
     if (shape == VOXEL_SHAPE_CUBE) {
         // The DDA has already intersected the entire cell.
         if (entry_normal != vec3(0.0)) {
-            distance = start;
-            normal = entry_normal;
-            return true;
+            return vec4(entry_normal, start);
         }
     } else if (shape == VOXEL_SHAPE_OTHER) {
-        if (!voxel_custom_box_at(cell, box) && entry_normal != vec3(0.0)) {
-            distance = start;
-            normal = entry_normal;
-            return true;
+        uint sw = texelFetch(voxel_shape_sampler, cell, 0).r;
+        if (!voxel_has_custom_box(sw)) {
+            if (entry_normal != vec3(0.0)) {
+                return vec4(entry_normal, start);
+            }
+        } else {
+            box = voxel_custom_box_decode(sw);
         }
     } else if (shape == VOXEL_SHAPE_SLAB_BOTTOM) {
         box.hi.y = 0.5;
@@ -217,9 +206,9 @@ bool voxel_shape_hit(
     } else if (shape == VOXEL_SHAPE_COVER) {
         box.hi.y = 0.0625;
     } else if (shape == VOXEL_SHAPE_STAIRS_B_N || shape >= VOXEL_SHAPE_STAIRS_B_E) {
-        return voxel_stair_hit(ray, cell, shape, start, end, entry_normal, distance, normal);
+        return voxel_stair_hit_nd(ray, cell, shape, start, end, entry_normal);
     }
-    return voxel_box_hit(ray, base + box.lo, base + box.hi, start, end, entry_normal, distance, normal);
+    return voxel_box_hit_nd(ray, base + box.lo, base + box.hi, start, end, entry_normal);
 }
 
 vec3 voxel_boundary_times(VoxelRay ray, ivec3 cell) {
@@ -292,14 +281,14 @@ VoxelHit trace_voxel_segment(
     bvec3 parallel = equal(direction, vec3(0.0));
     vec3 inverse = clamp(1.0 / mix(direction, vec3(1.0), parallel), -voxel_infinity, voxel_infinity);
     VoxelRay ray = VoxelRay(origin, direction, inverse, parallel);
-    vec3 volume_entry;
-    float volume_exit;
+    vec4 vol_el = voxel_box_interval_el(ray, vec3(0.0), rt_voxel_size_f);
+    vec3 volume_entry = vol_el.xyz;
+    float volume_exit = vol_el.w;
     result.status = voxel_volume_exit;
-    if (!voxel_box_interval(ray, vec3(0.0), rt_voxel_size_f, volume_entry, volume_exit)) {
+    float enter = max_of(volume_entry);
+    if (!(volume_exit > enter)) {
         return result;
     }
-
-    float enter = max_of(volume_entry);
     float start = max(enter, 0.0);
     float end = min(volume_exit, max_distance);
     if (end <= start) {
@@ -470,18 +459,17 @@ VoxelHit trace_voxel_segment(
                             uint gshape = (payload >> 19u) & 15u;
                             bool hits_glass = true;
                             if (gshape == VOXEL_SHAPE_OTHER) {
-                                EmitterBox gbox;
-                                if (voxel_custom_box_at(cell, gbox)) {
-                                    float gd;
-                                    vec3 gn;
-                                    hits_glass = voxel_box_hit(
+                                uint gsw = texelFetch(voxel_shape_sampler, cell, 0).r;
+                                if (voxel_has_custom_box(gsw)) {
+                                    EmitterBox gbox = voxel_custom_box_decode(gsw);
+                                    hits_glass = voxel_box_intersects(
                                         ray, vec3(cell) + gbox.lo, vec3(cell) + gbox.hi,
-                                        t, cell_end, gd, gn
+                                        t, cell_end
                                     );
                                 }
                             }
                             if (hits_glass) {
-                                result.transmittance *= max0(voxel_tint_color_table[block_id - 81u] * rec709_to_rec2020);
+                                result.transmittance *= max0(voxel_tint_color(block_id - 81u) * rec709_to_rec2020);
                             }
                         }
                     } else if (leaf) {
@@ -511,10 +499,10 @@ VoxelHit trace_voxel_segment(
                                 result.passed_emission += result.transmittance * get_voxel_emission(payload);
                             }
                         } else {
-                            float hit_distance;
-                            vec3 normal;
-                            if (voxel_shape_hit(ray, cell, payload, block_id, shape, t, cell_end, entry_normal,
-                                                hit_distance, normal)) {
+                            vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, entry_normal);
+                            if (hit_nd.w >= 0.0) {
+                                float hit_distance = hit_nd.w;
+                                vec3 normal = hit_nd.xyz;
                                 // Lacy wall decals (glow lichen) are pass-through on their
                                 // buried back face and zero-thickness side edges.
                                 bool pass_buried_decal = false;
@@ -606,14 +594,14 @@ VoxelHit trace_voxel_visibility_compact(
     bvec3 parallel = equal(direction, vec3(0.0));
     vec3 inverse = clamp(1.0 / mix(direction, vec3(1.0), parallel), -voxel_infinity, voxel_infinity);
     VoxelRay ray = VoxelRay(origin, direction, inverse, parallel);
-    vec3 volume_entry;
-    float volume_exit;
+    vec4 vol_el = voxel_box_interval_el(ray, vec3(0.0), rt_voxel_size_f);
+    vec3 volume_entry = vol_el.xyz;
+    float volume_exit = vol_el.w;
     result.status = voxel_volume_exit;
-    if (!voxel_box_interval(ray, vec3(0.0), rt_voxel_size_f, volume_entry, volume_exit)) {
+    float enter = max_of(volume_entry);
+    if (!(volume_exit > enter)) {
         return result;
     }
-
-    float enter = max_of(volume_entry);
     float start = max(enter, 0.0);
     float end = min(volume_exit, max_distance);
     if (end <= start) {
@@ -650,18 +638,17 @@ VoxelHit trace_voxel_visibility_compact(
                         uint gshape = (payload >> 19u) & 15u;
                         bool hits_glass = true;
                         if (gshape == VOXEL_SHAPE_OTHER) {
-                            EmitterBox gbox;
-                            if (voxel_custom_box_at(cell, gbox)) {
-                                float gd;
-                                vec3 gn;
-                                hits_glass = voxel_box_hit(
+                            uint gsw = texelFetch(voxel_shape_sampler, cell, 0).r;
+                            if (voxel_has_custom_box(gsw)) {
+                                EmitterBox gbox = voxel_custom_box_decode(gsw);
+                                hits_glass = voxel_box_intersects(
                                     ray, vec3(cell) + gbox.lo, vec3(cell) + gbox.hi,
-                                    t, cell_end, gd, gn
+                                    t, cell_end
                                 );
                             }
                         }
                         if (hits_glass) {
-                            result.transmittance *= max0(voxel_tint_color_table[block_id - 81u] * rec709_to_rec2020);
+                            result.transmittance *= max0(voxel_tint_color(block_id - 81u) * rec709_to_rec2020);
                         }
                     } else if (block_id == 5u && max_of(result.transmittance) > 0.20) {
                         if (!leaf_tinted) {
@@ -679,10 +666,10 @@ VoxelHit trace_voxel_visibility_compact(
                         result.transmittance *= (block_id == 31u) ? 0.50 : 0.40;
                     } else if (!voxel_thin_plant_emitter(block_id)) {
                         uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
-                        float hit_distance;
-                        vec3 normal;
-                        if (voxel_shape_hit(ray, cell, payload, block_id, shape, t, cell_end, entry_normal,
-                                            hit_distance, normal)) {
+                        vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, entry_normal);
+                        if (hit_nd.w >= 0.0) {
+                            float hit_distance = hit_nd.w;
+                            vec3 normal = hit_nd.xyz;
                             bool pass_buried_decal = false;
                             if (block_id == 34u && normal != vec3(0.0)) {
                                 int h_axis = abs(normal.x) > 0.5 ? 0 : (abs(normal.y) > 0.5 ? 1 : 2);
@@ -764,77 +751,66 @@ bool voxel_is_exact_sun_occluder(uint payload) {
         || shape >= VOXEL_SHAPE_STAIRS_B_E;
 }
 
-// sub-voxel hit test for trace_sun_voxel_cone(): handles only slabs
-// and the 24 straight/corner stairs (all other shapes are already excluded by
-// voxel_is_exact_sun_occluder). Takes (origin, inv_dir, parallel) directly and
-// tests stair quadrants on the fly (0 live a1/a2 box arrays).
-bool voxel_sun_box_hit(
+// Slab and straight/corner stair hit test for trace_sun_voxel_cone().
+// Returns vec2(distance, is_surface) on hit, or vec2(-1.0, 0.0) on miss.
+vec2 voxel_sun_box_hit_ds(
     vec3 origin, vec3 inv_dir, bvec3 parallel,
     vec3 lo, vec3 hi, float segment_start, float segment_end,
-    bool has_entry_face, out float distance, out bool is_surface
+    bool has_entry_face
 ) {
     vec3 p_orig = mix(lo, origin, parallel);
     if (any(lessThan(p_orig, lo)) || any(greaterThanEqual(p_orig, hi))) {
-        return false;
+        return vec2(-1.0, 0.0);
     }
     vec3 a = (lo - origin) * inv_dir;
     vec3 b = (hi - origin) * inv_dir;
     float enter = max_of(mix(min(a, b), vec3(-voxel_infinity), parallel));
     float leave = min_of(mix(max(a, b), vec3(voxel_infinity), parallel));
     if (leave <= enter) {
-        return false;
+        return vec2(-1.0, 0.0);
     }
-    distance = max(enter, segment_start);
-    if (min(leave, segment_end) <= distance) {
-        return false;
+    float dist = max(enter, segment_start);
+    if (min(leave, segment_end) <= dist) {
+        return vec2(-1.0, 0.0);
     }
     float boundary_eps = max(1e-4, 1e-4 * segment_start);
-    is_surface = (enter >= segment_start - boundary_eps) || has_entry_face;
-    return true;
+    bool is_surf = (enter >= segment_start - boundary_eps) || has_entry_face;
+    return vec2(dist, is_surf ? 1.0 : 0.0);
 }
 
-bool voxel_sun_slab_or_stair_hit(
+vec2 voxel_sun_slab_or_stair_hit_ds(
     vec3 origin, vec3 inv_dir, bvec3 parallel,
     ivec3 cell_i, uint shape, float start, float end,
-    bool has_entry_face, out float distance, out bool is_surface
+    bool has_entry_face
 ) {
     vec3 cell = vec3(cell_i);
     if (shape == VOXEL_SHAPE_SLAB_BOTTOM) {
-        return voxel_sun_box_hit(origin, inv_dir, parallel, cell, cell + vec3(1.0, 0.5, 1.0), start, end, has_entry_face, distance, is_surface);
+        return voxel_sun_box_hit_ds(origin, inv_dir, parallel, cell, cell + vec3(1.0, 0.5, 1.0), start, end, has_entry_face);
     }
     if (shape == VOXEL_SHAPE_SLAB_TOP) {
-        return voxel_sun_box_hit(origin, inv_dir, parallel, cell + vec3(0.0, 0.5, 0.0), cell + vec3(1.0), start, end, has_entry_face, distance, is_surface);
+        return voxel_sun_box_hit_ds(origin, inv_dir, parallel, cell + vec3(0.0, 0.5, 0.0), cell + vec3(1.0), start, end, has_entry_face);
     }
     bool top = shape == VOXEL_SHAPE_STAIRS_T_N || shape >= VOXEL_SHAPE_STAIRS_T_E;
     uint qmask = voxel_stair_quadrant_mask(cell_i, shape);
     float sy0 = top ? 0.0 : 0.5;
-    bool any_hit = voxel_sun_box_hit(
+    vec2 best = voxel_sun_box_hit_ds(
         origin, inv_dir, parallel,
         cell + vec3(0.0, top ? 0.5 : 0.0, 0.0),
         cell + vec3(1.0, top ? 1.0 : 0.5, 1.0),
-        start, end, has_entry_face, distance, is_surface
+        start, end, has_entry_face
     );
-    if (!any_hit) {
-        distance = end;
-        is_surface = false;
-    }
     int nq = 4 + int(end < -1.0);
     for (int qi = 0; qi < nq; ++qi) {
         if ((qmask & (1u << uint(qi))) == 0u) {
             continue;
         }
         vec3 qlo = cell + vec3(float(qi & 1) * 0.5, sy0, float(qi >> 1) * 0.5);
-        float bd;
-        bool bs;
-        if (voxel_sun_box_hit(origin, inv_dir, parallel, qlo, qlo + vec3(0.5), start, end, has_entry_face, bd, bs)) {
-            if (!any_hit || bd < distance) {
-                any_hit = true;
-                distance = bd;
-                is_surface = bs;
-            }
+        vec2 qhit = voxel_sun_box_hit_ds(origin, inv_dir, parallel, qlo, qlo + vec3(0.5), start, end, has_entry_face);
+        if (qhit.x >= 0.0 && (best.x < 0.0 || qhit.x < best.x)) {
+            best = qhit;
         }
     }
-    return any_hit;
+    return best;
 }
 
 bool voxel_sun_fast_skip(uint payload) {
@@ -863,18 +839,16 @@ void trace_sun_voxel_cone(
 
     bvec3 parallel = equal(direction, vec3(0.0));
     vec3 inv_dir = clamp(1.0 / mix(direction, vec3(1.0), parallel), -voxel_infinity, voxel_infinity);
-    vec3 volume_entry;
-    float volume_exit;
-    {
-        VoxelRay ray_init = VoxelRay(origin, direction, inv_dir, parallel);
-        if (!voxel_box_interval(ray_init, vec3(0.0), rt_voxel_size_f, volume_entry, volume_exit)) {
-            return;
-        }
+    vec4 vol_el = voxel_box_interval_el(
+        VoxelRay(origin, direction, inv_dir, parallel), vec3(0.0), rt_voxel_size_f
+    );
+    float enter = max_of(vol_el.xyz);
+    if (!(vol_el.w > enter)) {
+        return;
     }
 
-    float enter = max_of(volume_entry);
     float start = max(enter, 0.0);
-    float end = min(volume_exit, max_distance);
+    float end = min(vol_el.w, max_distance);
     if (end <= start) {
         return;
     }
@@ -975,18 +949,22 @@ void trace_sun_voxel_cone(
                 bool hits_g = true;
                 float gd = t;
                 if (gshape == VOXEL_SHAPE_OTHER) {
-                    EmitterBox gbox;
-                    if (voxel_custom_box_at(cell, gbox)) {
-                        bool gsurf;
-                        hits_g = voxel_sun_box_hit(
+                    uint gsw = texelFetch(voxel_shape_sampler, cell, 0).r;
+                    if (voxel_has_custom_box(gsw)) {
+                        EmitterBox gbox = voxel_custom_box_decode(gsw);
+                        vec2 ghit = voxel_sun_box_hit_ds(
                             origin, inv_dir, parallel,
                             vec3(cell) + gbox.lo, vec3(cell) + gbox.hi,
-                            t, cell_end, has_entry_face, gd, gsurf
+                            t, cell_end, has_entry_face
                         );
+                        hits_g = ghit.x >= 0.0;
+                        if (hits_g) {
+                            gd = ghit.x;
+                        }
                     }
                 }
                 if (hits_g && (step > 0 || gd > 0.02)) {
-                    transmittance *= max0(voxel_tint_color_table[block_id - 81u] * rec709_to_rec2020);
+                    transmittance *= max0(voxel_tint_color(block_id - 81u) * rec709_to_rec2020);
                     if (glass_dist >= max_distance) {
                         glass_dist = max(gd, 0.05);
                     }
@@ -1001,13 +979,12 @@ void trace_sun_voxel_cone(
                         return;
                     }
                 } else {
-                    float hd;
-                    bool hsurf;
-                    if (voxel_sun_slab_or_stair_hit(origin, inv_dir, parallel, cell, shape, t, cell_end,
-                                                    has_entry_face, hd, hsurf)) {
-                        if (step > 0 || hsurf) {
+                    vec2 hhit = voxel_sun_slab_or_stair_hit_ds(origin, inv_dir, parallel, cell, shape, t, cell_end,
+                                                               has_entry_face);
+                    if (hhit.x >= 0.0) {
+                        if (step > 0 || hhit.y > 0.5) {
                             transmittance = vec3(0.0);
-                            hit_dist = max(hd, 0.02);
+                            hit_dist = max(hhit.x, 0.02);
                             hit_opaque = true;
                             return;
                         }
@@ -1126,13 +1103,15 @@ bool trace_any_hit_cached(
                     stair_qmask = voxel_stair_quadrant_mask(cell, shape);
                 } else {
                     if (shape == VOXEL_SHAPE_OTHER) {
-                        if (!voxel_custom_box_at(cell, box)) {
+                        uint csw = texelFetch(voxel_shape_sampler, cell, 0).r;
+                        if (!voxel_has_custom_box(csw)) {
                             if (step > 0) {
                                 hit_distance = t;
                                 return true;
                             }
                             return false;
                         }
+                        box = voxel_custom_box_decode(csw);
                     } else if (shape == VOXEL_SHAPE_SLAB_BOTTOM) {
                         box.hi.y = 0.5;
                     } else if (shape == VOXEL_SHAPE_SLAB_TOP) {

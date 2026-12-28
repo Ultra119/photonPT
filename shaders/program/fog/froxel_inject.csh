@@ -388,7 +388,7 @@ vec3 froxel_emitter_visibility(
         if (payload != 0u && (payload >> 31u) == 0u) {
             uint block_id = (payload >> 24u) & 0x7Fu;
             if (81u <= block_id && block_id <= 96u) {
-                trans *= max0(voxel_tint_color_table[block_id - 81u] * rec709_to_rec2020);
+                trans *= max0(voxel_tint_color(block_id - 81u) * rec709_to_rec2020);
                 if (max_of(trans) <= 1e-3) {
                     return vec3(0.0);
                 }
