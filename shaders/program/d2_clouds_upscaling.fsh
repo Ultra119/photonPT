@@ -400,19 +400,45 @@ void main() {
         || any(isnan(history_data)) || any(isinf(history_data));
     disocclusion = disocclusion || world_age_changed;
 
+    // Checkerboard upscaling
+    // Age up to the normal limit counts frames. Above it, count only
+    // rays actually traced for this pixel. Screenshot / high-bounce PT
+    // accumulates up to 256 samples for clean noise-free still convergence.
+#if defined CLOUDS_PT_BOUNCES && CLOUDS_PT_BOUNCES >= 4
+    const float still_samples = 256.0;
+#else
+    const float still_samples = 128.0;
+#endif
+    float pixel_age = disocclusion ? 0.0 : max0(history_data.y);
+    bool accumulating = still && pixel_age >= CLOUDS_ACCUMULATION_LIMIT;
+    float samples = pixel_age - CLOUDS_ACCUMULATION_LIMIT;
+    if (accumulating && (!fresh || samples >= still_samples)) {
+        clouds_history = history;
+        clouds_data = history_data;
+        return;
+    }
+
+    // Frame-equivalent age so the initial 3-cycle prefilter fades cleanly to
+    // 0.0 on 3x3 / 4x4 checkerboard tiers (where 3 * area > accumulation limit)
+    // and stays strictly aligned with need_neighborhood.
+    float effective_age = accumulating
+        ? float(CLOUDS_ACCUMULATION_LIMIT) + samples * float(checkerboard_area)
+        : pixel_age;
+    float young_w = 1.0 - smoothstep(0.0, float(checkerboard_area * 3), effective_age);
+
     // Replace history on disocclusion using transmittance-aware 3x3 smoothing
     // so fast camera turns and newly revealed sky edges never flash 1-spp grain.
-    vec4 box_min, box_max, spatial_smooth;
     float grazing = 1.0 - smoothstep(0.10, 0.25, abs(light_dir.y));
-    bool need_neighborhood = disocclusion || !still || (fresh && grazing > 0.0)
-        || (fresh && max0(history_data.y) < float(checkerboard_area * 3));
     vec4 raw_fresh = fresh ? max0(texelFetch(colortex9, src_texel, 0)) : current;
+    vec4 box_min = raw_fresh;
+    vec4 box_max = raw_fresh;
+    vec4 spatial_smooth = raw_fresh;
+    bool need_neighborhood = disocclusion || !still
+        || (fresh && (grazing > 0.0 || young_w > 0.0));
     if (need_neighborhood) {
         sample_cloud_neighborhood(
             src_texel, src_max_texel, current, grazing, box_min, box_max, spatial_smooth
         );
-    } else {
-        spatial_smooth = raw_fresh;
     }
 
     if (disocclusion) {
@@ -430,24 +456,6 @@ void main() {
         apparent_distance_history = texelFetch(colortex12, pixel, 0).x;
     }
 
-    // Checkerboard upscaling
-    // Age up to the normal limit counts frames. Above it, count only
-    // rays actually traced for this pixel. Screenshot / high-bounce PT
-    // accumulates up to 192 samples for clean noise-free still convergence.
-#if defined CLOUDS_PT_BOUNCES && CLOUDS_PT_BOUNCES >= 4
-    const float still_samples = 256.0;
-#else
-    const float still_samples = 128.0;
-#endif
-    float pixel_age = max0(history_data.y);
-    bool accumulating = still && pixel_age >= CLOUDS_ACCUMULATION_LIMIT;
-    float samples = pixel_age - CLOUDS_ACCUMULATION_LIMIT;
-    if (accumulating && (!fresh || samples >= still_samples)) {
-        clouds_history = history;
-        clouds_data = history_data;
-        return;
-    }
-
     // Unbiased running-average weight based on actual fresh rays per pixel
     // instead of locking in noisy frame-1..4 rays at high history weight.
     float moving_age = min(pixel_age, float(CLOUDS_ACCUMULATION_LIMIT));
@@ -461,7 +469,6 @@ void main() {
 
     // Gentle edge-preserving prefilter on disocclusion, initial refill, or camera motion
     // (fades cleanly to 0.0 when stationary so still-frame PT accumulation stays 100% crisp).
-    float young_w = 1.0 - smoothstep(0.0, float(checkerboard_area * 3), moving_age);
     float early_blur = disocclusion ? 0.58 : (0.34 * young_w);
     if (fresh && (!still || young_w > 0.0 || grazing > 0.0)) {
         float clamp_w = max(0.50 * grazing, 0.45 * max(young_w, float(!still) * 0.65));
