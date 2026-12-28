@@ -331,9 +331,9 @@ vec3 blend_layers_with_fog(
             + translucent_color.rgb;
     }
 
-    // Apply air/volumetric fog behind translucents (skip when looking into water).
+    // Apply behind-air fog (skip water volumes except thin waterfalls flagged at a ~ 0.25).
 
-    if (is_translucent && !(is_water_surface && isEyeInWater != 1)) {
+    if (is_translucent && !(is_water_surface && isEyeInWater != 1 && glass_filter_data.a < 0.1)) {
 #ifdef VL
         vec3 inv_front_t = rcp(max(front_fog_trans, vec3(1e-4)));
         vec3 seg_trans = clamp01(back_fog_trans * inv_front_t);
@@ -485,7 +485,7 @@ void main() {
 
     vec3 back_fog_trans = fog_transmittance;
     vec3 back_fog_scat = fog_scattering;
-    if (is_translucent && !(is_water_surface && isEyeInWater != 1) && !back_is_hand) {
+    if (is_translucent && !(is_water_surface && isEyeInWater != 1 && glass_filter_data.a < 0.1) && !back_is_hand) {
         float back_linear_z = max0(-back_position_view.z);
         float back_ray_dist = length(back_position_view);
         sample_froxel_fog_with_far(

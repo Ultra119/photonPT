@@ -25,6 +25,10 @@
 //            bits 16..18 : 3-bit D4 UV orientation (b0=flip_u, b1=flip_v, b2=swap_uv)
 //            bits 19..20 : source priority (1=shadow, 2=gbuffer)
 //            bit  21     : has_valid_atlas_uv
+//            bits 22..25 : quantized PBR roughness (0..15 -> 0.0..1.0)
+//            bit  26     : PBR metallic flag
+//            bits 27..30 : quantized LabPBR/OldPBR emission (0..15 -> 0.0..1.0)
+//            bit  31     : has_valid_pbr_meta
 //   w1.w = state:
 //            bits  0..15 : stale_frames (reset to 0 on write, evicted >= 900)
 //            bit  31     : seen_this_frame (set on write, cleared by reinject pass)
@@ -52,6 +56,7 @@ struct VoxelFaceEntry {
     vec3 tint_srgb;
     uint uv_orient;
     bool has_atlas_uv;
+    uint pbr_meta; // bits 0..3: rough4, bit 4: metal, bits 5..8: emiss4, bit 9: valid
 };
 
 #ifdef VOXEL_FACE_CACHE_ACTIVE
@@ -210,6 +215,7 @@ bool voxel_face_cache_query(ivec3 world_cell, uint face, out VoxelFaceEntry entr
     entry.tint_srgb = vec3(1.0);
     entry.uv_orient = 0u;
     entry.has_atlas_uv = false;
+    entry.pbr_meta = 0u;
 
     if (voxel_face_slots.length() < voxel_face_cache_size) {
         return false;
@@ -235,6 +241,7 @@ bool voxel_face_cache_query(ivec3 world_cell, uint face, out VoxelFaceEntry entr
                 && all(greaterThan(entry.tile_extent_uv, vec2(1e-5)))
                 && !any(isnan(entry.tile_extent_uv))
                 && !any(isinf(entry.tile_extent_uv));
+            entry.pbr_meta = (w1.z >> 22u) & 0x3FFu;
             return true;
         }
     }
@@ -318,8 +325,9 @@ void voxel_face_cache_deposit(
         }
 
         // Update geometry; guard atlas UV writes with atomicMax on quad rank.
+        uint prev_voxel = voxel_face_slots[idx].w0.z;
         voxel_face_slots[idx].w0.y = voxel_face_pack_coord_face(world_cell, face);
-        if (packed_voxel > voxel_face_slots[idx].w0.z) {
+        if (packed_voxel > prev_voxel) {
             voxel_face_slots[idx].w0.z = packed_voxel;
         }
         if (packed_shape != 0u) {
@@ -327,9 +335,12 @@ void voxel_face_cache_deposit(
         }
         uint prev_state = atomicMax(voxel_face_slots[idx].w1.w, desired_state);
         if (prev_state < desired_state) {
+            uint keep_pbr = ((prev_voxel >> 24u) == (packed_voxel >> 24u))
+                ? (voxel_face_slots[idx].w1.z & 0xFFC00000u)
+                : 0u;
             voxel_face_slots[idx].w1.x = min_p;
             voxel_face_slots[idx].w1.y = ext_p;
-            voxel_face_slots[idx].w1.z = meta;
+            voxel_face_slots[idx].w1.z = meta | keep_pbr;
         }
         return;
     }

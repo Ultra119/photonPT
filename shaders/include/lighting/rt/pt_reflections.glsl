@@ -37,31 +37,36 @@ vec3 pt_refl_sample_atlas_albedo(
     float roughness,
     vec3 fallback_albedo,
     out vec3 out_tex_srgb,
-    out bool is_textured
+    out bool is_textured,
+    out uint out_pbr_meta
 ) {
     is_textured = false;
     out_tex_srgb = vec3(1.0);
+    out_pbr_meta = 0u;
 #ifdef VOXEL_FACE_CACHE_ACTIVE
     uint face = voxel_face_from_normal(hit_normal);
     ivec3 world_cell = voxel_face_world_cell_from_voxel(voxel_cell);
     VoxelFaceEntry entry;
-    if (voxel_face_cache_query(world_cell, face, entry) && entry.has_atlas_uv) {
-        vec3 hit_local = clamp(hit_voxel - vec3(voxel_cell), vec3(0.0), vec3(1.0));
-        vec2 atlas_uv = voxel_face_map_uv(
-            hit_local, face, entry.uv_orient, entry.tile_min_uv, entry.tile_extent_uv
-        );
-        vec2 atlas_dim = vec2(textureSize(block_atlas, 0));
-        float tile_px = max(min_of(entry.tile_extent_uv * atlas_dim), 8.0);
-        float rough_cone = max(roughness - 0.09, 0.0);
-        float block_footprint = max(ray_dist * 0.0025, ray_dist * rough_cone * 0.25);
-        float mip = clamp(log2(max(block_footprint * tile_px, 1.0)), 0.0, 4.0);
-        vec4 tex_s = textureLod(block_atlas, atlas_uv, mip);
-        if (tex_s.a > 0.08 && !any(isnan(tex_s.rgb)) && !any(isinf(tex_s.rgb))) {
-            vec3 srgb_tinted = clamp01(tex_s.rgb * entry.tint_srgb);
-            vec3 lin709 = srgb_eotf_inv(srgb_tinted);
-            out_tex_srgb = srgb_tinted;
-            is_textured = true;
-            return max0(lin709 * rec709_to_working_color);
+    if (voxel_face_cache_query(world_cell, face, entry)) {
+        out_pbr_meta = entry.pbr_meta;
+        if (entry.has_atlas_uv) {
+            vec3 hit_local = clamp(hit_voxel - vec3(voxel_cell), vec3(0.0), vec3(1.0));
+            vec2 atlas_uv = voxel_face_map_uv(
+                hit_local, face, entry.uv_orient, entry.tile_min_uv, entry.tile_extent_uv
+            );
+            vec2 atlas_dim = vec2(textureSize(block_atlas, 0));
+            float tile_px = max(min_of(entry.tile_extent_uv * atlas_dim), 8.0);
+            float rough_cone = max(roughness - 0.09, 0.0);
+            float block_footprint = max(ray_dist * 0.0025, ray_dist * rough_cone * 0.25);
+            float mip = clamp(log2(max(block_footprint * tile_px, 1.0)), 0.0, 4.0);
+            vec4 tex_s = textureLod(block_atlas, atlas_uv, mip);
+            if (tex_s.a > 0.08 && !any(isnan(tex_s.rgb)) && !any(isinf(tex_s.rgb))) {
+                vec3 srgb_tinted = clamp01(tex_s.rgb * entry.tint_srgb);
+                vec3 lin709 = srgb_eotf_inv(srgb_tinted);
+                out_tex_srgb = srgb_tinted;
+                is_textured = true;
+                return max0(lin709 * rec709_to_working_color);
+            }
         }
     }
 #endif
@@ -206,11 +211,13 @@ vec3 pt_refl_shade_surface(
     bool allow_nee,
     out vec3 out_albedo,
     out uint out_block_id,
+    out uint out_pbr_meta,
     out uint out_nee_normal_p,
     out uvec2 out_nee_weight_p
 ) {
     out_nee_normal_p = 0u;
     out_nee_weight_p = uvec2(0u);
+    out_pbr_meta = 0u;
 
     vec3 hit_voxel = origin_voxel + ray_dir * hit.distance;
     vec3 hit_normal = dot(hit.normal, hit.normal) > 0.5 ? hit.normal : -ray_dir;
@@ -223,11 +230,14 @@ vec3 pt_refl_shade_surface(
     vec3 tex_srgb = vec3(1.0);
     bool is_textured = false;
     vec3 albedo = pt_refl_sample_atlas_albedo(
-        hit.cell, hit_voxel, hit_normal, hit.distance, roughness, vmat.albedo, tex_srgb, is_textured
+        hit.cell, hit_voxel, hit_normal, hit.distance, roughness, vmat.albedo,
+        tex_srgb, is_textured, out_pbr_meta
     );
     out_albedo = albedo;
 
-    // Texture-masked specular emitter radiance (crying obsidian dark parts stay dark).
+    bool has_pbr = (out_pbr_meta & (1u << 9u)) != 0u;
+
+    // Texture-masked and LabPBR/OldPBR emitter radiance.
     vec3 emission = pt_refl_emitter_radiance(sample_data.block_id);
     if (max_of(emission) > 0.0) {
         if ((hit.payload >> 31u) != 0u) {
@@ -247,12 +257,17 @@ vec3 pt_refl_shade_surface(
             vec3 tex_tint = clamp(albedo / max(tex_lum, 0.20), vec3(0.45), vec3(1.55));
             emission *= em_mask * mix(vec3(1.0), tex_tint, 0.55);
         }
+    } else if (has_pbr) {
+        uint pbr_e4 = (out_pbr_meta >> 5u) & 0xFu;
+        if (pbr_e4 > 0u) {
+            emission = albedo * (float(pbr_e4) * (1.0 / 15.0) * voxel_emission_anchor * 0.42 * EMISSION_STRENGTH);
+        }
     }
 
-    // Metallic blocks (iron/gold/netherite/copper) keep physically darker diffuse
-    // (specular energy comes from the 2nd mirror-in-mirror bounce).
+    // Metals attenuate diffuse reflectance (specular comes from bounce 2).
     bool is_hit_metal = (sample_data.block_id == 12u || sample_data.block_id == 13u
-        || sample_data.block_id == 28u);
+        || sample_data.block_id == 28u)
+        || (has_pbr && ((out_pbr_meta >> 4u) & 1u) != 0u);
     float diff_scale = is_hit_metal ? 0.35 : 1.0;
 
     // Indirect GI from world cache.
@@ -367,13 +382,14 @@ vec3 pt_refl_trace(
 
         vec3 hit_albedo;
         uint hit_bid;
+        uint hit_pbr;
         uint b_nee_norm_p;
         uvec2 b_nee_w_p;
         float cur_rough = (b == 0) ? roughness : max(roughness, 0.08);
         vec3 surf_rad = pt_refl_shade_surface(
             hit, cur_origin, cur_dir, cur_rough,
             sun_light_dir, b == 0,
-            hit_albedo, hit_bid, b_nee_norm_p, b_nee_w_p
+            hit_albedo, hit_bid, hit_pbr, b_nee_norm_p, b_nee_w_p
         );
         if (b == 0) {
             // Reuse cur_origin for bounce 2 and post-loop NEE.
@@ -392,11 +408,13 @@ vec3 pt_refl_trace(
         accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
                            packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
 
-        // Continue to 2nd specular bounce (mirror-in-mirror) only when primary
-        // ray hits a reflective block (metal/copper/gem/obsidian/ice) within 24 blocks.
+        // Trace second bounce on reflective/metallic hits within 24 blocks.
+        bool hit_has_pbr = (hit_pbr & (1u << 9u)) != 0u;
+        bool b2_metal = (hit_bid == 12u || hit_bid == 13u || hit_bid == 28u)
+            || (hit_has_pbr && ((hit_pbr >> 4u) & 1u) != 0u);
+        bool hit_pbr_smooth = hit_has_pbr && ((hit_pbr & 0xFu) <= 5u);
         bool glossy_hit = (b == 0)
-            && (hit_bid == 12u || hit_bid == 13u || hit_bid == 28u
-                || hit_bid == 11u || hit_bid == 8u)
+            && (b2_metal || hit_bid == 11u || hit_bid == 8u || hit_pbr_smooth)
             && hit.distance < 24.0
             && roughness < 0.35;
         if (!glossy_hit) {
@@ -409,7 +427,6 @@ vec3 pt_refl_trace(
         }
 
         float NoV2 = clamp01(dot(hit_normal, -cur_dir));
-        bool b2_metal = (hit_bid == 12u || hit_bid == 13u || hit_bid == 28u);
         vec3 f2 = b2_metal
             ? fresnel_schlick(NoV2, max(hit_albedo, vec3(0.15)))
             : fresnel_dielectric(NoV2, 0.04);

@@ -63,8 +63,8 @@ uniform vec3 view_light_dir;
 #include "/include/lighting/rt/rtgi_opaque_depth.glsl"
 
 #if defined WORLD_OVERWORLD || defined WORLD_END
-#if defined RTGI_EMITTER_SAMPLING && !defined VOXEL_DDA_USE_OCCUPANCY
-#define VOXEL_DDA_USE_OCCUPANCY
+#ifndef VOXEL_DDA_AIR_PREFETCH
+#define VOXEL_DDA_AIR_PREFETCH 4
 #endif
 #include "/include/lighting/rt/voxel_samplers.glsl"
 #include "/include/lighting/rt/voxel_dda.glsl"
@@ -82,7 +82,7 @@ uniform vec3 view_light_dir;
 #include "/include/lighting/shadows/shadow_denoise.glsl"
 
 shared vec4 tile_raw[4][8];
-shared float tile_penumbra[4][8];
+shared vec2 tile_aux[4][8]; // x: penumbra_world, y: raw_sss_depth
 
 bool shadow_material_is_thin_plant(uint material_mask) {
     return material_mask == 2u || material_mask == 3u || material_mask == 4u
@@ -126,6 +126,46 @@ vec3 sample_sun_cone(vec3 dir, float tan_radius, vec2 u) {
     return normalize(dir + r * (cos(phi) * t_u + sin(phi) * t_v));
 }
 
+// Two-tap antithetic jittered shadowtex0 thickness estimator for foliage SSS.
+float sample_pt_sss_depth(
+    vec3 scene_pos,
+    float shadow_texel_world,
+    float depth_to_world,
+    vec2 stbn_rg
+) {
+    vec3 up = abs(light_dir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t_u = normalize(cross(up, light_dir));
+    vec3 t_v = cross(light_dir, t_u);
+
+    float sss_r = clamp(0.16 + 2.2 * shadow_texel_world, 0.16, 0.42);
+    float r = sqrt(clamp01(stbn_rg.x)) * sss_r;
+    float phi = tau * stbn_rg.y;
+    vec3 jitter_off = r * (cos(phi) * t_u + sin(phi) * t_v);
+
+    // Nudge 0.02 m sunward from unbiased scene_pos.
+    vec3 base_pos = scene_pos + light_dir * 0.02;
+    float depth_sum = 0.0;
+    float w_sum = 0.0;
+    int sss_n = 2 + int(frameCounter < -1);
+    for (int si = 0; si < sss_n; ++si) {
+        vec3 p = base_pos + ((si == 0) ? jitter_off : -jitter_off);
+        vec3 s_clip = project_ortho(shadowProjection, transform(shadowModelView, p));
+        vec3 s_scr = distort_shadow_space(s_clip) * 0.5 + 0.5;
+        if (clamp01(s_scr.xy) != s_scr.xy) {
+            continue;
+        }
+        ivec2 tx = clamp(
+            ivec2(s_scr.xy * float(shadow_map_res)),
+            ivec2(0),
+            ivec2(shadow_map_res - 1)
+        );
+        float d0 = texelFetch(shadowtex0, tx, 0).x;
+        depth_sum += max0(s_scr.z - d0) * (0.5 * depth_to_world);
+        w_sum += 1.0;
+    }
+    return w_sum > 0.0 ? (depth_sum * rcp(w_sum)) : 0.0;
+}
+
 // Shadow-map residual for non-voxel/distant geometry (foliage, entities, far terrain).
 // Disambiguates nearby distorted texels already cleared by trace_sun_voxel_cone().
 vec3 evaluate_pt_shadow_residual(
@@ -138,6 +178,7 @@ vec3 evaluate_pt_shadow_residual(
     bool is_receiver_exact_voxel,
     bool voxel_has_glass,
     float probe_rand,
+    vec2 sss_stbn,
     out float distance_fade,
     out float sss_depth,
     inout float hit_dist
@@ -166,6 +207,16 @@ vec3 evaluate_pt_shadow_residual(
     float depth_to_world
         = 2.0 * abs(shadowProjectionInverse[2].z) * rcp(SHADOW_DEPTH_SCALE);
 
+    if (has_sss && center_in_bounds) {
+        sss_depth = sample_pt_sss_depth(
+            scene_pos, shadow_texel_world, depth_to_world, sss_stbn
+        );
+    }
+
+    if (NoL_flat <= 1e-3) {
+        return vec3(0.0);
+    }
+
     float center_d0 = 1.0;
     if (center_in_bounds) {
         ivec2 c_texel = clamp(
@@ -174,14 +225,6 @@ vec3 evaluate_pt_shadow_residual(
             ivec2(shadow_map_res - 1)
         );
         center_d0 = texelFetch(shadowtex0, c_texel, 0).x;
-    }
-
-    if (has_sss && center_in_bounds) {
-        sss_depth = max0(shadow_screen_pos.z - center_d0) * (0.5 * depth_to_world);
-    }
-
-    if (NoL_flat <= 1e-3) {
-        return vec3(0.0);
     }
 
     // Project cone offset onto receiver tangent plane while matching ortho shadow_clip.xy.
@@ -305,7 +348,6 @@ bool gather_shadow_history(
     ivec2 full_size,
     ivec2 full_active,
     int prev_bank,
-    vec3 scene_pos,
     vec3 world_normal,
     float cur_linear_z,
     out vec3 hist_shadow,
@@ -358,6 +400,24 @@ bool gather_shadow_history(
         }
         return false;
     }
+
+    // Reconstruct scene_pos only when camera moved.
+    vec2 cur_jitter = rtgi_raster_jitter(taa_offset, full_size);
+    vec2 cur_ndc_xy = rtgi_raster_ndc(vec2(texel) + 0.5, full_size, cur_jitter);
+    vec2 cur_inv_proj = vec2(
+        rcp(gbufferProjection[0].x),
+        rcp(gbufferProjection[1].y)
+    );
+    vec2 cur_proj_off = vec2(
+        gbufferProjection[2].x * cur_inv_proj.x,
+        gbufferProjection[2].y * cur_inv_proj.y
+    );
+    vec3 cur_view = vec3(
+        cur_ndc_xy.x * cur_inv_proj.x + cur_proj_off.x,
+        cur_ndc_xy.y * cur_inv_proj.y + cur_proj_off.y,
+        -1.0
+    ) * cur_linear_z;
+    vec3 scene_pos = view_to_scene_space(cur_view);
 
     vec3 prev_view = transform(gbufferPreviousModelView, scene_pos + displacement);
     vec4 clip = gbufferPreviousProjection * vec4(prev_view, 1.0);
@@ -454,41 +514,43 @@ void main() {
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 full_size = textureSize(depthtex1, 0);
     ivec2 full_active = rtgi_active_size(full_size);
-    bool in_active = rtgi_in_bounds(texel, full_active);
 
     vec3 raw_shadow = vec3(1.0);
     float raw_sss_depth = 0.0;
     float penumbra_world = 0.0;
     float linear_z = 0.0;
     float normal_code = 0.0;
-    vec3 flat_normal = vec3(0.0, 1.0, 0.0);
-    vec3 position_scene = vec3(0.0);
-    bool is_terrain = false;
-    bool is_hand = false;
+    // Bit 0: is_terrain, Bit 1: is_hand, Bit 2: is_lod, Bit 3: is_thin_plant,
+    // Bit 4: has_sss, Bit 5: in_active, Bits 8..15: cloud_edge (0..255)
+    uint surf_state = 0u;
 
-    if (in_active) {
+    if (rtgi_in_bounds(texel, full_active)) {
         RtgiOpaqueDepth surface = rtgi_opaque_depth(texel);
-        is_hand = surface.kind == rtgi_hand;
-        is_terrain = surface.kind != rtgi_sky;
+        surf_state = 32u
+            | ((surface.kind != rtgi_sky) ? 1u : 0u)
+            | ((surface.kind == rtgi_hand) ? 2u : 0u)
+            | ((surface.kind == rtgi_lod) ? 4u : 0u);
 
-        if (is_terrain) {
+        if ((surf_state & 1u) != 0u) {
             vec2 jitter = rtgi_raster_jitter(taa_offset, full_size);
             vec3 position_view = rtgi_opaque_view_pos(
                 surface, vec2(texel) + 0.5, full_size, jitter
             );
-            position_scene = view_to_scene_space(position_view);
+            vec3 position_scene = view_to_scene_space(position_view);
             linear_z = max(-position_view.z, near);
 
             vec4 gbuffer_data_0 = texelFetch(colortex1, texel, 0);
             vec4 gbuffer_data_1 = texelFetch(colortex2, texel, 0);
             uint material_mask = uint(round(255.0 * unpack_unorm_2x8(gbuffer_data_0.y).y));
             normal_code = gbuffer_data_0.z;
-            flat_normal = decode_unit_vector(unpack_unorm_2x8(normal_code));
-            vec2 light_levels = unpack_unorm_2x8(gbuffer_data_0.w);
+            vec3 flat_normal = decode_unit_vector(unpack_unorm_2x8(normal_code));
 
-            bool is_lod = surface.kind == rtgi_lod;
-            bool is_thin_plant = shadow_material_is_thin_plant(material_mask);
-            bool has_sss = shadow_material_has_sss(material_mask, gbuffer_data_1, is_lod);
+            if (shadow_material_is_thin_plant(material_mask)) {
+                surf_state |= 8u;
+            }
+            if (shadow_material_has_sss(material_mask, gbuffer_data_1, (surf_state & 4u) != 0u)) {
+                surf_state |= 16u;
+            }
 
             float NoL_flat = dot(flat_normal, light_dir);
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
@@ -496,16 +558,20 @@ void main() {
                 colortex8, project_cloud_shadow_map(position_scene), 0.0
             ).xy;
             float cloud_shadows = cloud_visibility(cloud_raw, position_scene);
+            float cloud_edge_init = clamp01(1.0 - cloud_shadows)
+                * smoothstep(0.02, 0.35, cloud_shadows);
+            surf_state |= uint(round(clamp01(cloud_edge_init) * 255.0)) << 8u;
 #else
             const vec2 cloud_raw = vec2(1.0, 0.0);
             const float cloud_shadows = 1.0;
 #endif
 
-            bool lit_candidate = cloud_shadows > 1e-4 && (NoL_flat > 1e-3 || has_sss);
+            bool lit_candidate = cloud_shadows > 1e-4 && (NoL_flat > 1e-3 || (surf_state & 16u) != 0u);
             if (!lit_candidate) {
                 raw_shadow = vec3(0.0);
             } else {
-                vec4 stbn = sample_stbn(texel, frameCounter);
+                vec3 stbn_rgb = sample_stbn(texel, frameCounter).rgb;
+                surf_state |= uint(round(clamp01(stbn_rgb.b) * 255.0)) << 16u;
                 float shadow_distance_fade = 1.0;
                 float sss_depth_near = 0.0;
                 float sss_depth_distant = 0.0;
@@ -532,14 +598,14 @@ void main() {
                     0.35
                 );
 #endif
-                vec3 sun_ray = sample_sun_cone(light_dir, eff_sun_tan, stbn.rg);
+                vec3 sun_ray = sample_sun_cone(light_dir, eff_sun_tan, stbn_rgb.rg);
 
                 vec3 vox_trans = vec3(1.0);
                 float vox_hit_dist = rt_primary_max_distance;
                 bool vox_hit_opaque = false;
-                if (NoL_flat > 1e-3 && !is_lod) {
+                if (NoL_flat > 1e-3 && (surf_state & 4u) == 0u) {
                     vec3 vox_origin = scene_to_voxel_space(position_scene)
-                        + (is_thin_plant ? light_dir * 0.02 : flat_normal * voxel_receiver_bias);
+                        + (((surf_state & 8u) != 0u) ? light_dir * 0.02 : flat_normal * voxel_receiver_bias);
                     trace_sun_voxel_cone(
                         voxel_sampler,
                         vox_origin,
@@ -551,21 +617,29 @@ void main() {
                     );
                 }
 
+                // Reload flat_normal and NoL_flat after DDA.
+                vec3 fn_post = decode_unit_vector(unpack_unorm_2x8(normal_code));
+                float NoL_post = dot(fn_post, light_dir);
+                float probe_rand = float((surf_state >> 16u) & 255u) * (1.0 / 255.0);
                 bool vox_has_glass = any(lessThan(vox_trans, vec3(0.999)));
                 float hit_dist = (vox_hit_opaque || vox_has_glass) ? vox_hit_dist : 1e6;
                 vec3 shadow_near = vec3(0.0);
                 if (!vox_hit_opaque) {
-                    bool receiver_exact = !has_sss && !is_thin_plant && !is_hand && !is_lod;
+                    bool receiver_exact = (surf_state & (2u | 4u | 8u | 16u)) == 0u;
+                    vec2 sss_stbn = ((surf_state & 16u) != 0u)
+                        ? sample_stbn(texel, frameCounter).rg
+                        : vec2(0.0);
                     vec3 residual = evaluate_pt_shadow_residual(
                         position_scene,
-                        flat_normal,
+                        fn_post,
                         sun_ray,
                         eff_sun_tan,
-                        NoL_flat,
-                        has_sss,
+                        NoL_post,
+                        (surf_state & 16u) != 0u,
                         receiver_exact,
                         vox_has_glass,
-                        stbn.b,
+                        probe_rand,
+                        sss_stbn,
                         shadow_distance_fade,
                         sss_depth_near,
                         hit_dist
@@ -573,23 +647,19 @@ void main() {
                     shadow_near = vox_trans * residual;
                 } else {
                     shadow_distance_fade = 0.0;
-                    if (has_sss) {
-                        // Opaque voxel blocker still needs shadowtex0 thickness for SSS.
-                        vec3 sh_clip = project_ortho(
+                    if ((surf_state & 16u) != 0u) {
+                        // Compute SSS thickness even on opaque voxel hits.
+                        vec2 sh_clip_xy = project_ortho(
                             shadowProjection, transform(shadowModelView, position_scene)
+                        ).xy;
+                        float bd = get_distortion_factor(sh_clip_xy);
+                        float tw = (2.0 * abs(shadowProjectionInverse[0].x) * shadow_map_pixel_size)
+                            * (sqr(bd) * rcp(1.0 - SHADOW_DISTORTION));
+                        float d2w = 2.0 * abs(shadowProjectionInverse[2].z)
+                            * rcp(SHADOW_DEPTH_SCALE);
+                        sss_depth_near = sample_pt_sss_depth(
+                            position_scene, tw, d2w, sample_stbn(texel, frameCounter).rg
                         );
-                        vec3 sh_scr = distort_shadow_space(sh_clip) * 0.5 + 0.5;
-                        if (clamp01(sh_scr.xy) == sh_scr.xy) {
-                            ivec2 st = clamp(
-                                ivec2(sh_scr.xy * float(shadow_map_res)),
-                                ivec2(0),
-                                ivec2(shadow_map_res - 1)
-                            );
-                            float d0 = texelFetch(shadowtex0, st, 0).x;
-                            float d2w = 2.0 * abs(shadowProjectionInverse[2].z)
-                                * rcp(SHADOW_DEPTH_SCALE);
-                            sss_depth_near = max0(sh_scr.z - d0) * (0.5 * d2w);
-                        }
                     }
                 }
 
@@ -599,8 +669,7 @@ void main() {
 
                 // Luma-preserving cloud-edge spectral tint.
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
-                float cloud_edge = clamp01(1.0 - cloud_shadows)
-                    * smoothstep(0.02, 0.35, cloud_shadows);
+                float cloud_edge = float((surf_state >> 8u) & 255u) * (1.0 / 255.0);
                 if (cloud_edge > 1e-3 && max_of(shadow_near) > eps) {
                     vec3 sky_amb = max0(texelFetch(colortex4, ivec2(191, 2), 0).rgb);
                     float sky_l = shadow_luma(sky_amb);
@@ -618,31 +687,38 @@ void main() {
 #endif
 
                 float shadow_distant = 0.0;
-                if (shadow_distance_fade >= eps && (NoL_flat > 1e-3 || has_sss)) {
+#if !(defined WORLD_OVERWORLD || defined WORLD_END)
+                float NoL_post = NoL_flat;
+#endif
+                if (shadow_distance_fade >= eps && (NoL_post > 1e-3 || (surf_state & 16u) != 0u)) {
+                    float sky_light = unpack_unorm_2x8(texelFetch(colortex1, texel, 0).w).y;
 #ifdef SHADOW_SSRT
                     vec2 uv_screen = (vec2(texel) + 0.5) * view_pixel_size * rcp(taau_render_scale);
+                    vec3 pos_view_dist = transform(gbufferModelView, position_scene);
+                    vec3 stbn_dist = sample_stbn(texel, frameCounter).rgb;
+                    float dist_depth = rtgi_opaque_depth(texel).depth;
 #ifdef LOD_MOD_ACTIVE
                     float depth_lod = rtgi_lod_depth(texel);
 #endif
                     shadow_distant = get_screen_space_shadows_dithered(
                         uv_screen,
-                        position_view,
-                        surface.depth,
+                        pos_view_dist,
+                        dist_depth,
 #ifdef LOD_MOD_ACTIVE
                         depth_lod,
 #endif
-                        light_levels.y,
-                        NoL_flat,
-                        has_sss,
-                        is_thin_plant,
-                        stbn.b,
-                        stbn.rg,
+                        sky_light,
+                        NoL_post,
+                        (surf_state & 16u) != 0u,
+                        (surf_state & 8u) != 0u,
+                        stbn_dist.b,
+                        stbn_dist.rg,
                         sss_depth_distant
                     );
 #else
-                    shadow_distant = get_lightmap_shadows(light_levels.y);
+                    shadow_distant = get_lightmap_shadows(sky_light);
 #endif
-                    if (NoL_flat < 1e-3) {
+                    if (NoL_post < 1e-3) {
                         shadow_distant = 0.0;
                     }
                 }
@@ -663,39 +739,71 @@ void main() {
         }
     }
 
-    tile_raw[gl_LocalInvocationID.y][gl_LocalInvocationID.x]
-        = vec4(raw_shadow, (in_active && is_terrain && !is_hand) ? 1.0 : 0.0);
-    tile_penumbra[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = penumbra_world;
+    float tile_kind = ((surf_state & 33u) != 33u) ? 0.0
+        : (((surf_state & 2u) != 0u) ? -1.0 : 1.0);
+    tile_raw[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = vec4(raw_shadow, tile_kind);
+    tile_aux[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = vec2(penumbra_world, raw_sss_depth);
     barrier();
 
-    if (!in_active) {
+    if ((surf_state & 32u) == 0u) {
         return;
     }
 
+    ivec2 local_id = ivec2(gl_LocalInvocationID.xy);
+    vec4 center_raw = tile_raw[local_id.y][local_id.x];
+    vec2 center_aux = tile_aux[local_id.y][local_id.x];
     int bank = frameCounter & 1;
-    if (!is_terrain) {
+
+    if (center_raw.a == 0.0) {
         shadow_store_history(
             texel, full_size, bank, vec3(1.0), 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0
         );
         return;
     }
 
-    if (is_hand) {
-        float l = shadow_luma(raw_shadow);
+    if (center_raw.a < 0.0) {
+        float l = shadow_luma(center_raw.rgb);
         shadow_store_history(
-            texel, full_size, bank, raw_shadow, raw_sss_depth, l, 0.0, 1.0, 0.0, linear_z, normal_code
+            texel, full_size, bank, center_raw.rgb, center_aux.y, l, 0.0, 1.0, 0.0, linear_z, normal_code
         );
         return;
     }
 
+    // Gather history before 3x3 LDS loop to reduce VGPR overlap.
+    vec3 hist_shadow;
+    float hist_sss;
+    float hist_fast_luma;
+    float hist_sigma;
+    float hist_age;
+    float hist_penumbra;
+    bool has_history = gather_shadow_history(
+        texel,
+        full_size,
+        full_active,
+        1 - bank,
+        decode_unit_vector(unpack_unorm_2x8(normal_code)),
+        linear_z,
+        hist_shadow,
+        hist_sss,
+        hist_fast_luma,
+        hist_sigma,
+        hist_age,
+        hist_penumbra
+    );
+
+    // Reload center values from LDS.
+    vec3 raw_shadow_c = tile_raw[local_id.y][local_id.x].rgb;
+    vec2 raw_aux_c = tile_aux[local_id.y][local_id.x];
+    float penumbra_c = raw_aux_c.x;
+    float raw_sss_c = raw_aux_c.y;
+
     // 3x3 LDS moments and penumbra filtering.
-    ivec2 local_id = ivec2(gl_LocalInvocationID.xy);
     vec3 m1_rgb = vec3(0.0);
     vec3 m2_rgb = vec3(0.0);
     float m1_l = 0.0;
     float m2_l = 0.0;
     float pen_sum = 0.0;
-    float pen_max = penumbra_world;
+    float pen_max = penumbra_c;
     float n_count = 0.0;
 
     int nb_n = 9 + int(frameCounter < -1);
@@ -714,7 +822,7 @@ void main() {
             float sl = shadow_luma(s.rgb);
             m1_l += sl;
             m2_l += sl * sl;
-            float tp = tile_penumbra[py][px];
+            float tp = tile_aux[py][px].x;
             pen_sum += tp;
             pen_max = max(pen_max, tp);
             n_count += 1.0;
@@ -729,31 +837,9 @@ void main() {
     float spatial_sigma = sqrt(spatial_var);
     float prefilt_penumbra = mix(pen_sum * inv_n, pen_max, 0.20);
 
-    vec3 hist_shadow;
-    float hist_sss;
-    float hist_fast_luma;
-    float hist_sigma;
-    float hist_age;
-    float hist_penumbra;
-    bool has_history = gather_shadow_history(
-        texel,
-        full_size,
-        full_active,
-        1 - bank,
-        position_scene,
-        flat_normal,
-        linear_z,
-        hist_shadow,
-        hist_sss,
-        hist_fast_luma,
-        hist_sigma,
-        hist_age,
-        hist_penumbra
-    );
-
-    float raw_l = shadow_luma(raw_shadow);
-    vec3 accum_shadow = raw_shadow;
-    float accum_sss = raw_sss_depth;
+    float raw_l = shadow_luma(raw_shadow_c);
+    vec3 accum_shadow = raw_shadow_c;
+    float accum_sss = raw_sss_c;
     float accum_fast_luma = raw_l;
     float accum_sigma = spatial_sigma;
     float accum_penumbra = prefilt_penumbra;
@@ -797,12 +883,12 @@ void main() {
         // Keep animated underwater caustics crisp by capping temporal lag when
         // caustic brightening (> 1.05) is present.
         float soft_max_age = mix(shadow_denoise_max_age, shadow_denoise_soft_max_age, penumbra_soft);
-        float max_age = max_of(raw_shadow) > 1.05 ? 2.0 : soft_max_age;
+        float max_age = max_of(raw_shadow_c) > 1.05 ? 2.0 : soft_max_age;
         new_age = min(target_age + 1.0, max_age);
         float alpha = rcp(new_age);
 
-        accum_shadow = mix(clamped_hist, raw_shadow, alpha);
-        accum_sss = mix(hist_sss, raw_sss_depth, alpha);
+        accum_shadow = mix(clamped_hist, raw_shadow_c, alpha);
+        accum_sss = mix(hist_sss, raw_sss_c, alpha);
         accum_penumbra = mix(hist_penumbra, prefilt_penumbra, max(alpha, 0.25));
 
         // Sync fast_luma on sharp reset.

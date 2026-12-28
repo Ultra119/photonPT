@@ -15,9 +15,6 @@
 
 #if defined WORLD_OVERWORLD
 #include "/include/fog/overworld/analytic.glsl"
-#ifdef CLOUD_SHADOWS
-#include "/include/lighting/cloud_shadows.glsl"
-#endif
 #endif
 #if defined VL && !defined FROXEL_NO_SSBO && (__VERSION__ >= 430)
 #include "/include/fog/froxel_fog.glsl"
@@ -210,7 +207,7 @@ vec3 get_sky_reflection(vec3 ray_dir, float skylight) {
 #endif
 }
 
-vec3 get_underwater_reflection_fallback(vec3 ray_dir, float skylight) {
+vec3 get_underwater_reflection_fallback(vec3 ray_dir, float skylight, float cloud_shadows) {
     const vec3 absorption_coeff = vec3(
         WATER_ABSORPTION_R_UNDERWATER,
         WATER_ABSORPTION_G_UNDERWATER,
@@ -230,7 +227,7 @@ vec3 get_underwater_reflection_fallback(vec3 ray_dir, float skylight) {
 #endif
     vec3 uw_light = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
-    uw_light *= get_cloud_shadows_fast(colortex8, vec3(0.0));
+    uw_light *= cloud_shadows;
 #endif
 
     float LoV = dot(ray_dir, light_dir);
@@ -255,6 +252,7 @@ vec3 trace_specular_ray(
     vec3 ray_dir,
     float dither,
     float skylight,
+    float cloud_shadows,
     uint intersection_step_count,
     uint refinement_step_count,
     float mip_level,
@@ -309,7 +307,7 @@ vec3 trace_specular_ray(
 
         if (valid_hit) {
             if (underwater_tir) {
-                vec3 fallback_reflection = get_underwater_reflection_fallback(ray_dir, skylight);
+                vec3 fallback_reflection = get_underwater_reflection_fallback(ray_dir, skylight, cloud_shadows);
                 // Underwater reflection: attenuate extra water path toward deep-water fallback.
                 const vec3 uw_extinction = vec3(
                     WATER_ABSORPTION_R_UNDERWATER,
@@ -346,10 +344,7 @@ vec3 trace_specular_ray(
             float fog_shadow = 1.0;
 #endif
 #ifdef CLOUD_SHADOWS
-            fog_shadow *= get_cloud_shadows_fast(
-                colortex8,
-                0.5 * ((world_pos - cameraPosition) + hit_pos_scene)
-            );
+            fog_shadow *= cloud_shadows;
 #endif
 
             // Apply analytic fog in reflection
@@ -377,7 +372,7 @@ vec3 trace_specular_ray(
     }
 
     if (underwater_tir) {
-        return get_underwater_reflection_fallback(ray_dir, skylight);
+        return get_underwater_reflection_fallback(ray_dir, skylight, cloud_shadows);
     }
 #ifdef SKY_REFLECTIONS
     return get_sky_reflection(ray_dir, skylight);
@@ -397,6 +392,7 @@ vec3 get_specular_reflections(
     vec3 world_dir,
     vec3 tangent_dir,
     float skylight,
+    float cloud_shadows,
     bool is_water,
     bool underwater_tir
 ) {
@@ -415,14 +411,32 @@ vec3 get_specular_reflections(
 #endif
 
 #if defined SSR_ROUGHNESS_SUPPORT && defined SPECULAR_MAPPING
-    if (!is_water) { // Rough reflection
-        float mip_level
-            = min(8.0 * (1.0 - pow8(1.0 - material.roughness)), 5.0);
+    bool use_rough = !is_water;
+#else
+    const bool use_rough = false;
+    // Fade reflection when rough reflections are disabled
+    if (material.roughness > 0.05) {
+        material.f0 *= 1.0 - sqr(material.roughness);
+        material.ssr_multiplier = sqr(1.0 - material.roughness);
+    }
+#endif
 
-        vec3 reflection = vec3(0.0);
+    // Single trace_specular_ray() call site shared by rough and mirror paths.
+    float mip_level = use_rough
+        ? min(8.0 * (1.0 - pow8(1.0 - material.roughness)), 5.0)
+        : (is_water ? clamp(material.roughness * 10.0, 0.0, 2.5) : 0.0);
+    uint inter_steps = use_rough
+        ? uint(SSR_INTERSECTION_STEPS_ROUGH)
+        : uint(SSR_INTERSECTION_STEPS_SMOOTH);
+    int ray_count = use_rough ? SSR_RAY_COUNT : 1;
+    int ssr_rays = ray_count + int(frameCounter < -1);
 
-        int ssr_rays = SSR_RAY_COUNT + int(frameCounter < -1);
-        for (int i = 0; i < ssr_rays; ++i) {
+    vec3 reflection = vec3(0.0);
+    for (int i = 0; i < ssr_rays; ++i) {
+        vec3 ray_dir;
+        vec3 sample_weight;
+
+        if (use_rough) {
             vec2 hash;
             hash.x = interleaved_gradient_noise(
                 gl_FragCoord.xy,
@@ -435,7 +449,7 @@ vec3 get_specular_reflections(
 
             vec3 microfacet_normal = tbn_matrix
                 * sample_ggx_vndf(-tangent_dir, vec2(material.roughness), hash);
-            vec3 ray_dir = reflect(world_dir, microfacet_normal);
+            ray_dir = reflect(world_dir, microfacet_normal);
 
             float NoL = dot(normal, ray_dir);
             if (NoL < eps || dot(flat_normal, ray_dir) <= 0.0) {
@@ -456,85 +470,46 @@ vec3 get_specular_reflections(
 
             float v1 = v1_smith_ggx(NoV, alpha_squared);
             float v2 = v2_smith_ggx(NoL, NoV, alpha_squared);
-            vec3 sample_weight = fresnel * (2.0 * NoL * v2 / v1);
-
-            vec3 radiance = trace_specular_ray(
-                screen_pos,
-                view_pos,
-                world_pos,
-                ray_dir,
-                dither,
-                skylight,
-                SSR_INTERSECTION_STEPS_ROUGH,
-                SSR_REFINEMENT_STEPS,
-                mip_level,
-                false
-            );
-
-            reflection += radiance * sample_weight;
+            sample_weight = fresnel * (2.0 * NoL * v2 / v1);
+        } else {
+            ray_dir = reflect(world_dir, normal);
+            float NoL = dot(normal, ray_dir);
+            if (NoL < eps) {
+                continue;
+            }
+            float NoV = clamp01(dot(normal, -world_dir));
+            if (underwater_tir) {
+                sample_weight = fresnel_dielectric_n(NoV, air_n / water_n);
+            } else if (material.is_hardcoded_metal) {
+                sample_weight = fresnel_lazanyi_2019(NoV, material.f0, material.f82);
+            } else if (material.is_metal) {
+                sample_weight = fresnel_schlick(NoV, material.albedo);
+            } else {
+                sample_weight = fresnel_dielectric(NoV, material.f0.x);
+            }
         }
 
-        reflection *= albedo_tint * rcp(float(SSR_RAY_COUNT));
-        if (any(isnan(reflection)) || any(isinf(reflection))) {
-            reflection = vec3(0.0); // don't reflect NaNs or Infs
-        }
-        return reflection * material.ssr_multiplier;
-    }
-#else
-    // Fade reflection when rough reflections are disabled
-    if (material.roughness > 0.05) {
-        material.f0 *= 1.0 - sqr(material.roughness);
-        material.ssr_multiplier = sqr(1.0 - material.roughness);
-    }
-#endif
+        vec3 radiance = trace_specular_ray(
+            screen_pos,
+            view_pos,
+            world_pos,
+            ray_dir,
+            dither,
+            skylight,
+            cloud_shadows,
+            inter_steps,
+            SSR_REFINEMENT_STEPS,
+            mip_level,
+            use_rough ? false : underwater_tir
+        );
 
-    // Mirror-like reflections
-
-    vec3 ray_dir = reflect(world_dir, normal);
-
-    float NoL = dot(normal, ray_dir);
-    float NoV = clamp01(dot(normal, -world_dir));
-
-    if (NoL < eps) {
-        return vec3(0.0);
+        reflection += radiance * sample_weight;
     }
 
-    vec3 fresnel;
-    if (underwater_tir) {
-        // Water -> air interface exhibits Total Internal Reflection (TIR = 1.0)
-        // outside the ~48.6 degree Snell's window critical cone.
-        fresnel = fresnel_dielectric_n(NoV, air_n / water_n);
-    } else if (material.is_hardcoded_metal) {
-        fresnel = fresnel_lazanyi_2019(NoV, material.f0, material.f82);
-    } else if (material.is_metal) {
-        fresnel = fresnel_schlick(NoV, material.albedo);
-    } else {
-        fresnel = fresnel_dielectric(NoV, material.f0.x);
-    }
-
-    float v1 = v1_smith_ggx(NoV, alpha_squared);
-    float v2 = v2_smith_ggx(NoL, NoV, alpha_squared);
-
-    float mirror_mip = is_water ? clamp(material.roughness * 10.0, 0.0, 2.5) : 0.0;
-
-    vec3 reflection = trace_specular_ray(
-        screen_pos,
-        view_pos,
-        world_pos,
-        ray_dir,
-        dither,
-        skylight,
-        SSR_INTERSECTION_STEPS_SMOOTH,
-        SSR_REFINEMENT_STEPS,
-        mirror_mip,
-        underwater_tir
-    );
-    reflection *= albedo_tint * fresnel;
-
+    reflection *= albedo_tint * rcp(float(ray_count));
     if (any(isnan(reflection)) || any(isinf(reflection))) {
         reflection = vec3(0.0); // don't reflect NaNs or Infs
     }
-
     return reflection * material.ssr_multiplier;
 }
 
@@ -549,6 +524,7 @@ vec3 get_specular_reflections(
     vec3 world_dir,
     vec3 tangent_dir,
     float skylight,
+    float cloud_shadows,
     bool is_water
 ) {
     return get_specular_reflections(
@@ -562,6 +538,7 @@ vec3 get_specular_reflections(
         world_dir,
         tangent_dir,
         skylight,
+        cloud_shadows,
         is_water,
         false
     );

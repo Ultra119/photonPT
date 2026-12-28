@@ -97,7 +97,8 @@ bool raymarch_shadow(
     float sss_opaque_world_dist
         = 2.0 * sss_opaque_depth - sss_hit_thickness_pad;
 
-    for (int i = 0; i < step_count; ++i) {
+    int loop_steps = int(step_count) + int(dither < -1.0);
+    for (int i = 0; i < loop_steps; ++i) {
         // Quadratic step distribution concentrates fine taps near the receiver
         // (trees, ledges, 1-block ridges) while capping far step width to 2/N.
         float u = (float(i) + dither) * rcp_steps;
