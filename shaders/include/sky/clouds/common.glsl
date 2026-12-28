@@ -75,16 +75,7 @@ vec3 overcast_horizon_mist(
     );
 }
 
-vec3 clouds_aerial_perspective_ex(
-    vec3 clouds_scattering,
-    float clouds_transmittance,
-    vec3 ray_origin,
-    vec3 ray_end,
-    vec3 ray_dir,
-    vec3 clear_sky,
-    out vec3 out_air_transmittance,
-    out vec3 out_aerial_sky
-) {
+vec3 cloud_air_background(vec3 ray_dir, vec3 clear_sky, float haze) {
 #if defined PROGRAM_DEFERRED1 && defined ATMOSPHERE_SCATTERING_LUT
     vec3 aerial_sky = atmosphere_scattering(
         ray_dir,
@@ -97,35 +88,6 @@ vec3 clouds_aerial_perspective_ex(
 #else
     vec3 aerial_sky = clear_sky;
 #endif
-    vec3 segment = ray_end - ray_origin;
-    float distance_to_entry = length(segment);
-    if (distance_to_entry < 1.0) {
-        out_air_transmittance = vec3(1.0);
-        out_aerial_sky = aerial_sky;
-        return clouds_scattering;
-    }
-
-    float min_altitude;
-    vec2 airmass = atmosphere_segment_airmass(
-        ray_origin, ray_dir, distance_to_entry, min_altitude
-    );
-    vec3 air_transmittance = clamp01(
-        exp(-air_extinction_coefficients * airmass.xyx)
-    );
-
-    float tangent = smoothstep(4.0e4, 1.0e5, distance_to_entry);
-
-    float overcast = clouds_overcast_factor();
-    // Above the cloud base the intervening air is clear Rayleigh atmosphere,
-    // not under-cloud rain mist.
-    float below_clouds = 1.0 - smoothstep(
-        clouds_params.geometry.x - 150.0,
-        clouds_params.geometry.x + 250.0,
-        length(ray_origin)
-    );
-    float overcast_haze = clamp01(
-        max(smoothstep(0.50, 0.85, overcast), rainStrength)
-    ) * below_clouds;
 #if defined CLOUDS_USE_SKY_MAP_HORIZON
     vec3 overcast_mist = texelFetch(colortex4, ivec2(191, 3), 0).rgb;
     if (any(isnan(overcast_mist)) || any(isinf(overcast_mist))
@@ -136,7 +98,27 @@ vec3 clouds_aerial_perspective_ex(
     vec3 overcast_mist
         = overcast_horizon_mist(sky_color, sun_color, moon_color, ray_dir);
 #endif
-    aerial_sky = mix(aerial_sky, overcast_mist, overcast_haze);
+    return mix(aerial_sky, overcast_mist, haze);
+}
+
+float cloud_air_haze(vec3 ray_dir) {
+    return horizon_mist_weight(
+        ray_dir.y, clouds_overcast_factor(), CLOUDS_SCALE * (eyeAltitude - SEA_LEVEL)
+    );
+}
+
+vec3 cloud_air_transmission(vec3 ray_origin, vec3 ray_dir, float distance_to_entry, float overcast_haze) {
+    if (distance_to_entry < 1.0) return vec3(1.0);
+    float min_altitude;
+    vec2 airmass = atmosphere_segment_airmass(
+        ray_origin, ray_dir, distance_to_entry, min_altitude
+    );
+    vec3 air_transmittance = clamp01(
+        exp(-air_extinction_coefficients * airmass.xyx)
+    );
+
+    float tangent = smoothstep(4.0e4, 1.0e5, distance_to_entry);
+
     air_transmittance
         = mix(air_transmittance, vec3(air_transmittance.x), 0.8 * overcast_haze);
 
@@ -144,10 +126,7 @@ vec3 clouds_aerial_perspective_ex(
     air_transmittance *= exp(-distance_to_entry * (0.000046 * overcast_haze));
     // At the planetary tangent the ground test rejects the entire shell.
     air_transmittance *= 1.0 - tangent;
-    out_air_transmittance = air_transmittance;
-    out_aerial_sky = aerial_sky;
-    vec3 airlight = (1.0 - air_transmittance) * aerial_sky;
-    return (1.0 - clouds_transmittance) * airlight + clouds_scattering * air_transmittance;
+    return air_transmittance;
 }
 
 vec3 clouds_aerial_perspective(
@@ -158,17 +137,10 @@ vec3 clouds_aerial_perspective(
     vec3 ray_dir,
     vec3 clear_sky
 ) {
-    vec3 unused_tr, unused_sky;
-    return clouds_aerial_perspective_ex(
-        clouds_scattering,
-        clouds_transmittance,
-        ray_origin,
-        ray_end,
-        ray_dir,
-        clear_sky,
-        unused_tr,
-        unused_sky
-    );
+    float haze = cloud_air_haze(ray_dir);
+    vec3 sky = cloud_air_background(ray_dir, clear_sky, haze);
+    vec3 tr = cloud_air_transmission(ray_origin, ray_dir, length(ray_end - ray_origin), haze);
+    return clouds_scattering * tr + (1.0 - clouds_transmittance) * (1.0 - tr) * sky;
 }
 
 CloudsResult blend_layers(CloudsResult old, CloudsResult new) {
