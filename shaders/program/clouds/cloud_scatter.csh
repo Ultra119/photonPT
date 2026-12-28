@@ -3,7 +3,7 @@
 //
 // Cascades (camera-centered, world-grid-snapped to eliminate motion shimmer):
 //   Coarse 64x64x16 : 40.0 km x 40.0 km (625.0 m cell) -> saved in bufferObject.5 SSBO
-//   Fine   96x96x24 : 10.0 km x 10.0 km (104.2 m cell) -> output in cloud_light_a_sampler
+//   Fine   128x128x24 : 10.0 km x 10.0 km (78.1 m cell) -> output in cloud_light_a_sampler
 //
 // Packed 3D storage (uses only 2 image.* slots total, strictly <= 16 Iris limit):
 //   cloud_light_a_img / cloud_light_b_img: 128x128x72 rgba16f
@@ -16,7 +16,7 @@
 // Pass schedule (CLOUD_PASS):
 //   0      : Coarse 64x64x16 init (beam + shifted warm-start from SSBO) -> writes A
 //   1..8   : 8 coarse iterations (4 on steady warm frames; pass 8 saves coarse to SSBO)
-//   9      : Fine 96x96x24 init (beam + world-aligned trilinear seed from coarse in A) -> writes B
+//   9      : Fine 128x128x24 init (beam + world-aligned trilinear seed from coarse in A) -> writes B
 //   10     : Fine iter 1 (8 rays, out-of-box fallback to coarse SSBO): B -> A
 //   11     : Fine iter 2 (8 rays, out-of-box fallback to coarse SSBO): A -> B
 //   12     : Fine iter 3 (16 rays, out-of-box fallback to coarse SSBO): B -> A (final output!)
@@ -70,7 +70,7 @@ layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
 const ivec3 workGroups = ivec3(8, 16, 16); // 64x64x16 (Wave32 single-Z slice)
 const ivec3 GRID_SIZE = CLOUD_COARSE_SIZE;
 #else
-const ivec3 workGroups = ivec3(12, 24, 24); // 96x96x24 (Wave32 single-Z slice)
+const ivec3 workGroups = ivec3(16, 32, 24); // 128x128x24 (Wave32 single-Z slice)
 const ivec3 GRID_SIZE = CLOUD_FINE_SIZE;
 #endif
 

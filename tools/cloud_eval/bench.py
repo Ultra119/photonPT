@@ -924,6 +924,61 @@ def cmd_aco(args):
             print(f"  [{idx:02d}] {mode:7s} VGPR={int(vg):3d} SGPR={int(sg):3d} MaxWaves={int(mw):2d} Scratch={int(scr)} Spill={ssp}/{vsp} Code={int(cs):6d}{flag}")
 
 
+def cmd_bounces_sheet(args):
+    """Render side-by-side comparison sheet across CLOUDS_PT_BOUNCES values (e.g. 1,2,3)."""
+    from contact_sheet import draw_text
+    W, H = map(int, args.size.split("x"))
+    names = args.scenes.split(",") if args.scenes else [
+        "Day10_Cumulus", "Day10_Sun_Face", "Day10_SunAw_10d", "Day15_Rain", "Day16_Storm"
+    ]
+    b_vals = [int(x) for x in args.bounces.split(",") if x]
+    extra_defs = [d for d in args.defines.split(",") if d] if getattr(args, "defines", "") else []
+    base_defs = [] if args.with_upper else list(PT_EVAL_DEFINES)
+
+    rendered = {}
+    for b in b_vals:
+        defs = base_defs + [f"CLOUDS_PT_BOUNCES={b}"] + extra_defs
+        rendered[b] = _render_rt_scenes(names, (W, H), args.spp, defines=defs)
+
+    # Print linear HDR deltas relative to max bounce count
+    b_ref = max(b_vals)
+    print(f"=== BOUNCES COMPARISON ({W}x{H}, {args.spp} SPP, ref=B{b_ref}) ===")
+    for nm in names:
+        ref_lin = rendered[b_ref][nm][1]
+        ref_y = _luma(ref_lin[..., :3])
+        m = (ref_lin[..., 3] > 0.50) & (ref_y > 0.02)
+        parts = []
+        for b in b_vals:
+            if b == b_ref:
+                continue
+            cur_lin = rendered[b][nm][1]
+            cur_y = _luma(cur_lin[..., :3])
+            rel = np.abs(cur_y[m] - ref_y[m]) / np.maximum(ref_y[m], 1e-4)
+            rat = cur_y[m] / np.maximum(ref_y[m], 1e-4)
+            parts.append(f"B{b}/B{b_ref}: med={np.median(rat):.3f} p50d={np.median(rel)*100:4.1f}% p95d={np.percentile(rel,95)*100:4.1f}%")
+        print(f"  {nm:18s}: " + " | ".join(parts))
+
+    cols = len(b_vals)
+    pad, header_h, row_label_h = 8, 28, 18
+    total_w = cols * W + (cols + 1) * pad
+    total_h = header_h + len(names) * (H + row_label_h + pad) + pad
+    canvas = np.full((total_h, total_w, 3), 20, dtype=np.uint8)
+    for c, b in enumerate(b_vals):
+        draw_text(canvas, pad + c * (W + pad) + 4, 10, f"CLOUDS_PT_BOUNCES = {b}", color=(215, 230, 255), scale=1)
+    for ri, nm in enumerate(names):
+        yl = header_h + ri * (H + row_label_h + pad)
+        yi = yl + row_label_h
+        draw_text(canvas, pad + 4, yl + 4, f"{ri+1}. {nm}", color=(240, 240, 240), scale=1)
+        for c, b in enumerate(b_vals):
+            arr = rendered[b][nm][0]
+            u8 = np.rint(np.clip(arr[..., :3], 0.0, 1.0) * 255.0).astype(np.uint8)
+            canvas[yi:yi + H, pad + c * (W + pad):pad + c * (W + pad) + W] = u8
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    write_png(out, canvas)
+    print(f"Saved bounces comparison sheet: {out} ({total_w}x{total_h})")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Photon cloud GPU benchmark, ablation, audit & render CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -983,6 +1038,15 @@ def main():
     p_aco.add_argument("--scene", default="Day10_Cumulus", choices=sorted(SCENES.keys()))
     p_aco.add_argument("--defines", default="", help="Comma-separated extra shader defines")
 
+    p_bs = sub.add_parser("bounces_sheet", help="Render multi-column sheet comparing CLOUDS_PT_BOUNCES values")
+    p_bs.add_argument("--scenes", default="", help="Comma-separated scene names")
+    p_bs.add_argument("--bounces", default="1,2,3", help="Comma-separated CLOUDS_PT_BOUNCES values")
+    p_bs.add_argument("--size", default="640x360")
+    p_bs.add_argument("--spp", type=int, default=16)
+    p_bs.add_argument("--with-upper", action="store_true")
+    p_bs.add_argument("--defines", default="")
+    p_bs.add_argument("--out", required=True)
+
     args = ap.parse_args()
     {
         "gpu": cmd_gpu,
@@ -994,6 +1058,7 @@ def main():
         "pt_cmp": cmd_pt_cmp,
         "diag_zones": cmd_diag_zones,
         "aco": cmd_aco,
+        "bounces_sheet": cmd_bounces_sheet,
     }[args.cmd](args)
 
 

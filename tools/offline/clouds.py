@@ -238,7 +238,7 @@ class Suite:
             _set_program_uniforms(prog, uni)
             if dest_name in prog:
                 prog[dest_name].value = 0
-            gx, gy, gz = (8, 16, 16) if p_idx <= 8 else (12, 24, 24)
+            gx, gy, gz = (8, 16, 16) if p_idx <= 8 else (16, 32, 24)
             prog.run(group_x=gx, group_y=gy, group_z=gz)
             r.ctx.memory_barrier()
         # Restore main texture bindings for the primary raymarch shader

@@ -4,18 +4,18 @@
 // Shared two-cascade infinite-world radiance cache contract for
 // cloud_scatter.csh (prepare1_a..m.csh) and troposphere.glsl (d0_sky_map, d1_clouds).
 //
-//   Fine cascade   : 96x96x24 in cloud_light_a_sampler (10.0 km x 10.0 km, 104.2 m cell)
+//   Fine cascade   : 128x128x24 in cloud_light_a_sampler (10.0 km x 10.0 km, 78.1 m cell)
 //     z in [0..23]  -> field  (x: beam, y: multi_sun, z: sky_zen, w: water)
 //     z in [24..47] -> moment (xyz: solar_flux [world x,z,y], w: sky_flux_y)
 //     z in [48..71] -> sky_h  (x: sky_fwd, y: sky_back, zw: reserved)
 //   Coarse cascade : 64x64x16 in bufferObject.5 SSBO   (40.0 km x 40.0 km, 625.0 m cell)
 //   Horizon (>20 km): directional physical multi-order fallback
 
-const ivec3 CLOUD_FINE_SIZE = ivec3(96, 96, 24);
+const ivec3 CLOUD_FINE_SIZE = ivec3(128, 128, 24);
 const ivec3 CLOUD_COARSE_SIZE = ivec3(64, 64, 16);
 
 const float CLOUD_FINE_EXTENT = 10000.0;
-const float CLOUD_FINE_CELL = CLOUD_FINE_EXTENT / 96.0; // 104.17 m
+const float CLOUD_FINE_CELL = CLOUD_FINE_EXTENT / 128.0; // 78.125 m
 
 const float CLOUD_COARSE_EXTENT = 40000.0;
 const float CLOUD_COARSE_CELL = CLOUD_COARSE_EXTENT / 64.0; // 625.0 m
