@@ -155,25 +155,34 @@ void main() {
     int cur_bank = 1 + (frameCounter & 1);
     int prev_bank = 2 - (frameCounter & 1);
 
-    if (lane == 0) {
-        wg_has_rough = 0u;
-    }
-    barrier();
-
     bool in_active = all(lessThan(texel, active_dims));
     PtReflSample cur;
     bool needs_temporal = false;
     if (in_active) {
         cur = pt_refl_load(0, texel, full_size);
         needs_temporal = (cur.hit_dist > 0.0 && cur.roughness > (pt_refl_smooth_cutoff + 0.005));
+    }
+
+    bool any_rough;
+#ifdef HAS_SUBGROUP
+    if (gl_SubgroupSize == 32u) {
+        any_rough = subgroupAny(needs_temporal);
+    } else
+#endif
+    {
+        if (lane == 0) {
+            wg_has_rough = 0u;
+        }
+        barrier();
         if (needs_temporal) {
             atomicOr(wg_has_rough, 1u);
         }
+        barrier();
+        any_rough = (wg_has_rough != 0u);
     }
-    barrier();
 
     // Skip LDS halo when no thread needs rough filtering.
-    if (wg_has_rough == 0u) {
+    if (!any_rough) {
         if (all(lessThan(texel, full_size))) {
             if (in_active) {
                 pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(

@@ -27,6 +27,18 @@ const float cloud_scatter_transport_scale = 0.27425;
 // Clamped trilinear fetch from 128x128x24 fine radiance cache (packed in 128x128x72).
 void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux, out vec2 sky_h) {
 #ifdef CLOUD_HAS_LIGHT_VOLUME
+#ifdef HAS_HW_CUSTOM_LINEAR
+    vec2 uvw_xy = clamp(uv.xy * float(CLOUD_FINE_SIZE.x), 0.5, float(CLOUD_FINE_SIZE.x) - 0.5) * (1.0 / 128.0);
+    float z0 = clamp(uv.z * float(CLOUD_FINE_SIZE.z), 0.5, float(CLOUD_FINE_SIZE.z) - 0.5) * (1.0 / 72.0);
+    field = textureLod(cloud_light_a_sampler, vec3(uvw_xy, z0), 0.0);
+    if (field.a <= 1e-5) {
+        flux = vec4(0.0);
+        sky_h = vec2(0.0);
+        return;
+    }
+    flux = textureLod(cloud_light_a_sampler, vec3(uvw_xy, z0 + float(CLOUD_MOMENT_Z_OFFSET) * (1.0 / 72.0)), 0.0);
+    sky_h = textureLod(cloud_light_a_sampler, vec3(uvw_xy, z0 + float(CLOUD_SKY_H_Z_OFFSET) * (1.0 / 72.0)), 0.0).xy;
+#else
     vec3 p = vec3(
         clamp(uv.xy, 0.0, 1.0) * float(CLOUD_FINE_SIZE.x) - 0.5,
         clamp(uv.z, 0.0, 1.0) * float(CLOUD_FINE_SIZE.z) - 0.5
@@ -91,6 +103,7 @@ void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux, out vec2 s
         f.y
     );
     sky_h = mix(h0, h1, f.z);
+#endif
 #else
     field = vec4(0.5, 0.0, 0.35, 1.0);
     flux = vec4(0.0);
@@ -681,7 +694,7 @@ CloudsResult draw_troposphere_clouds(
     bool has_cb_global = (clouds_params.convection.y > 0.02);
     float cache_check_t = -1e9;
     vec4 cb_cache = vec4(0.0);
-    vec3 zone_hft = sample_cloud_zone_hft(origin);
+    f16vec3 zone_hft = f16vec3(sample_cloud_zone_hft(origin));
 
     float transmission = 1.0;
     float moment = 0.0;
@@ -697,7 +710,7 @@ CloudsResult draw_troposphere_clouds(
         if ((t - cache_check_t) > 2000.0) {
             vec3 cache_pos = origin + dir * t;
             if (has_cb_global) cb_cache = cloud_cb_cache_nearby(cache_pos, 5600.0);
-            zone_hft = sample_cloud_zone_hft(cache_pos);
+            zone_hft = f16vec3(sample_cloud_zone_hft(cache_pos));
             cache_check_t = t;
         }
         if (!fine) {
@@ -716,7 +729,7 @@ CloudsResult draw_troposphere_clouds(
         vec3 pos = origin + dir * sample_t;
         float local_h;
         int view_mode = probe ? -1 : ((transmission < 0.35) ? 1 : 2);
-        float density = cloud_view_density_mode_cached(pos, sample_t, interval.x + sample_t, view_mode, zone_hft, cb_cache, local_h);
+        float density = cloud_view_density_mode_cached(pos, sample_t, interval.x + sample_t, view_mode, vec3(zone_hft), cb_cache, local_h);
         if (probe) {
             if (density <= 0.0) { t += ds; continue; }
             fine = true;
@@ -755,19 +768,19 @@ CloudsResult draw_troposphere_clouds(
     // Reconstruct bounce-0 positions after the primary loop to reduce live VGPRs.
     vec3 p0a = eye_rel + dir * (interval.x + p0a_t);
     vec3 p0b = eye_rel + dir * (interval.x + p0b_t);
-    vec3 p0_zone = sample_cloud_zone_hft(p0a);
+    f16vec3 p0_zone = f16vec3(sample_cloud_zone_hft(p0a));
     vec4 p0_cb = has_cb_global ? cloud_cb_cache_nearby(p0a, 5600.0) : vec4(0.0);
 
     bool moonlit = sun_dir.y < -0.04;
     vec3 light = moonlit ? moon_dir : sun_dir;
     vec3 active_light_color = moonlit ? moon_color : sun_color;
     float light_hl = length(light.xz);
-    vec2 light_h = (light_hl > 1e-4) ? (light.xz / light_hl) : vec2(1.0, 0.0);
+    f16vec2 light_h = f16vec2((light_hl > 1e-4) ? (light.xz / light_hl) : vec2(1.0, 0.0));
 
     vec3 hit0 = eye + dir * apparent_distance;
     float hit_mu = dot(hit0, light) / max(length(hit0), 1.0);
-    vec3 incident = sunlight_color * active_light_color;
-    vec3 terrain_irrad = incident * atmosphere_transmittance(vec3(0.0, planet_radius, 0.0), light);
+    f16vec3 incident = f16vec3(min(sunlight_color * active_light_color, vec3(65000.0)));
+    f16vec3 terrain_irrad = f16vec3(min(vec3(incident) * atmosphere_transmittance(vec3(0.0, planet_radius, 0.0), light), vec3(65000.0)));
     float twilight_w = 1.0 - smoothstep(0.03, 0.20, abs(light.y));
     float curve_sky_scale = clamp(exp(14.0 * (hit_mu - light.y) * twilight_w), 0.32, 1.65);
     float ground_vis = cloud_ground_visibility(hit0.xz, light);
@@ -782,14 +795,14 @@ CloudsResult draw_troposphere_clouds(
         vec3 vp = (vi == 0) ? p0a : p0b;
         float vj = fract(light_dither.y + ((vi == 0) ? 0.23 : 0.73));
         float vd = (vi == 0) ? p0a_dist : p0b_dist;
-        float tau_v = cloud_sun_depth(vp, light, vj, vd, 1.0, 1.0, p0_zone, p0_cb);
+        float tau_v = cloud_sun_depth(vp, light, vj, vd, 1.0, 1.0, vec3(p0_zone), p0_cb);
         if (vi == 0) { sun_tau0a = tau_v; sun_tau0b = tau_v; }
         else { sun_tau0b = tau_v; }
     }
     vec4 mie_p = mie_hg_draine_params(12.0);
     float phase0 = mie_hg_draine_phase(dot(dir, light), mie_p, 14.0);
     float local_sun = 0.5 * phase0 * (exp(-sun_tau0a) + exp(-sun_tau0b));
-    vec3 ambient_rad = vec3(0.0);
+    f16vec3 ambient_rad = f16vec3(0.0);
 
     // Defer cache closure past the bounce loop (one fetch per pixel, symmetric around dir).
     vec3 close_pos_sum = vec3(0.0);
@@ -807,7 +820,7 @@ CloudsResult draw_troposphere_clouds(
     float f_tot = (1.0 - mie_p.w) * f_hg;
     float rem = max(1.0 - f_tot, 1e-5);
     float wd_star = clamp01(mie_p.w / rem);
-    vec4 mie_p_dm = vec4(g_red1, mie_p.y, mie_p.z, wd_star);
+    f16vec4 mie_p_dm = f16vec4(g_red1, mie_p.y, mie_p.z, wd_star);
     float ext_scale_dm1 = 1.0 - cloud_albedo * f_tot;
     float albedo_dm1 = (cloud_albedo * rem) / max(ext_scale_dm1, 1e-6);
 
@@ -940,7 +953,7 @@ CloudsResult draw_troposphere_clouds(
                 q_end = q;
                 break;
             }
-            float d1 = sample_cloud_macro_density_cached(q, seg_dist0 + st, p0_zone, p0_cb);
+            float d1 = sample_cloud_macro_density_cached(q, seg_dist0 + st, vec3(p0_zone), p0_cb);
             last_empty = (d1 <= 1e-4);
             if (d1 > 0.0) {
                 float st_t = exp(-ext_b * d1 * dsb);
@@ -967,13 +980,13 @@ CloudsResult draw_troposphere_clouds(
                 float b_pl = dot(pl_p, w);
                 bool hits_ground = (b_pl < 0.0) && ((dot(pl_p, pl_p) - b_pl * b_pl) < planet_radius * planet_radius);
                 if (hits_ground) {
-                    vec3 g_base = cloud_ground_radiance_from_vis(ground_vis, light, terrain_irrad) * curve_sky_scale;
-                    ambient_rad += seg_w * Tb * cloud_ground_with_airlight(g_base, pl_p, w, light_h, curve_sky_scale);
+                    vec3 g_base = cloud_ground_radiance_from_vis(ground_vis, light, vec3(terrain_irrad)) * curve_sky_scale;
+                    ambient_rad += f16vec3(min(seg_w * Tb * cloud_ground_with_airlight(g_base, pl_p, w, vec2(light_h), curve_sky_scale), vec3(65000.0)));
                 } else if (seg == 0) {
                     // Defer forward continuation background to clouds.glsl to preserve upper layers.
                     fwd_escape = seg_w * Tb;
                 } else {
-                    ambient_rad += seg_w * Tb * cloud_pt_eval_sky_dir(w, light_h, curve_sky_scale);
+                    ambient_rad += f16vec3(min(seg_w * Tb * cloud_pt_eval_sky_dir(w, vec2(light_h), curve_sky_scale), vec3(65000.0)));
                 }
             } else {
                 float wt = seg_w * Tb;
@@ -986,12 +999,12 @@ CloudsResult draw_troposphere_clouds(
         if (scat_b > 1e-4 && wb_sum > 1e-6) {
             vec3 pb = seg_orig + w * pb_st;
             float pb_dist = seg_dist0 + pb_st;
-            float stau = cloud_sun_depth_macro(pb, light, j_sun, pb_dist, ext_scale, p0_zone, p0_cb);
+            float stau = cloud_sun_depth_macro(pb, light, j_sun, pb_dist, ext_scale, vec3(p0_zone), p0_cb);
             float cos_bl = dot(w, light);
             float ph;
 #if CLOUDS_PT_BOUNCES >= 3
             if (seg < 3) {
-                ph = mie_hg_draine_phase(cos_bl, mie_p_dm, 6.0);
+                ph = mie_hg_draine_phase(cos_bl, vec4(mie_p_dm), 6.0);
             } else {
 #if CLOUDS_PT_BOUNCES >= 4
                 ph = henyey_greenstein_phase_safe(cos_bl, (seg == 3) ? g_red2 : g_red3);
@@ -1000,7 +1013,7 @@ CloudsResult draw_troposphere_clouds(
 #endif
             }
 #else
-            ph = mie_hg_draine_phase(cos_bl, mie_p_dm, 6.0);
+            ph = mie_hg_draine_phase(cos_bl, vec4(mie_p_dm), 6.0);
 #endif
             local_sun += scat_b * ph * exp(-stau);
 #if CLOUDS_PT_BOUNCES >= 3
@@ -1031,6 +1044,7 @@ CloudsResult draw_troposphere_clouds(
     // Evaluate cache closure after the bounce loop exits.
     float lv_sun = 0.0;
     vec3 hit_final = eye + dir * apparent_distance;
+    vec3 ambient_rad_f = vec3(ambient_rad);
     if (close_thru > 1e-4) {
 #ifdef CLOUD_HAS_LIGHT_VOLUME
         bool valid_state = cloud_state_origin.w > 0.5;
@@ -1046,25 +1060,25 @@ CloudsResult draw_troposphere_clouds(
         float z_pow = cloud_z_power(scatter_depth_m);
 #endif
         float dir_hl = length(dir.xz);
-        vec2 dir_h = (dir_hl > 1e-4) ? (dir.xz / dir_hl) : light_h;
-        float view_solar_side = 0.5 + 0.5 * dot(dir_h, light_h);
+        vec2 dir_h = (dir_hl > 1e-4) ? (dir.xz / dir_hl) : vec2(light_h);
+        float view_solar_side = 0.5 + 0.5 * dot(dir_h, vec2(light_h));
         float overcast = clouds_overcast_factor();
         float inv_ct = 1.0 / close_thru;
-        vec3 g_base = cloud_ground_radiance_from_vis(ground_vis, light, terrain_irrad) * curve_sky_scale;
+        vec3 g_base = cloud_ground_radiance_from_vis(ground_vis, light, vec3(terrain_irrad)) * curve_sky_scale;
         vec3 ground_air_avg = cloud_ground_with_airlight(
-            g_base, hit_final, vec3(dir_h.x * 0.5, -0.5, dir_h.y * 0.5), light_h, curve_sky_scale
+            g_base, hit_final, vec3(dir_h.x * 0.5, -0.5, dir_h.y * 0.5), vec2(light_h), curve_sky_scale
         );
         cloud_pt_close_cache(
             close_pos_sum * inv_ct, dir, close_thru, b0_tau_avg,
             light, view_solar_side, overcast,
             fine_origin, coarse_origin, scatter_depth_m, z_pow, ground_air_avg, curve_sky_scale,
-            lv_sun, local_sun, ambient_rad
+            lv_sun, local_sun, ambient_rad_f
         );
     }
 
-    vec3 direct_col = incident * atmosphere_transmittance(hit_final, light);
+    vec3 direct_col = vec3(incident) * atmosphere_transmittance(hit_final, light);
     float upper_trans = upper_cloud_sun_transmittance(hit_final, light);
-    vec3 scattering = cloud_albedo * opacity * ((lv_sun + local_sun * upper_trans) * direct_col + ambient_rad);
+    vec3 scattering = cloud_albedo * opacity * ((lv_sun + local_sun * upper_trans) * direct_col + ambient_rad_f);
     vec3 air_tr;
     vec3 radiance = clouds_aerial_perspective_ex(
         scattering, transmission, eye, hit_final, dir, clear_sky, air_tr, fwd_sky

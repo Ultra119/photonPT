@@ -101,6 +101,37 @@ void main() {
     // Scan the finalized records of a marked leaf, with adjacent lanes
     // reading adjacent X coordinates. Marks are conservative.
     ivec3 first = leaf * 8;
+#ifdef HAS_SUBGROUP
+    if (gl_SubgroupSize == 32u) {
+        uint sg = uint(lane) >> 5u;
+        uint sg_count = 0u;
+        for (int z = 0; z < 8; ++z) {
+            ivec3 cell = first + ivec3(lane & 7, lane >> 3, z);
+            uint payload = imageLoad(voxel_img, cell).r;
+            bool member = emitter_index_member(payload);
+            if (member) {
+                EmitterBox box = voxel_emitter_box_from_payload(payload);
+                if (emitter_cell_buried(cell, box)) {
+                    member = false;
+                }
+            }
+            uint mask = subgroupBallot(member).x;
+            if (gl_SubgroupInvocationID == 0u) {
+                int word = leaf_index * emitter_mask_words + z * 2 + int(sg);
+                rtgi_emitter_index_buf[word] = mask;
+                sg_count += uint(bitCount(mask));
+            }
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            word_counts[sg] = sg_count;
+        }
+        barrier();
+        if (lane == 0) {
+            rtgi_emitter_index_buf[count_word] = word_counts[0] + word_counts[1];
+        }
+        return;
+    }
+#endif
     for (int z = 0; z < 8; ++z) {
         ivec3 cell = first + ivec3(lane & 7, lane >> 3, z);
         uint payload = imageLoad(voxel_img, cell).r;
@@ -152,7 +183,7 @@ const ivec3 workGroups = ivec3(1, 1, 1);
 layout(std430, binding = 4) buffer RtgiEmitterIndexBuffer {
     uint rtgi_emitter_index_buf[];
 };
-#if EMITTER_BUILD_LEVEL == 1 || EMITTER_BUILD_LEVEL == 2
+#if (EMITTER_BUILD_LEVEL == 1 || EMITTER_BUILD_LEVEL == 2) && INFO >= 4
 layout(r32ui) uniform uimage2D rtgi_emitter_marks_img;
 #endif
 
@@ -167,7 +198,7 @@ void main() {
     ivec3 first = 2 * emitter_unflatten(index, emitter_level_size(level));
     int child_offset = emitter_level_offset(level - 1);
     uint count = 0u;
-#if EMITTER_BUILD_LEVEL == 1 || EMITTER_BUILD_LEVEL == 2
+#if (EMITTER_BUILD_LEVEL == 1 || EMITTER_BUILD_LEVEL == 2) && INFO >= 4
     bool all_empty = true;
 #endif
     for (int i = 0; i < 8; ++i) {
@@ -175,24 +206,24 @@ void main() {
         if (all(lessThan(child, child_size))) {
             int word = child_offset + emitter_flatten(child, child_size);
             count += rtgi_emitter_index_buf[word];
-#if EMITTER_BUILD_LEVEL == 1
+#if EMITTER_BUILD_LEVEL == 1 && INFO >= 4
             if ((imageLoad(rtgi_emitter_marks_img, emitter_mark_texel(child)).r & 0xFF00u) != 0u) {
                 all_empty = false;
             }
-#elif EMITTER_BUILD_LEVEL == 2
+#elif EMITTER_BUILD_LEVEL == 2 && INFO >= 4
             if ((imageLoad(rtgi_emitter_marks_img, emitter_mark_texel(child * 2)).r & (1u << 16u)) == 0u) {
                 all_empty = false;
             }
 #endif
         } else {
-#if EMITTER_BUILD_LEVEL == 1 || EMITTER_BUILD_LEVEL == 2
+#if (EMITTER_BUILD_LEVEL == 1 || EMITTER_BUILD_LEVEL == 2) && INFO >= 4
             all_empty = false;
 #endif
         }
     }
     int word = child_offset + emitter_level_count(level - 1) + index;
     rtgi_emitter_index_buf[word] = count;
-#if EMITTER_BUILD_LEVEL == 1
+#if EMITTER_BUILD_LEVEL == 1 && INFO >= 4
     // Stamp bit 16 on all 8 child 8x8x8 bricks when the entire 16x16x16 super-brick is empty.
     if (all_empty) {
         for (int i = 0; i < 8; ++i) {
@@ -200,7 +231,7 @@ void main() {
             imageStore(rtgi_emitter_marks_img, emitter_mark_texel(child), uvec4(1u << 16u));
         }
     }
-#elif EMITTER_BUILD_LEVEL == 2
+#elif EMITTER_BUILD_LEVEL == 2 && INFO >= 4
     // Stamp bit 17 on all 64 child 8x8x8 bricks when the entire 32x32x32 mega-brick is empty.
     if (all_empty) {
         ivec3 leaf_base = first * 2;

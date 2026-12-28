@@ -19,6 +19,21 @@
 #endif
 */
 
+// Iris Vulkan capabilities (compatible with OpenGL fallback)
+#ifdef IRIS_VULKAN
+// Iris Vulkan binds non-integer image.* and blurred .dat textures with linear filtering.
+#define HAS_HW_CUSTOM_LINEAR
+#ifdef MC_GL_EXT_shader_explicit_arithmetic_types_float16
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+#define HAS_F16
+#endif
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_vote : enable
+#extension GL_KHR_shader_subgroup_ballot : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#define HAS_SUBGROUP
+#endif
+
 #ifdef HAS_F16
 #define f16 float16_t
 #else

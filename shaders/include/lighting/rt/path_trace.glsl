@@ -149,9 +149,10 @@ PathTraceSample evaluate_path_trace(
     PathTraceSample result = PathTraceSample(
         vec3(0.0), vec3(0.0), vec3(1.0), vec3(0.0), vec3(0.0), -1.0, rtgi_hit_none, ivec3(-1)
     );
-    vec3 throughput = vec3(1.0);
+    f16vec3 throughput = f16vec3(1.0);
+    f16vec3 safe_sun_h = f16vec3(min(max0(direct_sun_color), vec3(65000.0)));
     vec3 origin = receiver_origin;
-    vec3 normal = receiver_normal;
+    f16vec3 normal = f16vec3(receiver_normal);
 #if defined RTGI_EMITTER_SAMPLING && PT_BOUNCES <= 2
     bool has_deferred_nee = false;
     bool deferred_nee_can_witness = false;
@@ -161,10 +162,10 @@ PathTraceSample evaluate_path_trace(
     for (int b = 0; b < max_bounces; ++b) {
         vec2 u = b == 0 ? primary_u
                         : vec2(random_dimension(seed, 3 * b), random_dimension(seed, 3 * b + 1));
-        vec3 hemi_normal = normal;
+        vec3 hemi_normal = vec3(normal);
         if (b == 0 && receiver_two_sided
             && random_dimension(seed, 12) >= rtgi_leaf_front_prob) {
-            hemi_normal = -normal;
+            hemi_normal = -hemi_normal;
         }
         vec3 direction = sample_cosine_hemisphere(hemi_normal, u);
         float reach = b == 0 ? rt_primary_max_distance : rt_bounce_max_distance;
@@ -172,7 +173,7 @@ PathTraceSample evaluate_path_trace(
         if (b == 0) {
             result.direct_rgb += hit.passed_emission;
         } else {
-            result.indirect_radiance += clamp_bounce_radiance(hit.passed_emission * throughput, b);
+            result.indirect_radiance += clamp_bounce_radiance(hit.passed_emission * vec3(throughput), b);
         }
         vec3 endpoint = origin + hit.distance * direction;
 
@@ -198,7 +199,7 @@ PathTraceSample evaluate_path_trace(
                     }
 #endif
                     result.indirect_radiance += clamp_bounce_radiance(
-                        environment * hit.transmittance * throughput, b
+                        environment * hit.transmittance * vec3(throughput), b
                     );
                 }
             }
@@ -232,10 +233,10 @@ PathTraceSample evaluate_path_trace(
             && (b == 0 || hit.distance < rt_bounce_max_distance)) {
             bool ts_bounce = (b == 0) && receiver_two_sided;
             float light_pdf = primary_emitter_pdf(
-                grid, hit, origin, ts_bounce ? vec3(0.0) : normal, direction, reach
+                grid, hit, origin, ts_bounce ? vec3(0.0) : vec3(normal), direction, reach
             );
             if (light_pdf > 0.0) {
-                float bsdf_pdf = rtgi_receiver_cos(normal, direction, ts_bounce) * rcp_pi;
+                float bsdf_pdf = rtgi_receiver_cos(vec3(normal), direction, ts_bounce) * rcp_pi;
                 float mis_rays = b == 0 ? float(RTGI_RAY_COUNT) : 1.0;
                 emission *= power_mis(mis_rays * bsdf_pdf, emitter_nee_mis_bias * light_pdf);
             }
@@ -250,7 +251,7 @@ PathTraceSample evaluate_path_trace(
         vec3 sun = vec3(0.0);
         float sun_cosine = dot(hit.normal, light_direction);
         bool hit_foliage = sample_data.block_id == 5u;
-        vec3 safe_sun_color = max0(direct_sun_color);
+        vec3 safe_sun_color = vec3(safe_sun_h);
         if ((sun_cosine > 0.0 || (hit_foliage && sun_cosine < 0.0))
             && max_of(safe_sun_color) > 0.0) {
             bool sun_trans = sun_cosine < 0.0;
@@ -341,9 +342,9 @@ PathTraceSample evaluate_path_trace(
                 result.indirect_radiance += emission + sun + bounce_emitter;
             }
         } else {
-            throughput *= hit.transmittance;
+            throughput *= f16vec3(clamp01(hit.transmittance));
             result.indirect_radiance += clamp_bounce_radiance(
-                (emission + sun + bounce_emitter) * throughput, b
+                (emission + sun + bounce_emitter) * vec3(throughput), b
             );
         }
         if (b == max_bounces - 1) {
@@ -353,18 +354,18 @@ PathTraceSample evaluate_path_trace(
             vec3 cached_d_gi;
             if (world_cache_query(world_cache_cell_from_voxel(hit.cell), hit.normal, cached_d_gi)) {
                 vec3 safe_albedo = min(material.albedo, vec3(0.88));
-                result.indirect_radiance += safe_albedo * cached_d_gi * throughput;
+                result.indirect_radiance += safe_albedo * cached_d_gi * vec3(throughput);
             }
 #endif
             break;
         }
 
-        throughput *= material.albedo;
-        if (max_of(throughput) < 0.01) {
+        throughput *= f16vec3(clamp01(material.albedo));
+        if (max_of(vec3(throughput)) < 0.01) {
             break;
         }
         origin = next_origin;
-        normal = hit.normal;
+        normal = f16vec3(hit.normal);
     }
 
 #if defined RTGI_EMITTER_SAMPLING && PT_BOUNCES <= 2
