@@ -19,6 +19,9 @@
 #include "/include/lighting/cloud_shadows.glsl"
 #endif
 #endif
+#if defined VL && !defined FROXEL_NO_SSBO && (__VERSION__ >= 430)
+#include "/include/fog/froxel_fog.glsl"
+#endif
 
 // ----------------------
 //   Specular Highlight
@@ -327,7 +330,18 @@ vec3 trace_specular_ray(
             vec3 extra_trans = exp(-uw_extinction * min(reflect_dist * 0.20, 12.0));
             reflection = mix(fallback_reflection, reflection, extra_trans);
         } else {
-            vec3 fog_scattering_previous = texture(colortex7, hit_uv_prev).rgb;
+#if defined VL && !defined FROXEL_NO_SSBO && (__VERSION__ >= 430)
+            vec3 hit_pos_prev_view = (
+                gbufferPreviousModelView
+                * vec4(hit_pos_scene + cameraPosition - previousCameraPosition, 1.0)
+            ).xyz;
+            vec3 fog_scattering_previous = froxel_sample_previous_scattering(
+                hit_uv_prev,
+                -hit_pos_prev_view.z
+            );
+#else
+            vec3 fog_scattering_previous = vec3(0.0);
+#endif
 
 #if defined WORLD_OVERWORLD
 #ifdef VL

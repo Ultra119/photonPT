@@ -271,8 +271,6 @@ value.AURORA_SNOW.AURORA_ALWAYS        = Always
 
 # Fog settings
 
-option.BORDER_FOG                           = Border Fog
-option.BORDER_FOG.comment                   = Thick fog hugging the edges of the render distance to hide the chunk borders
 option.CAVE_FOG                             = Cave Fog
 option.CAVE_FOG.comment                     = Light, slightly glowing fog applied underground. This makes large caverns feel a lot more atmospheric, and helps you to see the shape of the cave
 option.BLOOMY_FOG                           = Bloomy Fog
@@ -282,8 +280,13 @@ option.BLOOMY_FOG_INTENSITY.comment         = Adjusts the intensity of "bloomy f
 option.OVERWORLD_FOG_INTENSITY              = Overworld Fog Intensity
 option.NETHER_FOG_INTENSITY                 = Nether Fog Intensity
 option.VL                                   = Volumetric Fog
-option.VL.comment                           = Adds light shafts and variable fog density
-option.VL_RENDER_SCALE                      = VL Render Scale
+option.VL.comment                           = 3D froxel volumetric fog with light shafts and variable density
+option.FROXEL_QUALITY                       = Froxel Grid Quality
+option.FROXEL_QUALITY.comment               = Resolution of the 3D froxel volumetric fog grid (Low 96x56x48, Medium 128x72x48, High 160x92x64, Ultra 240x136x96)
+value.FROXEL_QUALITY.0                      = Low
+value.FROXEL_QUALITY.1                      = Medium
+value.FROXEL_QUALITY.2                      = High
+value.FROXEL_QUALITY.3                      = Ultra
 option.AIR_FOG_CLOUDY_NOISE                 = Cloudy Fog
 option.AIR_FOG_CLOUDY_NOISE.comment         = Subtle cloudy shapes in the fog, best visible in the morning.\nRequires volumetric fog!
 option.AIR_FOG_COLORED_LIGHT_SHAFTS         = Colored Light Shafts

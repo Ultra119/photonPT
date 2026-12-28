@@ -4,12 +4,37 @@
 #include "/include/fog/overworld/parameters.glsl"
 #include "/include/sky/rayleigh.glsl"
 #include "/include/utility/color.glsl"
+#include "/include/weather/clouds.glsl"
 #include "/include/weather/core.glsl"
 
 uniform float biome_pale_garden;
 
 OverworldFogParameters get_fog_parameters(Weather weather) {
     OverworldFogParameters params;
+
+    CloudProfile cloud_profile = get_cloud_profile(get_cloud_weather());
+    float cloud_cov = clamp01(dot(cloud_profile.low.xy, vec2(0.55, 0.45)));
+    float cloud_stratus = clamp01(cloud_profile.low.z);
+    float cloud_tower = clamp01(cloud_profile.low.w);
+    float cloud_anvil = clamp01(cloud_profile.towers.y);
+    float cloud_veil = clamp01(cloud_profile.cirrus_veil);
+    float cloud_rain_open = clamp01(cloud_profile.high_style.y);
+    float cloud_storm = clamp01(
+        max(
+            max(cloud_profile.morph.x, cloud_profile.morph.y),
+            max(cloud_profile.morph.z, 0.65 * cloud_anvil)
+        )
+    );
+
+    float dry_mie_profile = mix(0.70, 1.05, smoothstep(0.05, 0.55, cloud_cov))
+        + 0.14 * cloud_tower
+        + 0.72 * cloud_stratus
+        + 0.55 * cloud_storm;
+    float dry_rayleigh_profile = mix(0.92, 1.18, smoothstep(0.15, 0.90, cloud_cov))
+        + 0.14 * cloud_stratus
+        + 0.12 * cloud_veil;
+    float rain_profile_mod = mix(1.0, 0.72, cloud_rain_open)
+        * (1.0 + 0.18 * cloud_stratus + 0.25 * cloud_storm);
 
     // Use the atmosphere's linear Rayleigh spectrum for background air. The
     // stock sRGB blue swatch suppresses red/green before multiplying an already
@@ -35,8 +60,9 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
     // rain
     params.rayleigh_scattering_coeff = mix(
         params.rayleigh_scattering_coeff
-            * (1.0 + weather.humidity * weather.temperature),
-        rayleigh_rain,
+            * (1.0 + weather.humidity * weather.temperature)
+            * dry_rayleigh_profile,
+        rayleigh_rain * rain_profile_mod,
         rainStrength * biome_may_rain
     );
     params.rayleigh_scattering_coeff *= AIR_FOG_RAYLEIGH_INTENSITY;
@@ -62,16 +88,18 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
         + mie_midnight * time_midnight
         + mie_blue_hour * blue_hour;
 
-    // Weather influence
-    mie = mix(
-        mie + 8.0 * mie_noon * sqr(clamp01(weather.humidity * rcp(0.8))),
-        mie_rain,
-        rainStrength * biome_may_rain
-    );
-    mie = mix(mie, mie_snow, rainStrength * biome_may_snow);
+    float mie_dry = (mie + 8.0 * mie_noon * sqr(clamp01(weather.humidity * rcp(0.8))))
+        * dry_mie_profile;
+    // Keep cloudy/storm noon air crisp (gentle boost, never milky daytime soup)
+    mie_dry += 0.00025 * cloud_stratus + 0.00020 * cloud_storm;
+
+    mie = mix(mie_dry, mie_rain * rain_profile_mod, rainStrength * biome_may_rain);
+    mie = mix(mie, mie_snow * rain_profile_mod, rainStrength * biome_may_snow);
     mie *= AIR_FOG_MIE_INTENSITY;
 
-    float mie_albedo = mix(0.9, 0.5, rainStrength * biome_may_rain);
+    float dry_albedo = mix(0.90, 0.72, clamp01(0.55 * cloud_stratus + 0.75 * cloud_storm));
+    float rain_albedo = mix(0.50, 0.62, cloud_rain_open) * mix(1.0, 0.85, cloud_storm);
+    float mie_albedo = mix(dry_albedo, rain_albedo, rainStrength * biome_may_rain);
     params.mie_scattering_coeff = vec3(mie_albedo * mie);
     params.mie_extinction_coeff = vec3(mie);
 

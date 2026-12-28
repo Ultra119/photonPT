@@ -1,0 +1,5 @@
+#version 430 compatibility
+#define WORLD_END
+#define PROGRAM_COMPOSITE0
+#define csh
+#include "/program/fog/froxel_inject.csh"
