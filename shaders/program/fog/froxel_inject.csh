@@ -273,10 +273,15 @@ vec3 froxel_held_light_scattering(
 }
 
 #if defined WORLD_OVERWORLD
-vec2 froxel_overworld_avg_density(float y0, float y1, vec3 world_pos) {
-    const vec2 mul = -rcp(air_fog_falloff_half_life);
-    const vec2 add = -mul * air_fog_falloff_start;
-    const vec2 H = air_fog_falloff_half_life * rcp(log(2.0));
+vec2 froxel_overworld_avg_density(
+    float y0,
+    float y1,
+    vec3 world_pos,
+    OverworldFogParameters fog_params
+) {
+    vec2 mul = -rcp(fog_params.falloff_half_life);
+    vec2 add = -mul * fog_params.falloff_start;
+    vec2 H = fog_params.falloff_half_life * rcp(log(2.0));
 
     float y_lo = min(y0, y1);
     float y_hi = max(y0, y1);
@@ -286,9 +291,9 @@ vec2 froxel_overworld_avg_density(float y0, float y1, vec3 world_pos) {
     if (dy < 1e-4) {
         avg_density = exp2(min(0.5 * (y0 + y1) * mul + add, 0.0));
     } else {
-        vec2 below = clamp(air_fog_falloff_start - y_lo, 0.0, dy);
-        vec2 ya = max(vec2(y_lo), air_fog_falloff_start);
-        vec2 yb = max(vec2(y_hi), air_fog_falloff_start);
+        vec2 below = clamp(fog_params.falloff_start - y_lo, 0.0, dy);
+        vec2 ya = max(vec2(y_lo), fog_params.falloff_start);
+        vec2 yb = max(vec2(y_hi), fog_params.falloff_start);
         vec2 above = (exp2(ya * mul + add) - exp2(yb * mul + add)) * H;
         avg_density = clamp((below + above) * rcp(dy), vec2(0.0), vec2(1.0));
     }
@@ -306,19 +311,24 @@ vec2 froxel_overworld_avg_density(float y0, float y1, vec3 world_pos) {
         noisetex,
         0.001 * world_pos.xz + wind.xz * frameTimeCounter
     ).w;
-    avg_density.y *= 4.0 * sqr(noise);
+    float noise_mod = mix(4.0 * sqr(noise), 0.75 + 0.50 * noise, rainStrength);
+    avg_density.y *= noise_mod;
 #endif
 
     return avg_density * (0.5 * OVERWORLD_FOG_INTENSITY);
 }
 
-vec2 froxel_overworld_sun_airmass(float y, float mu_light) {
-    const vec2 H = air_fog_falloff_half_life * rcp(log(2.0));
-    vec2 below = max0(air_fog_falloff_start - y);
-    vec2 above = max0(y - air_fog_falloff_start);
-    vec2 col = (below + H * exp2(-above * rcp(air_fog_falloff_half_life)))
+vec2 froxel_overworld_sun_airmass(
+    float y,
+    float mu_light,
+    OverworldFogParameters fog_params
+) {
+    vec2 H = fog_params.falloff_half_life * rcp(log(2.0));
+    vec2 below = max0(fog_params.falloff_start - y);
+    vec2 above = max0(y - fog_params.falloff_start);
+    vec2 col = (below + H * exp2(-above * rcp(fog_params.falloff_half_life)))
         * (0.5 * OVERWORLD_FOG_INTENSITY);
-    return col * rcp(max(mu_light, 0.04));
+    return min(col * rcp(max(mu_light, 0.04)), vec2(80.0));
 }
 #endif
 
@@ -591,7 +601,7 @@ void main() {
         float y_mid = 0.5 * (y0 + y1);
 
         if (max(y0, y1) >= SEA_LEVEL - 2.0 && min(y0, y1) <= volume_top) {
-            vec2 density = froxel_overworld_avg_density(y0, y1, world_pos);
+            vec2 density = froxel_overworld_avg_density(y0, y1, world_pos, fog_params);
 
             vec3 shadow_pos = project_ortho(
                 shadowProjection,
@@ -630,7 +640,7 @@ void main() {
             const float step_cloud_shadow = 1.0;
 #endif
 
-            vec2 sun_am = froxel_overworld_sun_airmass(y_mid, light_dir.y);
+            vec2 sun_am = froxel_overworld_sun_airmass(y_mid, light_dir.y, fog_params);
             vec3 sun_fog_trans = exp(
                 -0.75 * (fog_params.rayleigh_scattering_coeff * sun_am.x
                          + fog_params.mie_extinction_coeff * sun_am.y)
