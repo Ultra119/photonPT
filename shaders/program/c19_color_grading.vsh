@@ -24,6 +24,8 @@ uniform sampler2D colortex8;
 #endif
 uniform vec3 light_dir;
 uniform float eyeAltitude;
+uniform float biome_cave;
+uniform int isEyeInWater;
 #endif
 
 #include "/include/post_processing/aces/utility.glsl"
@@ -43,7 +45,10 @@ void main() {
 #endif
 
 #if defined WORLD_OVERWORLD
-    float adapt_strength = clamp01(GRADE_ADAPTIVE_WB);
+    // Avoid shifting white balance from outdoor sun/clouds while underground or underwater.
+    float adapt_strength = clamp01(GRADE_ADAPTIVE_WB)
+        * (1.0 - clamp01(biome_cave))
+        * float(isEyeInWater == 0);
     if (adapt_strength > 1e-4) {
         vec3 sun_lum = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
         vec3 sky_lum = texelFetch(colortex4, ivec2(191, 2), 0).rgb;
