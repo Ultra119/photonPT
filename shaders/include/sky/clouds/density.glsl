@@ -883,16 +883,6 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
         float billow2 = mix(n2.b * 0.36, n2_a * 0.36, sqrt(sqrt(P)));
         float e2 = mix(wispy2, billow2, T);
 
-        // Near-camera HHF fold (VoxelCloudSampler.cg lines 71-76)
-        if (detail_mode == 2 && ray_dist > 0.0 && ray_dist < 220.0) {
-            float tg = abs(abs(n2.g * 2.0 - 1.0) * 2.0 - 1.0);
-            float ta = abs(abs(n2.a * 2.0 - 1.0) * 2.0 - 1.0);
-            float tg2 = tg * tg;
-            float hhf = clamp(mix(1.0 - tg2 * tg2, ta * ta, T), 0.0, 1.0);
-            float hb = mix(0.86, 1.0, clamp((ray_dist - 60.0) / 160.0, 0.0, 1.0));
-            e2 = mix(hhf, e2, hb);
-        }
-
         float edge_weight = (1.0 - 0.35 * P) * clouds_params.optics.w * edge_e_mul * mix(1.0, 0.72, stratus) * morph_erosion_mul;
         d = nubis_value_erosion(P, clamp(e2 * edge_weight, 0.0, 0.92));
         if (d <= 0.0) return 0.0;

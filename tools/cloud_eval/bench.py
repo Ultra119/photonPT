@@ -66,6 +66,9 @@ SCENES = {
     "Day28_Cumulonimbus":  {"time": 676800, "weather": "clear",   "camera": [0, 96, 0,  90, -14], "fov": 86, "exposure": 0.20},
     "Day29_Showers":       {"time": 700800, "weather": "rain",    "camera": [0, 96, 0,  95, -16], "fov": 88, "exposure": 0.22},
     "Day30_Supercell":     {"time": 724800, "weather": "thunder", "camera": [0, 96, 0,  90, -14], "fov": 86, "exposure": 0.24},
+    "Shadow_Flight":       {"time": 197400, "weather": "thunder", "camera": [-470, 1750, -80, 100, -2], "fov": 80, "exposure": 0.24},
+    "Inside_Cloud":        {"time": 629400, "weather": "thunder", "camera": [0, 1800, 0, 100, -4], "fov": 80, "exposure": 0.24},
+    "Cumulus_Flyby":       {"time": 244800, "weather": "clear",   "camera": [0, 1700, 0, 115, -4], "fov": 80, "exposure": 0.20},
 }
 
 DEFAULT_GPU_SCENES = [
