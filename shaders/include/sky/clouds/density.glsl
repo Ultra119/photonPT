@@ -941,7 +941,17 @@ float n3_density_world(vec2 world_xz, float h_m, float ray_dist, bool with_detai
     return n3_density_world_h(world_xz, h_m, ray_dist, with_detail, dummy_h);
 }
 
-// Fast 2-height column pair for cloud_scatter.csh box filter (shares ONE sample_cloud_ndf)
+// Two-height column density pair sharing one NDF evaluation.
+float sample_cloud_density_profile_pair_cached(vec2 world_xz, float h0, float h1, vec3 zone_hft, vec4 cb_cache) {
+    vec2 w = sample_cloud_weather_world(world_xz);
+    if (w.x <= 0.085 && cb_cache.w == 0.0) return 0.0;
+    vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
+    CloudNdf n = sample_cloud_ndf_with_zone(world_xz, w, hzd_shape, zone_hft);
+    float d_h;
+    return n3_density_world_cb(world_xz, n, h0, 2000.0, 0, cb_cache, d_h)
+         + n3_density_world_cb(world_xz, n, h1, 2000.0, 0, cb_cache, d_h);
+}
+
 float sample_cloud_density_profile_pair(vec2 world_xz, float h0, float h1) {
     vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
     CloudNdf n = sample_cloud_ndf(world_xz, hzd_shape);
@@ -1028,7 +1038,27 @@ bool cloud_has_cb_nearby(vec3 pos, float extra_pad_m) {
     return cloud_cb_cache_nearby(pos, extra_pad_m).w > 0.005;
 }
 
-// World-space optically matched 3D macro density for cloud_scatter.csh.
+// Macro 3D density with hoisted zone_hft and cb_cache.
+vec3 sample_cloud_zone_hft_world(vec2 world_xz) {
+    vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
+    vec3 base_hft = vec3(hzd_shape.x, hzd_shape.z, hzd_shape.w);
+    float spatial_mix = clamp01(clouds_params.convection.z);
+    if (spatial_mix <= 0.005) return base_hft;
+    vec2 adv_m = world_xz - 0.5 * clouds_wind * world_age;
+    return sample_cloud_spatial_shape(adv_m, max(CLOUDS_VOLUMETRIC_SIZE, 0.25), base_hft, spatial_mix);
+}
+
+float sample_cloud_density_profile_world_cached(vec2 world_xz, float h, vec3 zone_hft, vec4 cb_cache) {
+    float depth = troposphere_max_depth();
+    if (h <= 0.0 || h >= depth) return 0.0;
+    vec2 w = sample_cloud_weather_world(world_xz);
+    if (w.x <= 0.085 && cb_cache.w == 0.0) return 0.0;
+    vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
+    CloudNdf n = sample_cloud_ndf_with_zone(world_xz, w, hzd_shape, zone_hft);
+    float d_h;
+    return n3_density_world_cb(world_xz, n, h, 2000.0, 0, cb_cache, d_h);
+}
+
 float sample_cloud_density_profile_world(vec2 world_xz, float h) {
     float depth = troposphere_max_depth();
     if (h <= 0.0 || h >= depth) return 0.0;
@@ -1119,6 +1149,21 @@ vec3 sample_cloud_zone_hft(vec3 pos) {
     if (spatial_mix <= 0.005) return base_hft;
     vec2 adv_m = troposphere_world_xz(pos) - 0.5 * clouds_wind * world_age;
     return sample_cloud_spatial_shape(adv_m, max(CLOUDS_VOLUMETRIC_SIZE, 0.25), base_hft, spatial_mix);
+}
+
+// Pure macro density (compile-time detail_mode = 0, 1-tap LUT, zero Nubis^3/tricubic/fractus)
+// for bounce free-flight steps and bounce NEE sun marches (cuts ACO VGPR/code size identically).
+float sample_cloud_macro_density_cached(vec3 pos, float dist_abs, vec3 zone_hft, vec4 cb_cache) {
+    float depth = troposphere_max_depth();
+    float h = troposphere_height(pos);
+    if (h <= 0.0 || h >= depth) return 0.0;
+    vec2 world_xz = troposphere_world_xz(pos);
+    vec2 w = sample_cloud_weather_world(world_xz);
+    if (w.x <= 0.085 && cb_cache.w == 0.0) return 0.0;
+    vec4 hzd_shape = clouds_unpack_hzd_shape(clouds_params);
+    CloudNdf n = sample_cloud_ndf_with_zone(world_xz, w, hzd_shape, zone_hft);
+    float d_h;
+    return n3_density_world_cb(world_xz, n, h, max(dist_abs, 2000.0), 0, cb_cache, d_h);
 }
 
 // Sun-shadow tap density: uses crisp Nubis^3 erosion on near-surface tap i==0 (detail_mode = 1,

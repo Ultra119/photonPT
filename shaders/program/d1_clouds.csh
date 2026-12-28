@@ -165,6 +165,8 @@ void main() {
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 out_size = imageSize(colorimg9);
     if (any(greaterThanEqual(texel, out_size))) return;
+    // Pack output texel into 1 uint to reduce live VGPRs.
+    uint packed_texel = uint(texel.x) | (uint(texel.y) << 16u);
 
     vec2 scaled_size = vec2(out_size) * float(taau_render_scale);
     if (any(greaterThan(vec2(texel), ceil(scaled_size)))) return;
@@ -302,6 +304,7 @@ void main() {
     clouds.xyz += draw_aurora(ray_dir, dither) * clouds.w;
 #endif
 
-    imageStore(colorimg9, texel, clouds);
-    imageStore(colorimg10, texel, vec4(clouds_data, 0.0, 0.0));
+    ivec2 out_texel = ivec2(packed_texel & 0xffffu, packed_texel >> 16u);
+    imageStore(colorimg9, out_texel, clouds);
+    imageStore(colorimg10, out_texel, vec4(clouds_data, 0.0, 0.0));
 }

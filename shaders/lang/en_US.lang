@@ -182,6 +182,8 @@ option.ATMOSPHERE_RAIN_DESATURATION_INTENSITY.comment = Adjust the intensity of 
 # Clouds
 option.CLOUDS_VOLUMETRIC                    = Volumetric Clouds
 option.CLOUDS_VOLUMETRIC.comment            = Unified tropospheric clouds combining fair-weather cumulus, stratocumulus, altocumulus shelves, overcast stratus, and rare convective fronts with cumulonimbus anvils.
+option.CLOUDS_PT_BOUNCES                    = Path-Tracing Bounces
+option.CLOUDS_PT_BOUNCES.comment            = Explicit volumetric scattering orders traced per cloud ray before closing deep bounces into the 3D world-space cloud radiance cache. Higher values improve local multi-scattering inside thick billows and storms.
 option.CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H    = Primary Steps - Horizon
 option.CLOUDS_VOLUMETRIC_PRIMARY_STEPS_Z    = Primary Steps - Zenith
 option.CLOUDS_VOLUMETRIC_LIGHTING_STEPS     = Lighting Steps

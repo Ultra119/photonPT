@@ -1,12 +1,12 @@
 #if !defined INCLUDE_SKY_CLOUDS_SCATTER_CLIPMAP
 #define INCLUDE_SKY_CLOUDS_SCATTER_CLIPMAP
 
-// Shared two-cascade infinite-world light-volume clipmap contract for
-// cloud_scatter.csh (prepare1_a..m.csh) and troposphere.glsl (d0_sky_map, d1_clouds).
-//
-//   Fine cascade   : 128x128x28 in cloud_light_a_sampler ( 8.0 km x  8.0 km,  62.5 m cell)
-//   Coarse cascade : 64x64x16   in bufferObject.5 SSBO   (48.0 km x 48.0 km, 750.0 m cell)
-//   Horizon (>23 km): two-stream vertical-diffusion + similarity analytic fallback
+// Two-cascade cloud radiance cache (cloud_scatter.csh <-> troposphere.glsl):
+//   Fine   96x96x24 in cloud_light_a_sampler (10 km, 104.2 m cell):
+//     z [0..23] field (beam, multi_sun, sky_zen, water)
+//     z [24..47] moment (solar_flux.xyz, sky_flux_y)
+//     z [48..71] sky_h (sky_fwd, sky_back)
+//   Coarse 64x64x16 in bufferObject.5 SSBO (40 km, 625 m cell)
 
 const ivec3 CLOUD_FINE_SIZE = ivec3(96, 96, 24);
 const ivec3 CLOUD_COARSE_SIZE = ivec3(64, 64, 16);
@@ -17,6 +17,9 @@ const float CLOUD_FINE_CELL = CLOUD_FINE_EXTENT / 96.0; // 104.17 m
 const float CLOUD_COARSE_EXTENT = 40000.0;
 const float CLOUD_COARSE_CELL = CLOUD_COARSE_EXTENT / 64.0; // 625.0 m
 
+const int CLOUD_MOMENT_Z_OFFSET = 24;
+const int CLOUD_SKY_H_Z_OFFSET = 48;
+
 vec2 cloud_fine_origin(vec2 cam_world_xz) {
     return floor(cam_world_xz / CLOUD_FINE_CELL) * CLOUD_FINE_CELL;
 }
@@ -25,9 +28,7 @@ vec2 cloud_coarse_origin(vec2 cam_world_xz) {
     return floor(cam_world_xz / CLOUD_COARSE_CELL) * CLOUD_COARSE_CELL;
 }
 
-// Adaptive non-linear Z-mapping: linear (p = 1.0) for shallow layers (<= 2.2 km,
-// including LES at 1.4 km), stretching smoothly toward p = 1.55 in deep
-// thunderstorm/Cb layers (~5-6 km) to keep dense vertical resolution near LCL.
+// Non-linear Z mapping: linear <= 2.2 km, stretching to p=1.55 for tall storm layers.
 float cloud_z_power(float depth_m) {
     return mix(1.0, 1.55, smoothstep(2200.0, 5500.0, depth_m));
 }
@@ -66,8 +67,7 @@ void cloud_unpack_fm(uvec4 p, out vec4 f, out vec4 m) {
 }
 
 #if defined CLOUD_SCATTER_SSBO_RW || defined CLOUD_HAS_LIGHT_VOLUME || defined CLOUD_D1_SETUP_SSBO
-// Persistent two-cascade state + per-frame d1_clouds setup in bufferObject.5
-// (1,048,864 bytes < 1,100,000)
+// Coarse cascade state and per-frame d1_clouds setup (bufferObject.5).
 #ifdef CLOUD_SCATTER_SSBO_RW
 layout(std430, binding = 5) buffer CloudScatterState {
 #else
@@ -78,6 +78,7 @@ layout(std430, binding = 5) readonly buffer CloudScatterState {
     vec4 cloud_state_fine;   // xy = fine_origin_xz, z = z_power, w = frameCounter
     vec4 cloud_state_meta;   // x = warm-start flag, yzw = reserved
     uvec4 coarse_saved[65536]; // xy = packHalf2x16(field), zw = packHalf2x16(moment)
+    uint coarse_sky_h[65536];  // packHalf2x16(vec2(sky_fwd, sky_back))
     // Per-frame setup published by deferred2_b.csh and read by deferred2_c.csh
     vec4 cloud_d1_sun;            // rgb = sun_color, a = aurora_amount
     vec4 cloud_d1_moon;           // rgb = moon_color
@@ -95,36 +96,18 @@ layout(std430, binding = 5) readonly buffer CloudScatterState {
     vec4 cloud_d1_high;      // clouds_params.high_and_rays
 };
 
-void sample_coarse_ssbo_nearest(vec3 uv, out vec4 field, out vec4 moment) {
+void sample_coarse_ssbo_nearest(vec3 uv, out vec4 field, out vec4 moment, out vec2 sky_h) {
     ivec3 c = ivec3(
         clamp(ivec2(floor(uv.xy * 64.0)), ivec2(0), ivec2(63)),
         clamp(int(floor(uv.z * 16.0)), 0, 15)
     );
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(c)], field, moment);
+    int flat_idx = cloud_coarse_flat_idx(c);
+    cloud_unpack_fm(coarse_saved[flat_idx], field, moment);
+    sky_h = (field.a > 1e-6) ? unpackHalf2x16(coarse_sky_h[flat_idx]) : vec2(0.0);
 }
 
-// Fast 4-tap XY bilinear SSBO fetch (single Z-slice) for distant coarse clouds (3.5..13.5 km):
-// halves SSBO bandwidth vs 8-tap trilinear while staying smooth horizontally.
-void sample_coarse_ssbo_bilinear(vec3 uv, out vec4 field, out vec4 moment) {
-    vec2 p = clamp(uv.xy, 0.0, 1.0) * 64.0 - 0.5;
-    ivec2 i0 = ivec2(floor(p));
-    vec2 f = p - vec2(i0);
-    ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(63));
-    ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(63));
-    int iz = clamp(int(floor(clamp(uv.z, 0.0, 1.0) * 16.0)), 0, 15);
-
-    vec4 f00, m00, f10, m10, f01, m01, f11, m11;
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.x, iz))], f00, m00);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.x, iz))], f10, m10);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.y, iz))], f01, m01);
-    cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.y, iz))], f11, m11);
-
-    field = mix(mix(f00, f10, f.x), mix(f01, f11, f.x), f.y);
-    moment = mix(mix(m00, m10, f.x), mix(m01, m11, f.x), f.y);
-}
-
-// Low-VGPR 8-tap trilinear SSBO fetch (accumulates slice-by-slice: 16 live floats instead of 64)
-void sample_coarse_ssbo_trilinear(vec3 uv, out vec4 field, out vec4 moment) {
+// 8-tap trilinear SSBO fetch
+void sample_coarse_ssbo_trilinear(vec3 uv, out vec4 field, out vec4 moment, out vec2 sky_h) {
     vec3 p = vec3(
         clamp(uv.xy, 0.0, 1.0) * 64.0 - 0.5,
         clamp(uv.z, 0.0, 1.0) * 16.0 - 0.5
@@ -137,16 +120,26 @@ void sample_coarse_ssbo_trilinear(vec3 uv, out vec4 field, out vec4 moment) {
 
     field = vec4(0.0);
     moment = vec4(0.0);
+    sky_h = vec2(0.0);
     for (int zi = 0; zi < 2; ++zi) {
         int z = (zi == 0) ? z01.x : z01.y;
         float wz = (zi == 0) ? (1.0 - f.z) : f.z;
+        int idx0 = cloud_coarse_flat_idx(ivec3(x01.x, y01.x, z));
+        int idx1 = cloud_coarse_flat_idx(ivec3(x01.y, y01.x, z));
+        int idx2 = cloud_coarse_flat_idx(ivec3(x01.x, y01.y, z));
+        int idx3 = cloud_coarse_flat_idx(ivec3(x01.y, y01.y, z));
         vec4 f0, m0, f1, m1, f2, m2, f3, m3;
-        cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.x, z))], f0, m0);
-        cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.x, z))], f1, m1);
-        cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.x, y01.y, z))], f2, m2);
-        cloud_unpack_fm(coarse_saved[cloud_coarse_flat_idx(ivec3(x01.y, y01.y, z))], f3, m3);
+        cloud_unpack_fm(coarse_saved[idx0], f0, m0);
+        cloud_unpack_fm(coarse_saved[idx1], f1, m1);
+        cloud_unpack_fm(coarse_saved[idx2], f2, m2);
+        cloud_unpack_fm(coarse_saved[idx3], f3, m3);
+        vec2 sh0 = unpackHalf2x16(coarse_sky_h[idx0]);
+        vec2 sh1 = unpackHalf2x16(coarse_sky_h[idx1]);
+        vec2 sh2 = unpackHalf2x16(coarse_sky_h[idx2]);
+        vec2 sh3 = unpackHalf2x16(coarse_sky_h[idx3]);
         field += wz * mix(mix(f0, f1, f.x), mix(f2, f3, f.x), f.y);
         moment += wz * mix(mix(m0, m1, f.x), mix(m2, m3, f.x), f.y);
+        sky_h += wz * mix(mix(sh0, sh1, f.x), mix(sh2, sh3, f.x), f.y);
     }
 }
 #endif
