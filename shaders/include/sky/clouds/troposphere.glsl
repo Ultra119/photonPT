@@ -841,7 +841,7 @@ CloudsResult draw_troposphere_clouds(
     }
     vec4 mie_p = mie_hg_draine_params(12.0);
     float phase0 = mie_hg_draine_phase(dot(dir, light), mie_p, 14.0);
-    float local_sun = 0.5 * phase0 * (exp(-sun_tau0a) + exp(-sun_tau0b));
+    float local_sun = 0.0; // Higher orders follow one of the two primary vertices.
     f16vec3 ambient_rad = f16vec3(0.0);
 
     // Unified deferred closure accumulator (keeps cloud_pt_close_cache completely outside
@@ -1151,12 +1151,23 @@ CloudsResult draw_troposphere_clouds(
 
     vec3 direct_col = vec3(incident) * atmosphere_transmittance(hit_final, light);
     float upper_trans = upper_cloud_sun_transmittance(hit_final, light);
-    vec3 scattering = cloud_albedo * opacity * ((lv_sun + local_sun * upper_trans) * direct_col + ambient_rad_f);
-    vec3 air_tr;
-    vec3 radiance = clouds_aerial_perspective_ex(
-        scattering, transmission, eye, hit_final, dir, clear_sky, air_tr, fwd_sky
-    );
-    fwd_weight = (cloud_albedo * opacity * fwd_escape) * air_tr;
+    // Apply camera-path extinction before averaging the two direct samples.
+    // All higher orders share their first vertex on the camera ray.
+    float haze = cloud_air_haze(dir);
+    fwd_sky = cloud_air_background(dir, clear_sky, haze);
+    vec3 tr_a = cloud_air_transmission(eye, dir, p0a_dist, haze);
+    vec3 tr_b = cloud_air_transmission(eye, dir, p0b_dist, haze);
+#if CLOUDS_PT_BOUNCES <= 1
+    vec3 tr_path = tr_a;
+#else
+    vec3 tr_path = u_lobe < 0.5 ? tr_a : tr_b;
+#endif
+    vec3 single = 0.5 * phase0 * (tr_a * exp(-sun_tau0a) + tr_b * exp(-sun_tau0b));
+    vec3 multiple = (lv_sun + local_sun * upper_trans) * direct_col + ambient_rad_f;
+    vec3 airlight = (1.0 - 0.5 * (tr_a + tr_b)) * fwd_sky;
+    vec3 radiance = opacity * (airlight + cloud_albedo
+        * (single * upper_trans * direct_col + multiple * tr_path));
+    fwd_weight = (cloud_albedo * opacity * fwd_escape) * tr_path;
     float ambient_w = opacity * opacity;
     return CloudsResult(vec4(radiance, ambient_w), transmission, apparent_distance, true);
 }
