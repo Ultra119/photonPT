@@ -17,7 +17,7 @@ struct CloudsParameters {
     // w: packed mid_wave (altocumulus, altostratus, streets_a3, undulatus_b2)
     vec4 organization;
     // x: extinction, y: (detail_type, erosion_str, 0, rain_open),
-    // z: (asperitas, cb_massive, supercell, fractus_boost), w: detail_slider
+    // z: (asperitas, cb_massive, 0, fractus_boost), w: detail_slider
     vec4 optics;
     // x: cirrus_amount, y: cirrocumulus_amount, z: noctilucent_amount, w: crepuscular_rays_amount
     vec4 high_and_rays;
@@ -69,7 +69,7 @@ vec4 clouds_unpack_mid_wave(CloudsParameters p) { return unpack_cloud_morph(p.or
 // optics.y: x=detail_type, y=erosion_str, z=reserved, w=rain_open
 vec4 clouds_unpack_optics_detail(CloudsParameters p) { return unpack_cloud_morph(p.optics.y); }
 
-// optics.z: x=asperitas, y=cb_massive, z=supercell, w=fractus_boost
+// optics.z: x=asperitas, y=cb_massive, z=reserved, w=fractus_boost
 vec4 clouds_unpack_morph_3d(CloudsParameters p) { return unpack_cloud_morph(p.optics.z); }
 
 #endif // INCLUDE_SKY_CLOUDS_PARAMETERS

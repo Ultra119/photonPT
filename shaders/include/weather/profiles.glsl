@@ -16,7 +16,7 @@
 //   custom       : cloud_streets, stratocumulus_undulatus
 //   spatial_mix  : mesoscale regional cell blend strength
 //   high_style   : cirrus_uncinus, rain_open
-//   morph        : asperitas, cb_massive, supercell, reserved
+//   morph        : asperitas, cb_massive, reserved, reserved
 //   fractus_boost: ragged edge erosion strength
 struct CloudProfile {
     vec4 low;
@@ -413,7 +413,7 @@ const CloudProfile profile_showers = CloudProfile(
     0.65
 );
 
-// Supercell — giant terraced rotating mothership mesocyclone (<=75% sky from center)
+// Severe storm alias
 const CloudProfile profile_supercell = CloudProfile(
     vec4(0.18, 0.44, 0.24, 0.98),
     vec4(3500.0, 1.80, 0.82, 0.64),
@@ -427,7 +427,7 @@ const CloudProfile profile_supercell = CloudProfile(
     vec2(0.00, 0.00),
     0.00,
     vec2(0.00, 1.00),
-    vec4(0.00, 0.00, 1.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
     0.00
 );
 
