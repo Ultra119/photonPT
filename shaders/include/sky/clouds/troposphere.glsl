@@ -19,10 +19,12 @@
 
 const float cloud_albedo = 0.9999;
 const vec3 cloud_ground_albedo = vec3(0.19, 0.20, 0.17);
-const float cloud_skin_step = 28.0;
-const float cloud_deep_growth = 1.65;
+// Step sizing scaled by PRIMARY_STEPS_H (<=28: 28 m/1.65, 38: 20.6 m/1.55, 48: 16.3 m/1.45).
+const float cloud_skin_step = clamp(28.0 * (28.0 / float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H)), 14.0, 28.0);
+const float cloud_deep_growth = mix(1.65, 1.45, clamp((float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H) - 28.0) / 20.0, 0.0, 1.0));
 // Similarity scale matching cloud_scatter.csh (SCATTER_G = 0.60).
-const float cloud_scatter_transport_scale = 0.27425;
+const float cloud_scatter_g = 0.60;
+const float cloud_scatter_transport_scale = 0.2795;
 
 // Clamped trilinear fetch from 128x128x24 fine radiance cache (packed in 128x128x72).
 void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux, out vec2 sky_h) {
@@ -144,13 +146,12 @@ vec4 cloud_horizon_incident_fallback(
     return vec4(multi_fb, sky_total * w_zen, sky_total * w_h * f_fwd, sky_total * w_h * (1.0 - f_fwd));
 }
 
-// Anti-aliased solar optical depth with exact Delta-M reduced extinction scaling (ext_scale).
+// Solar optical depth with Delta-M scaling: geometric near march (0..5.2 km) and jittered low-sun tail (5.2..20 km).
 float cloud_sun_depth(
     vec3 pos,
     vec3 dir,
     float jitter,
     float cam_dist,
-    float view_trans,
     float ext_scale,
     vec3 zone_hft,
     vec4 cb_cache
@@ -160,10 +161,10 @@ float cloud_sun_depth(
     const float growth = 2.05;
     const float init_k = (growth - 1.0) / (pow(growth, float(count)) - 1.0);
 #else
-    const int base_count = clamp(CLOUDS_VOLUMETRIC_LIGHTING_STEPS + 2, 6, 10);
-    bool coarse_sun = (cam_dist > 14000.0) || (view_trans < 0.30);
+    const int base_count = clamp(CLOUDS_VOLUMETRIC_LIGHTING_STEPS + 3, 6, 11);
+    bool coarse_sun = (cam_dist > 14000.0);
     int count = coarse_sun ? min(base_count, 6) : base_count;
-    float growth = coarse_sun ? 1.65 : 1.62;
+    float growth = coarse_sun ? 1.65 : 1.68;
     float init_k = (growth - 1.0) / (pow(growth, float(count)) - 1.0);
 #endif
     float depth_max = troposphere_scatter_depth();
@@ -179,39 +180,43 @@ float cloud_sun_depth(
     float total_limit = min(vertical / max(abs(mu_local), 0.01), mix(5200.0, 20000.0, low_sun));
     float near_limit = min(total_limit, 5200.0);
     float ds = near_limit * init_k;
+#if defined PROGRAM_DEFERRED0
+    int far_taps = 0;
+#else
+    int far_taps = (total_limit > near_limit + 200.0)
+        ? (coarse_sun ? 4 : clamp(int(ceil((total_limit - near_limit) / 2600.0)), 3, 6))
+        : 0;
+#endif
+    int total_taps = count + far_taps;
     float t = 0.0;
     float depth = 0.0;
     float far_sun = smoothstep(18000.0, 34000.0, cam_dist);
     float j_w = mix(1.0, 0.0, far_sun);
+    float far_jw = 0.75 * (1.0 - far_sun);
     float inv_ext = 1.0 / max(ext_eff, 1e-4);
     float max_depth = ((cam_dist < 20000.0) ? 6.5 : 8.5) * inv_ext;
 
-    for (int i = 0; i < count && depth < max_depth; ++i) {
-        float dist = t + ds * mix(0.5, jitter, j_w);
-        vec3 p = pos + dir * dist;
-        depth += ds * sample_cloud_macro_density_cached(p, cam_dist + dist, zone_hft, cb_cache);
+    for (int i = 0; i < total_taps && depth < max_depth; ++i) {
+        bool is_near = i < count;
+        if (i == count) {
+            ds = (total_limit - t) / float(max(far_taps, 1));
+        }
+        float tap_j = is_near
+            ? mix(0.5, jitter, j_w)
+            : mix(0.5, fract(jitter + float(i - count) * 0.61803399), far_jw);
+        float dist = t + ds * tap_j;
+        depth += ds * sample_cloud_macro_density_cached(pos + dir * dist, cam_dist + dist, zone_hft, cb_cache);
         t += ds;
-        ds *= growth;
-        j_w *= 0.64;
-    }
-#if !defined PROGRAM_DEFERRED0
-    if (total_limit > near_limit + 200.0 && depth < max_depth) {
-        float rem = total_limit - near_limit;
-        int far_taps = coarse_sun ? 2 : 3;
-        float ds_far = rem / float(far_taps);
-        for (int k = 0; k < far_taps && depth < max_depth; ++k) {
-            float dist = near_limit + (float(k) + 0.5) * ds_far;
-            depth += ds_far * sample_cloud_macro_density_cached(pos + dir * dist, 90000.0, zone_hft, cb_cache);
+        if (is_near) {
+            ds *= growth;
+            j_w *= 0.64;
         }
     }
-#endif
     return depth * ext_eff;
 }
 
 #if !defined PROGRAM_DEFERRED0
-// Pure macro solar optical depth for bounce NEE (compile-time detail_mode = 0, coarse 6-tap +
-// 2 far taps at low sun via the same single sample_cloud_macro_density_cached call site so ACO
-// never inlines a second density evaluator or hzd_cb_envelope inside the bounce loop).
+// Coarse macro solar optical depth for bounce NEE (6 near + 4 low-sun far taps).
 float cloud_sun_depth_macro(
     vec3 pos,
     vec3 dir,
@@ -221,7 +226,7 @@ float cloud_sun_depth_macro(
     vec3 zone_hft,
     vec4 cb_cache
 ) {
-    const int count = min(clamp(CLOUDS_VOLUMETRIC_LIGHTING_STEPS + 2, 6, 10), 6);
+    const int count = min(clamp(CLOUDS_VOLUMETRIC_LIGHTING_STEPS + 2, 6, 10), 7);
     const float growth = 1.65;
     const float init_k = (growth - 1.0) / (pow(growth, float(count)) - 1.0);
     float depth_max = troposphere_scatter_depth();
@@ -235,19 +240,23 @@ float cloud_sun_depth_macro(
     float low_sun = 1.0 - smoothstep(0.04, 0.32, abs(mu_local));
     float total_limit = min(vertical / max(abs(mu_local), 0.01), mix(5200.0, 20000.0, low_sun));
     float ds = min(total_limit, 5200.0) * init_k;
-    int total_taps = (total_limit > 5400.0) ? (count + 2) : count;
+    int far_taps = (total_limit > 5400.0) ? 4 : 0;
+    int total_taps = count + far_taps;
     float t = 0.0;
     float depth = 0.0;
-    float j_w = 1.0 - smoothstep(18000.0, 34000.0, cam_dist);
+    float far_sun = smoothstep(18000.0, 34000.0, cam_dist);
+    float j_w = 1.0 - far_sun;
+    float far_jw = 0.75 * j_w;
     float max_depth = ((cam_dist < 20000.0) ? 6.5 : 8.5) / max(ext_eff, 1e-4);
 
     for (int i = 0; i < total_taps && depth < max_depth; ++i) {
-        if (i == count) ds = 0.5 * (total_limit - t);
+        if (i == count) ds = (total_limit - t) * 0.25;
         bool is_near = i < count;
-        float dist = t + ds * (is_near ? mix(0.5, jitter, j_w) : 0.5);
-        // Band-limit 3D Worley on far 5.2..20 km low-sun tail (smooth 2D mean, 0 extra code)
-        float eff_dist = is_near ? (cam_dist + dist) : 90000.0;
-        depth += ds * sample_cloud_macro_density_cached(pos + dir * dist, eff_dist, zone_hft, cb_cache);
+        float tap_j = is_near
+            ? mix(0.5, jitter, j_w)
+            : mix(0.5, fract(jitter + float(i - count) * 0.61803399), far_jw);
+        float dist = t + ds * tap_j;
+        depth += ds * sample_cloud_macro_density_cached(pos + dir * dist, cam_dist + dist, zone_hft, cb_cache);
         t += ds;
         if (is_near) {
             ds *= growth;
@@ -593,7 +602,7 @@ CloudsResult draw_troposphere_clouds(
     vec3 ground_base = cloud_ground_radiance(hit.xz, light, terrain_irrad) * curve_sky_scale;
     vec3 ground_air = cloud_ground_with_airlight(ground_base, hit, vec3(0.0, -0.5, 0.0), light_h, curve_sky_scale);
 
-    float sun_tau = cloud_sun_depth(p_hit, light, 0.5, apparent_distance, 1.0, 1.0, zone_hft, cb_cache);
+    float sun_tau = cloud_sun_depth(p_hit, light, 0.5, apparent_distance, 1.0, zone_hft, cb_cache);
     float phase0 = mie_hg_draine_phase(dot(dir, light), mie_hg_draine_params(12.0), 14.0);
     float local_sun = phase0 * exp(-sun_tau);
     float lv_sun = 0.0;
@@ -763,7 +772,7 @@ CloudsResult draw_troposphere_clouds(
     vec3 p0a = eye_rel + dir * (interval.x + p0a_t);
     vec3 p0b = eye_rel + dir * (interval.x + p0b_t);
     f16vec3 p0_zone = f16vec3(sample_cloud_zone_hft(p0a));
-    vec4 p0_cb = has_cb_global ? cloud_cb_cache_nearby(p0a, 5600.0) : vec4(0.0);
+    vec4 p0_cb = has_cb_global ? cloud_cb_cache_nearby(p0a, 12000.0) : vec4(0.0);
 
     bool moonlit = sun_dir.y < -0.04;
     vec3 light = moonlit ? moon_dir : sun_dir;
@@ -789,7 +798,7 @@ CloudsResult draw_troposphere_clouds(
         vec3 vp = (vi == 0) ? p0a : p0b;
         float vj = fract(light_dither.y + ((vi == 0) ? 0.23 : 0.73));
         float vd = (vi == 0) ? p0a_dist : p0b_dist;
-        float tau_v = cloud_sun_depth(vp, light, vj, vd, 1.0, 1.0, vec3(p0_zone), p0_cb);
+        float tau_v = cloud_sun_depth(vp, light, vj, vd, 1.0, vec3(p0_zone), p0_cb);
         if (vi == 0) { sun_tau0a = tau_v; sun_tau0b = tau_v; }
         else { sun_tau0b = tau_v; }
     }
@@ -875,22 +884,36 @@ CloudsResult draw_troposphere_clouds(
             seg_dist0 = b1_dist;
             ext_scale = ext_scale_dm1;
             albedo_b = albedo_dm1;
+#if INFO >= 3
+            dsb = 48.0;
+#else
             dsb = 65.0;
+#endif
             uk_base = u_phi + float(seg) * 0.31;
             uc_base = u_cos + float(seg) * 0.27;
             j_sun = fract(u_lobe + 0.37 + float(seg) * 0.29);
             if (seg == 0) {
                 w = dir;
                 seg_w = cloud_albedo * f_tot;
+#if INFO >= 3
+                seg_steps = 9;
+                ds_grow = 1.56;
+#else
                 seg_steps = 7;
                 ds_grow = 1.68;
+#endif
             } else {
                 float phi_u = (seg == 1) ? u_phi : fract(u_phi + 0.5);
                 float cos_u = (seg == 1) ? u_cos : (1.0 - u_cos);
                 w = cloud_pt_sample_hg_u(dir, g_s1, cos_u, phi_u);
                 seg_w = cloud_albedo * (0.5 * rem);
+#if INFO >= 3
+                seg_steps = 7;
+                ds_grow = 1.58;
+#else
                 seg_steps = 5;
                 ds_grow = 1.75;
+#endif
             }
         }
 #if CLOUDS_PT_BOUNCES >= 3
@@ -920,9 +943,15 @@ CloudsResult draw_troposphere_clouds(
 #endif
             seg_dist0 = cur_dist;
             seg_w = thru;
+#if INFO >= 3
+            seg_steps = 8;
+            dsb = 72.0;
+            ds_grow = 1.54;
+#else
             seg_steps = 6;
             dsb = 95.0;
             ds_grow = 1.68;
+#endif
             uk_base = up;
             uc_base = uc;
             j_sun = fract(ul + 0.37);

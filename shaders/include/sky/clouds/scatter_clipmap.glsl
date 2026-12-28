@@ -2,17 +2,17 @@
 #define INCLUDE_SKY_CLOUDS_SCATTER_CLIPMAP
 
 // Two-cascade cloud radiance cache (cloud_scatter.csh <-> troposphere.glsl):
-//   Fine   96x96x24 in cloud_light_a_sampler (10 km, 104.2 m cell):
+//   Fine   128x128x24 in cloud_light_a_sampler (10 km, 78.1 m cell):
 //     z [0..23] field (beam, multi_sun, sky_zen, water)
 //     z [24..47] moment (solar_flux.xyz, sky_flux_y)
 //     z [48..71] sky_h (sky_fwd, sky_back)
 //   Coarse 64x64x16 in bufferObject.5 SSBO (40 km, 625 m cell)
 
-const ivec3 CLOUD_FINE_SIZE = ivec3(96, 96, 24);
+const ivec3 CLOUD_FINE_SIZE = ivec3(128, 128, 24);
 const ivec3 CLOUD_COARSE_SIZE = ivec3(64, 64, 16);
 
 const float CLOUD_FINE_EXTENT = 10000.0;
-const float CLOUD_FINE_CELL = CLOUD_FINE_EXTENT / 96.0; // 104.17 m
+const float CLOUD_FINE_CELL = CLOUD_FINE_EXTENT / 128.0; // 78.125 m
 
 const float CLOUD_COARSE_EXTENT = 40000.0;
 const float CLOUD_COARSE_CELL = CLOUD_COARSE_EXTENT / 64.0; // 625.0 m

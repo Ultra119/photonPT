@@ -1,6 +1,6 @@
 // Two-cascade cloud multiple-scattering solver (prepare1_a..m.csh):
-//   Coarse 64x64x16 : 40 km (625 m cell), saved in bufferObject.5
-//   Fine   96x96x24 : 10 km (104.2 m cell), stored in cloud_light_a_img
+//   Coarse 64x64x16  : 40 km (625 m cell), saved in bufferObject.5
+//   Fine   128x128x24: 10 km (78.1 m cell), stored in cloud_light_a_img
 //   z [0..23] field (beam, multi_sun, sky_zen, water)
 //   z [24..47] moment (solar_flux.xyz, sky_flux_y)
 //   z [48..71] sky_h (sky_fwd, sky_back)
@@ -55,7 +55,7 @@ layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
 const ivec3 workGroups = ivec3(8, 16, 16);
 const ivec3 GRID_SIZE = CLOUD_COARSE_SIZE;
 #else
-const ivec3 workGroups = ivec3(12, 24, 24);
+const ivec3 workGroups = ivec3(16, 32, 24);
 const ivec3 GRID_SIZE = CLOUD_FINE_SIZE;
 #endif
 
