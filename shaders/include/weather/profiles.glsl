@@ -84,36 +84,35 @@ const CloudProfile profile_clear = CloudProfile(
     0.00
 );
 
-// Day 12 anchor: Preserved frequent cellular cumulus profile (P2.3a islands)
-// Distinct popcorn/cellular sky with controlled height (maxHeight 0.68, Cu LUT 0.52)
-// so individual cells form realistic rounded domes instead of narrow 3 km pillars.
+// Day 12 anchor: Scattered wind-stretched fractus-on-steroids — thin semi-flat, elongated
+// ragged bands & trailing shreds transitioning from sweeping clusters into open blue sky.
 const CloudProfile profile_scattered = CloudProfile(
-    vec4(0.24, 0.46, 0.00, 0.52),
-    vec4(3500.0, 2.00, 0.84, 0.72),
-    vec3(   0.0, 0.00, 0.10),
-    vec3(0.20, 0.10, 0.88),
-    vec2(0.06, 0.00),
-    vec4(1.00,  0.00,  0.00, 1.00),
-    vec4(0.68,  0.05,  0.80, 0.52),
+    vec4(0.30, 0.62, 0.30, 0.22),
+    vec4(3500.0, 2.55, 0.24, 0.86),
+    vec3(   0.0, 0.00, 0.78),
+    vec3(0.24, 0.08, 0.80),
+    vec2(0.08, 0.00),
+    vec4(0.42,  0.04, -0.55, 1.00),
+    vec4(0.28,  0.06,  0.46, 0.34),
+    0.04,
+    1.45,
+    vec2(0.00, 0.00),
     0.00,
-    1.15,
-    vec2(0.00, 0.00),
-    1.00,
-    vec2(0.00, 0.00),
+    vec2(0.18, 0.00),
     vec4(0.00, 0.00, 0.00, 0.00),
-    0.00
+    0.90
 );
 
 // Day 13 anchor: Towering convection — broad, monumental convective banks & massifs
-// Wide 3.5 km footprint scale (bank_scale 1.95) ensures tall 2.5 km towers stay wide & majestic.
+// Wide 3.5 km footprint scale (bank_scale 1.95) with strong peak-vs-field height contrast and rich density.
 const CloudProfile profile_towering = CloudProfile(
-    vec4(0.36, 0.64, 0.00, 0.84),
-    vec4(3500.0, 2.20, 0.88, 0.70),
+    vec4(0.32, 0.58, 0.00, 0.84),
+    vec4(3500.0, 3.00, 0.86, 0.70),
     vec3(   0.0, 0.00, 0.48),
-    vec3(0.30, 0.14, 0.78),
+    vec3(0.28, 0.12, 0.78),
     vec2(0.08, 0.00),
-    vec4(0.00,  0.02,  0.25, 0.00),
-    vec4(1.00,  0.18,  0.45, 0.72),
+    vec4(0.00, -0.02,  0.16, 0.00),
+    vec4(1.00,  0.18,  0.46, 0.72),
     0.00,
     1.95,
     vec2(0.00, 0.00),
@@ -123,19 +122,20 @@ const CloudProfile profile_towering = CloudProfile(
     0.00
 );
 
-// Day 14 anchor: Broken stratocumulus — long wind-aligned undulating rolls with crisp breaks
+// Day 14 anchor: Stratocumulus — massive 70+ km continuous rolling overcast deck
+// Broad wind-aligned pillow rolls, deep shaded bellies, bright sunlit creases & rare narrow rifts.
 const CloudProfile profile_stratocumulus = CloudProfile(
-    vec4(0.48, 0.76, 0.48, 0.28),
-    vec4(3500.0, 4.20, 0.62, 0.74),
-    vec3(   0.0, 0.00, 0.72),
-    vec3(0.25, 0.16, 0.45),
-    vec2(0.18, 0.06),
-    vec4(0.00,  0.18, -0.50, 0.00),
-    vec4(0.52,  0.10,  0.40, 0.40),
-    0.10,
-    1.55,
+    vec4(0.80, 0.96, 0.72, 0.24),
+    vec4(3500.0, 3.10, 0.54, 0.64),
+    vec3(   0.0, 0.00, 0.65),
+    vec3(0.20, 0.08, 0.15),
+    vec2(0.10, 0.18),
+    vec4(0.00,  0.44, -0.42, 0.00),
+    vec4(0.54,  0.08,  0.36, 0.42),
+    0.22,
+    1.75,
     vec2(0.00, 0.00),
-    1.00,
+    0.00,
     vec2(0.00, 0.00),
     vec4(0.00, 0.00, 0.00, 0.00),
     0.00
@@ -196,10 +196,10 @@ const CloudProfile profile_storm = CloudProfile(
     0.00
 );
 
-// Day 17 anchor: A3 Cloud Streets — parallel wind-aligned cumulus rows with clean blue lanes
+// Day 17 anchor: A3 Cloud Streets — broad parallel wind-aligned cumulus rows with wide blue lanes
 const CloudProfile profile_streets = CloudProfile(
     vec4(0.24, 0.46, 0.00, 0.48),
-    vec4(3500.0, 2.20, 0.84, 0.74),
+    vec4(3500.0, 2.95, 0.84, 0.72),
     vec3(   0.0, 0.00, 0.78),
     vec3(0.24, 0.10, 0.88),
     vec2(0.08, 0.00),
@@ -310,20 +310,20 @@ const CloudProfile profile_altocumulus = CloudProfile(
     0.00
 );
 
-// Day 23 anchor: Altostratus — clean milky translucent mid-level overcast veil softening direct sun
+// Day 23 anchor: Altostratus — delicate fibrous translucent mid-level veil with altocumulus ripples & sky breaks
 const CloudProfile profile_altostratus = CloudProfile(
     vec4(0.00, 0.00, 0.00, 0.00),
     vec4(3500.0, 0.96, 0.40, 0.66),
     vec3(   0.0, 0.00, 0.00),
-    vec3(0.14, 0.00, 0.25),
-    vec2(0.10, 0.98),
+    vec3(0.28, 0.06, 0.45),
+    vec2(0.30, 0.48),
     vec4(0.00, -0.60, -0.60, 0.00),
     vec4(0.34,  0.08,  0.38, 0.40),
-    0.44,
+    0.20,
     1.55,
     vec2(0.00, 0.00),
     0.00,
-    vec2(0.10, 0.00),
+    vec2(0.22, 0.00),
     vec4(0.00, 0.00, 0.00, 0.00),
     0.00
 );

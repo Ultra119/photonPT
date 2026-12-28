@@ -12,6 +12,31 @@ from viewfinder_benchmark import Viewfinder
 
 def main():
     vf = Viewfinder()
+    if "--edge" in sys.argv:
+        # Fine scan across a distant cloud silhouette edge in colortex9/10/11
+        meta9 = vf.tool("inspect_texture", name="colortex9", samples=64)
+        w9, h9 = int(meta9.get("width", 960)), int(meta9.get("height", 503))
+        meta11 = vf.tool("inspect_texture", name="colortex11", samples=64)
+        w11, h11 = int(meta11.get("width", 1920)), int(meta11.get("height", 1006))
+        x_frac = float(sys.argv[sys.argv.index("--edge") + 1]) if len(sys.argv) > sys.argv.index("--edge") + 1 else 0.36
+        y0 = float(sys.argv[sys.argv.index("--edge") + 2]) if len(sys.argv) > sys.argv.index("--edge") + 2 else 0.45
+        y1 = float(sys.argv[sys.argv.index("--edge") + 3]) if len(sys.argv) > sys.argv.index("--edge") + 3 else 0.62
+        n = 30
+        print(f"=== EDGE PROFILE x={x_frac:.3f} y={y0:.3f}..{y1:.3f} (c9={w9}x{h9}, c11={w11}x{h11}) ===")
+        print("  y_f   | c10_dist(blk) | c11_T | c11_Y  B/R  | c5_RGB (final HDR)      | c5_Y   B/R")
+        for i in range(n + 1):
+            yf = y0 + (y1 - y0) * (i / n)
+            p10 = vf.tool("inspect_texture", name="colortex10", x=int(x_frac * w9), y=int(yf * h9)).get("requestedPixel", {}).get("value", [60000,0])
+            p11 = vf.tool("inspect_texture", name="colortex11", x=int(x_frac * w11), y=int(yf * h11)).get("requestedPixel", {}).get("value", [0,0,0,1])
+            p5 = vf.tool("inspect_texture", name="colortex5", x=int(x_frac * w11), y=int(yf * h11)).get("requestedPixel", {}).get("value", [0,0,0,1])
+            lum11 = 0.2627 * p11[0] + 0.6780 * p11[1] + 0.0593 * p11[2]
+            br11 = p11[2] / max(p11[0], 1e-4)
+            lum5 = 0.2627 * p5[0] + 0.6780 * p5[1] + 0.0593 * p5[2]
+            br5 = p5[2] / max(p5[0], 1e-4)
+            tag = "VOL" if p10[0] < 0 else "UPP"
+            print(f"  {yf:.3f} | {tag} {abs(p10[0]):7.1f} | {p11[3]:5.3f} | {lum11:5.3f} {br11:4.2f} | {p5[0]:6.3f} {p5[1]:6.3f} {p5[2]:6.3f} | {lum5:5.3f} {br5:4.2f}")
+        return
+
     # 1. Check SSBO5 coarse_saved stats (65536 uvec4 starting at offset 64)
     # Sample center slice z=4 (around mid-cloud height)
     z = 4

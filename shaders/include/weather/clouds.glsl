@@ -143,22 +143,19 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx, float day
     } else if (pick < 0.090) {
         sky = profile_altocumulus;
         evolve_convective = false;
-    } else if (pick < 0.310) {
+    } else if (pick < 0.380) {
         sky = blend_profiles(baseline, profile_cumulus, 0.85);
     } else if (pick < 0.470) {
-        sky = profile_towering;
+        sky = profile_scattered;
     } else if (pick < 0.610) {
-        sky = blend_profiles(baseline, profile_stratocumulus, 0.85);
-    } else if (pick < 0.710) {
-        sky = profile_streets;
+        sky = profile_stratocumulus;
+        evolve_convective = false;
     } else if (pick < 0.800) {
         sky = profile_undulatus;
     } else if (pick < 0.840) {
         sky = profile_broken_overcast;
-    } else if (pick < 0.860) {
-        sky = profile_scattered;
     } else if (pick < 0.870) {
-        sky = profile_fractocumulus;
+        sky = profile_scattered;
     } else if (pick < 0.905) {
         sky = profile_isolated_cb;
         evolve_convective = false;
@@ -186,14 +183,14 @@ CloudProfile dry_day_profile(Weather weather, float wave, int day_idx, float day
         sky.high.x = clamp01(sky.high.x + 0.10 * eve_glow);
         sky.mid.x = clamp01(sky.mid.x + 0.06 * eve_glow);
 
-        // Active synoptic fronts build convective congestus, and strong warm-humid fronts
-        // can spawn a rare lone distant Cb incus cell on convective days.
+        // Active synoptic fronts gently deepen cumulus convection without spawning removed towering slabs
         float front_wave = wave + front_frequency_shift * (CLOUDS_FRONT_FREQUENCY - 1.0);
         float front = smoothstep(front_range.x, front_range.y, front_wave)
             * warmth * smoothstep(0.35, 0.68, humidity)
             * smoothstep(0.0, 0.25, CLOUDS_FRONT_FREQUENCY)
             * (0.40 + 0.60 * noon_bell);
-        sky = blend_profiles(sky, profile_towering, 0.42 * front);
+        sky.low.w = clamp01(sky.low.w + 0.18 * front);
+        sky.hzd_shape.x = clamp(sky.hzd_shape.x + 0.10 * front, 0.25, 1.0);
         float cb_front = smoothstep(0.55, 0.96, front);
         sky.towers.y = max(sky.towers.y, 0.52 * cb_front);
         sky.towers.x = max(sky.towers.x, 1800.0 * cb_front);
