@@ -16,7 +16,8 @@ struct CloudsParameters {
     // z: packed org_ice (bank_elong, bank_scale_01, cirrus_uncinus, cirrostratus_veil),
     // w: packed mid_wave (altocumulus, altostratus, streets_a3, undulatus_b2)
     vec4 organization;
-    // x: extinction_coeff, y: detail_type, z: erosion_str, w: detail_slider
+    // x: extinction, y: (detail_type, erosion_str, 0, rain_open),
+    // z: (asperitas, cb_massive, supercell, fractus_boost), w: detail_slider
     vec4 optics;
     // x: cirrus_amount, y: cirrocumulus_amount, z: noctilucent_amount, w: crepuscular_rays_amount
     vec4 high_and_rays;
@@ -43,8 +44,8 @@ vec4 unpack_cloud_morph(float encoded) {
 
 // Decoded HZD NDF controls:
 //   x: footprint [0..1] (0 = connected Perlin, 1 = Perlin-Worley islands)
-//   y: coverage_bias [-0.6..+0.6] (post-gate W2 bias)
-//   z: type_bias [-1.0..+1.0] (W2 NDF topType bias)
+//   y: coverage_bias [-0.6..+0.6] (post-gate bias)
+//   z: type_bias [-1.0..+1.0] (NDF topType bias)
 //   w: scattered_mode [0..1] (0 = HZD_NDF_DEFAULTS, 1 = LAYOUT_PRESETS.scattered)
 vec4 clouds_unpack_hzd_ndf(CloudsParameters p) {
     vec4 u = unpack_cloud_morph(p.organization.x);
@@ -64,5 +65,11 @@ vec4 clouds_unpack_hzd_shape(CloudsParameters p) {
 vec4 clouds_unpack_special(CloudsParameters p) { return unpack_cloud_morph(p.organization.y); }
 vec4 clouds_unpack_org_ice(CloudsParameters p) { return unpack_cloud_morph(p.organization.z); }
 vec4 clouds_unpack_mid_wave(CloudsParameters p) { return unpack_cloud_morph(p.organization.w); }
+
+// optics.y: x=detail_type, y=erosion_str, z=reserved, w=rain_open
+vec4 clouds_unpack_optics_detail(CloudsParameters p) { return unpack_cloud_morph(p.optics.y); }
+
+// optics.z: x=asperitas, y=cb_massive, z=supercell, w=fractus_boost
+vec4 clouds_unpack_morph_3d(CloudsParameters p) { return unpack_cloud_morph(p.optics.z); }
 
 #endif // INCLUDE_SKY_CLOUDS_PARAMETERS

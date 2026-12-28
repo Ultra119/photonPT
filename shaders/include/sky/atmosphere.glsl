@@ -550,6 +550,59 @@ vec3 atmosphere_upper_hemisphere_irradiance(
     }
     return (tau / float(samples)) * sum;
 }
+
+// Three-lobe upper-hemisphere sky radiance aligned to light azimuth (weights sum to 1):
+//   sky_zen (z^2), sky_fwd (solar side), sky_back (anti-solar side).
+void atmosphere_cloud_sky_lobes(
+    vec3 sun_color,
+    vec3 sun_dir,
+    vec3 moon_color,
+    vec3 moon_dir,
+    out vec3 sky_zen,
+    out vec3 sky_fwd,
+    out vec3 sky_back
+) {
+    vec3 active_dir = (sun_dir.y < -0.04) ? moon_dir : sun_dir;
+    float hl = length(active_dir.xz);
+    vec2 light_h = (hl > 1e-4) ? (active_dir.xz / hl) : vec2(1.0, 0.0);
+
+    vec3 sum_z = vec3(0.0);
+    vec3 sum_f = vec3(0.0);
+    vec3 sum_b = vec3(0.0);
+    float wz = 0.0;
+    float wf = 0.0;
+    float wb = 0.0;
+
+    const int samples = 128;
+    const float golden_angle = 2.39996323;
+    for (int i = 0; i < samples; ++i) {
+        float z = (float(i) + 0.5) / float(samples);
+        float a = float(i) * golden_angle;
+        float r = sqrt(max0(1.0 - z * z));
+        vec2 horiz = vec2(cos(a), sin(a));
+        vec3 d = vec3(horiz.x * r, z, horiz.y * r);
+        vec3 L = atmosphere_scattering(
+            d, sun_color, sun_dir, moon_color, moon_dir, false
+        );
+        float w = 0.55 + 0.45 * z;
+        float cos_az = dot(horiz, light_h);
+        float bz = z * z;
+        float bh = 1.0 - bz;
+        float fwd_mask = smoothstep(-0.25, 0.25, cos_az);
+        float bf = bh * fwd_mask;
+        float bb = bh - bf;
+        sum_z += L * (w * bz);
+        sum_f += L * (w * bf);
+        sum_b += L * (w * bb);
+        wz += w * bz;
+        wf += w * bf;
+        wb += w * bb;
+    }
+
+    sky_zen = sum_z / max(wz, 1e-6);
+    sky_fwd = sum_f / max(wf, 1e-6);
+    sky_back = sum_b / max(wb, 1e-6);
+}
 #else
 vec3 atmosphere_scattering(vec3 ray_dir, vec3 light_dir) { return vec3(0.0); }
 #endif

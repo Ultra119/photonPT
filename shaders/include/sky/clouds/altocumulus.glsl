@@ -23,18 +23,27 @@ float clouds_altocumulus_density(vec2 coord, float ac_amt, float as_amt) {
 
     float density_ac = 0.0;
     if (ac_amt > eps) {
-        float patch_mask = smoothstep(0.32, 0.72, macro.z + 0.35 * (ac_amt - 0.35));
+        // Organized drifting altocumulus bands with generous clear-sky windows between sheets
+        float patch_mask = smoothstep(0.42, 0.78, macro.z + 0.22 * (ac_amt - 0.45));
         if (patch_mask > eps) {
-            // Organized wind-normal mackerel wavelets (~600-1200 m cells)
-            vec2 wave_uv = (0.45 * across + 1.35 * along) * 0.000014 + 0.045 * warp;
+            // Cohesive mid-altitude mackerel wavelets (~900-1600 m puffs, calm & organic)
+            vec2 wave_uv = (0.45 * across + 1.25 * along) * 0.000013 + 0.045 * warp;
             vec3 w1 = textureLod(noisetex, wave_uv, 0.0).xyw;
-            vec2 fine_uv = coord * 0.000048 + 0.03 * (w1.xy - vec2(0.5, 0.43));
-            float w2 = textureLod(noisetex, fine_uv, 0.0).w;
+            vec2 cell_uv = (0.70 * across + 1.15 * along) * 0.000032 + 0.028 * (w1.xy - vec2(0.5, 0.43));
+            vec3 w2 = textureLod(noisetex, cell_uv, 0.0).xyw;
+            const mat2 rot41 = mat2(0.7547, -0.6561, 0.6561, 0.7547);
+            vec2 fine_uv = (rot41 * coord) * 0.000052 + 0.016 * (w2.xy - vec2(0.5, 0.43));
+            float w3 = textureLod(noisetex, fine_uv, 0.0).w;
 
-            float cells = 0.62 * w1.z + 0.38 * w2 - 0.12 * abs(w1.x - 0.5);
-            float thresh = mix(0.62, 0.36, ac_amt);
-            density_ac = smoothstep(thresh, thresh + 0.28, cells)
-                * patch_mask * (0.45 + 0.55 * ac_amt);
+            // Favor broad organized wave bands with gentle rounded puff modulation
+            float puffs = 0.52 * w1.z + 0.34 * w2.z + 0.14 * w3;
+            float core_cluster = smoothstep(0.62, 0.90, macro.z) * ac_amt;
+            float seam = abs(w2.x - 0.5) * 0.14 + abs(w2.y - 0.43) * 0.08;
+            float cells = puffs - seam * mix(1.0, 0.45, core_cluster);
+
+            float thresh = mix(0.64, 0.48, ac_amt) - 0.03 * core_cluster;
+            density_ac = smoothstep(thresh, thresh + 0.24, cells)
+                * patch_mask * (0.48 + 0.52 * ac_amt);
         }
     }
 

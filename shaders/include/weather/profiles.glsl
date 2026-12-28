@@ -4,17 +4,20 @@
 // Weather cloud profiles for volumetric troposphere and upper cloud layers.
 //
 // Field layout:
-//   low        : approx_cov_min, approx_cov_max, stratus, tower_strength
-//   body       : base_depth_m, extinction_scale, detail_type, erosion_str
-//   towers     : storm_extra_height_m, anvil, bank_elong
-//   high       : cirrus_coverage, cirrocumulus_coverage, noctilucent_vis
-//   mid        : altocumulus, altostratus
-//   hzd_ndf    : footprint, coverage_bias, type_bias, scattered_mode
-//   hzd_shape  : max_height, height_variation, height_from_cov, table_type_cu
-//   cirrus_veil: cirrostratus veil amount
-//   bank_scale : horizontal macro scale multiplier
-//   custom     : cloud_streets, stratocumulus_undulatus
-//   spatial_mix: mesoscale (~24 km) regional cell blend strength
+//   low          : approx_cov_min, approx_cov_max, stratus, tower_strength
+//   body         : base_depth_m, extinction_scale, detail_type, erosion_str
+//   towers       : storm_extra_height_m, anvil, bank_elong
+//   high         : cirrus_coverage, cirrocumulus_coverage, noctilucent_vis
+//   mid          : altocumulus, altostratus
+//   hzd_ndf      : footprint, coverage_bias, type_bias, scattered_mode
+//   hzd_shape    : max_height, height_variation, height_from_cov, table_type_cu
+//   cirrus_veil  : cirrostratus veil amount
+//   bank_scale   : horizontal macro scale multiplier
+//   custom       : cloud_streets, stratocumulus_undulatus
+//   spatial_mix  : mesoscale regional cell blend strength
+//   high_style   : cirrus_uncinus, rain_open
+//   morph        : asperitas, cb_massive, supercell, reserved
+//   fractus_boost: ragged edge erosion strength
 struct CloudProfile {
     vec4 low;
     vec4 body;
@@ -27,12 +30,15 @@ struct CloudProfile {
     float bank_scale;
     vec2 custom;
     float spatial_mix;
+    vec2 high_style;
+    vec4 morph;
+    float fractus_boost;
 };
 
 // Fair-weather cumulus banks
 const CloudProfile profile_cumulus = CloudProfile(
     vec4(0.28, 0.52, 0.00, 0.56),
-    vec4(3500.0, 1.00, 0.82, 0.72),
+    vec4(3500.0, 3.20, 0.82, 0.72),
     vec3(   0.0, 0.00, 0.60),
     vec3(0.40, 0.12, 0.85),
     vec2(0.10, 0.00),
@@ -41,7 +47,10 @@ const CloudProfile profile_cumulus = CloudProfile(
     0.05,
     1.65,
     vec2(0.00, 0.00),
-    1.00
+    1.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
 );
 
 // Clear sky with trace cirrus
@@ -56,13 +65,16 @@ const CloudProfile profile_clear = CloudProfile(
     0.00,
     1.55,
     vec2(0.00, 0.00),
+    0.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
     0.00
 );
 
 // Scattered cellular cumulus
 const CloudProfile profile_scattered = CloudProfile(
     vec4(0.24, 0.46, 0.00, 0.52),
-    vec4(3500.0, 1.02, 0.84, 0.72),
+    vec4(3500.0, 2.00, 0.84, 0.72),
     vec3(   0.0, 0.00, 0.10),
     vec3(0.20, 0.10, 0.88),
     vec2(0.06, 0.00),
@@ -71,13 +83,16 @@ const CloudProfile profile_scattered = CloudProfile(
     0.00,
     1.15,
     vec2(0.00, 0.00),
-    1.00
+    1.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
 );
 
 // Towering cumulus congestus
 const CloudProfile profile_towering = CloudProfile(
     vec4(0.36, 0.64, 0.00, 0.84),
-    vec4(3500.0, 1.08, 0.88, 0.70),
+    vec4(3500.0, 2.20, 0.88, 0.70),
     vec3(   0.0, 0.00, 0.48),
     vec3(0.30, 0.14, 0.78),
     vec2(0.08, 0.00),
@@ -86,13 +101,16 @@ const CloudProfile profile_towering = CloudProfile(
     0.00,
     1.95,
     vec2(0.00, 0.00),
-    1.00
+    1.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
 );
 
 // Broken stratocumulus rolls
 const CloudProfile profile_stratocumulus = CloudProfile(
     vec4(0.48, 0.76, 0.48, 0.28),
-    vec4(3500.0, 1.02, 0.62, 0.74),
+    vec4(3500.0, 4.20, 0.62, 0.74),
     vec3(   0.0, 0.00, 0.72),
     vec3(0.25, 0.16, 0.45),
     vec2(0.18, 0.06),
@@ -101,13 +119,16 @@ const CloudProfile profile_stratocumulus = CloudProfile(
     0.10,
     1.55,
     vec2(0.00, 0.00),
-    1.00
+    1.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
 );
 
 // Thin broken overcast veil
 const CloudProfile profile_broken_overcast = CloudProfile(
     vec4(0.76, 0.94, 0.82, 0.16),
-    vec4(3500.0, 1.08, 0.42, 0.66),
+    vec4(3500.0, 2.60, 0.42, 0.66),
     vec3(   0.0, 0.00, 0.35),
     vec3(0.55, 0.00, 0.00),
     vec2(0.06, 0.16),
@@ -116,13 +137,16 @@ const CloudProfile profile_broken_overcast = CloudProfile(
     0.50,
     1.55,
     vec2(0.00, 0.00),
-    0.45
+    0.45,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
 );
 
-// Continuous nimbostratus rain / heavy overcast deck
+// Continuous nimbostratus overcast deck
 const CloudProfile profile_overcast = CloudProfile(
     vec4(0.92, 1.00, 0.92, 0.25),
-    vec4(3500.0, 1.15, 0.42, 0.58),
+    vec4(3500.0, 2.80, 0.42, 0.58),
     vec3(   0.0, 0.00, 0.35),
     vec3(0.45, 0.00, 0.00),
     vec2(0.00, 0.22),
@@ -131,13 +155,16 @@ const CloudProfile profile_overcast = CloudProfile(
     0.65,
     1.55,
     vec2(0.00, 0.00),
+    0.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
     0.00
 );
 
-// Thunderstorm / cumulonimbus with downwind anvil
+// Storm cumulonimbus with anvil
 const CloudProfile profile_storm = CloudProfile(
     vec4(0.68, 0.98, 0.50, 0.95),
-    vec4(3500.0, 1.18, 0.84, 0.70),
+    vec4(3500.0, 1.35, 0.84, 0.70),
     vec3(2000.0, 1.00, 0.35),
     vec3(0.00, 0.00, 0.00),
     vec2(0.00, 0.00),
@@ -146,13 +173,16 @@ const CloudProfile profile_storm = CloudProfile(
     0.00,
     1.50,
     vec2(0.00, 0.00),
+    0.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
     0.00
 );
 
-// Wind-aligned cloud streets
+// Parallel cloud streets
 const CloudProfile profile_streets = CloudProfile(
     vec4(0.24, 0.46, 0.00, 0.48),
-    vec4(3500.0, 1.02, 0.84, 0.74),
+    vec4(3500.0, 2.20, 0.84, 0.74),
     vec3(   0.0, 0.00, 0.78),
     vec3(0.24, 0.10, 0.88),
     vec2(0.08, 0.00),
@@ -161,13 +191,16 @@ const CloudProfile profile_streets = CloudProfile(
     0.00,
     1.50,
     vec2(1.00, 0.00),
-    1.00
+    1.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
 );
 
-// Transverse stratocumulus undulatus rolls
+// Stratocumulus undulatus rolls
 const CloudProfile profile_undulatus = CloudProfile(
     vec4(0.46, 0.74, 0.58, 0.24),
-    vec4(3500.0, 1.04, 0.58, 0.72),
+    vec4(3500.0, 4.00, 0.58, 0.72),
     vec3(   0.0, 0.00, 0.35),
     vec3(0.28, 0.18, 0.50),
     vec2(0.24, 0.08),
@@ -176,10 +209,13 @@ const CloudProfile profile_undulatus = CloudProfile(
     0.12,
     1.45,
     vec2(0.00, 1.00),
-    1.00
+    1.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
 );
 
-// Upper layers only (cirrus, cirrocumulus, altocumulus)
+// Upper layers only
 const CloudProfile profile_upper_only = CloudProfile(
     vec4(0.00, 0.00, 0.00, 0.00),
     vec4(3500.0, 0.96, 0.74, 0.76),
@@ -191,13 +227,16 @@ const CloudProfile profile_upper_only = CloudProfile(
     0.08,
     1.55,
     vec2(0.00, 0.00),
+    0.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
     0.00
 );
 
-// Mixed mesoscale sky profile
+// Multi-zone mixed sky
 const CloudProfile profile_multizone = CloudProfile(
     vec4(0.28, 0.54, 0.10, 0.58),
-    vec4(3500.0, 1.02, 0.82, 0.72),
+    vec4(3500.0, 3.20, 0.82, 0.72),
     vec3(   0.0, 0.00, 0.55),
     vec3(0.32, 0.16, 0.85),
     vec2(0.18, 0.04),
@@ -206,10 +245,194 @@ const CloudProfile profile_multizone = CloudProfile(
     0.05,
     1.60,
     vec2(0.00, 0.00),
+    1.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
+);
+
+// Cirrostratus veil with 22-deg halo
+const CloudProfile profile_cirrostratus = CloudProfile(
+    vec4(0.00, 0.00, 0.00, 0.00),
+    vec4(3500.0, 0.96, 0.68, 0.72),
+    vec3(   0.0, 0.00, 0.00),
+    vec3(0.50, 0.10, 0.75),
+    vec2(0.08, 0.16),
+    vec4(0.00, -0.60,  0.00, 0.00),
+    vec4(0.42,  0.08,  0.40, 0.40),
+    0.94,
+    1.55,
+    vec2(0.00, 0.00),
+    0.00,
+    vec2(0.35, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
+);
+
+// Altocumulus
+const CloudProfile profile_altocumulus = CloudProfile(
+    vec4(0.00, 0.00, 0.00, 0.00),
+    vec4(3500.0, 0.96, 0.72, 0.74),
+    vec3(   0.0, 0.00, 0.00),
+    vec3(0.10, 0.00, 0.85),
+    vec2(0.92, 0.00),
+    vec4(0.00, -0.60,  0.00, 0.00),
+    vec4(0.42,  0.08,  0.42, 0.42),
+    0.00,
+    1.55,
+    vec2(0.00, 0.00),
+    0.00,
+    vec2(0.18, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
+);
+
+// Altostratus veil
+const CloudProfile profile_altostratus = CloudProfile(
+    vec4(0.00, 0.00, 0.00, 0.00),
+    vec4(3500.0, 0.96, 0.40, 0.66),
+    vec3(   0.0, 0.00, 0.00),
+    vec3(0.14, 0.00, 0.25),
+    vec2(0.10, 0.98),
+    vec4(0.00, -0.60, -0.60, 0.00),
+    vec4(0.34,  0.08,  0.38, 0.40),
+    0.44,
+    1.55,
+    vec2(0.00, 0.00),
+    0.00,
+    vec2(0.10, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
+);
+
+// Fractocumulus
+const CloudProfile profile_fractocumulus = CloudProfile(
+    vec4(0.16, 0.42, 0.00, 0.28),
+    vec4(3500.0, 1.60, 0.16, 0.96),
+    vec3(   0.0, 0.00, 0.56),
+    vec3(0.20, 0.12, 0.92),
+    vec2(0.08, 0.00),
+    vec4(0.92,  0.00, -0.22, 0.75),
+    vec4(0.42,  0.14,  0.58, 0.40),
+    0.00,
+    1.05,
+    vec2(0.00, 0.00),
+    0.90,
+    vec2(0.24, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
     1.00
 );
 
-// Regional climate anchors (BIOME_WEATHER_VARIATION)
+// Low uniform stratus
+const CloudProfile profile_stratus = CloudProfile(
+    vec4(0.94, 1.00, 0.98, 0.08),
+    vec4(3500.0, 2.90, 0.18, 0.48),
+    vec3(   0.0, 0.00, 0.35),
+    vec3(0.04, 0.00, 0.10),
+    vec2(0.00, 0.18),
+    vec4(0.00,  0.60, -0.38, 0.00),
+    vec4(0.56,  0.05,  0.26, 0.42),
+    0.25,
+    1.65,
+    vec2(0.00, 0.00),
+    0.00,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
+);
+
+// Undulatus asperitas
+const CloudProfile profile_asperitas = CloudProfile(
+    vec4(0.92, 1.00, 0.86, 0.22),
+    vec4(3500.0, 2.80, 0.24, 0.52),
+    vec3(   0.0, 0.00, 0.55),
+    vec3(0.04, 0.00, 0.10),
+    vec2(0.00, 0.16),
+    vec4(0.00,  0.60, -0.26, 0.00),
+    vec4(0.76,  0.06,  0.24, 0.44),
+    0.15,
+    1.65,
+    vec2(0.00, 0.00),
+    0.00,
+    vec2(0.00, 0.00),
+    vec4(1.00, 0.00, 0.00, 0.00),
+    0.00
+);
+
+// Isolated cumulonimbus incus
+const CloudProfile profile_isolated_cb = CloudProfile(
+    vec4(0.24, 0.48, 0.00, 0.54),
+    vec4(3500.0, 3.10, 0.88, 0.72),
+    vec3(2200.0, 0.86, 0.45),
+    vec3(0.22, 0.06, 0.75),
+    vec2(0.06, 0.00),
+    vec4(0.00, -0.02,  0.08, 0.00),
+    vec4(0.62,  0.14,  0.46, 0.52),
+    0.00,
+    1.50,
+    vec2(0.00, 0.00),
+    0.85,
+    vec2(0.35, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
+);
+
+// Wide cumulonimbus massif
+const CloudProfile profile_cumulonimbus = CloudProfile(
+    vec4(0.20, 0.44, 0.00, 0.50),
+    vec4(3500.0, 3.20, 0.84, 0.72),
+    vec3(2300.0, 0.96, 0.42),
+    vec3(0.14, 0.00, 0.60),
+    vec2(0.04, 0.00),
+    vec4(0.00, -0.06,  0.05, 0.00),
+    vec4(0.54,  0.12,  0.46, 0.50),
+    0.00,
+    1.45,
+    vec2(0.00, 0.00),
+    0.85,
+    vec2(0.15, 0.00),
+    vec4(0.00, 1.00, 0.00, 0.00),
+    0.00
+);
+
+// Broken convective showers
+const CloudProfile profile_showers = CloudProfile(
+    vec4(0.50, 0.82, 0.34, 0.68),
+    vec4(3500.0, 2.40, 0.78, 0.76),
+    vec3(   0.0, 0.00, 0.45),
+    vec3(0.10, 0.08, 0.20),
+    vec2(0.10, 0.08),
+    vec4(0.30,  0.14, -0.05, 0.00),
+    vec4(0.76,  0.16,  0.44, 0.58),
+    0.06,
+    1.50,
+    vec2(0.00, 0.00),
+    0.45,
+    vec2(0.00, 1.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.65
+);
+
+// Supercell — giant terraced rotating mothership mesocyclone (<=75% sky from center)
+const CloudProfile profile_supercell = CloudProfile(
+    vec4(0.18, 0.44, 0.24, 0.98),
+    vec4(3500.0, 1.80, 0.82, 0.64),
+    vec3(2400.0, 1.00, 0.30),
+    vec3(0.06, 0.00, 0.00),
+    vec2(0.00, 0.14),
+    vec4(0.00, -0.24,  0.15, 0.00),
+    vec4(0.58,  0.10,  0.44, 0.56),
+    0.00,
+    1.50,
+    vec2(0.00, 0.00),
+    0.00,
+    vec2(0.00, 1.00),
+    vec4(0.00, 0.00, 1.00, 0.00),
+    0.00
+);
+
+// Regional climate profiles (BIOME_WEATHER_VARIATION)
+
 const float cloud_region_frequency = 0.000012;
 const vec2 region_dry_range = vec2(0.26, 0.44);
 const vec2 region_cold_range = vec2(0.17, 0.36);
@@ -217,7 +440,7 @@ const float region_coverage_limit = 0.14;
 
 const CloudProfile profile_arid = CloudProfile(
     vec4(0.12, 0.30, 0.05, 0.30),
-    vec4(3500.0, 0.94, 0.64, 0.82),
+    vec4(3500.0, 2.20, 0.64, 0.82),
     vec3(   0.0, 0.00, 0.40),
     vec3(0.12, 0.10, 0.40),
     vec2(0.00, 0.00),
@@ -226,12 +449,15 @@ const CloudProfile profile_arid = CloudProfile(
     0.00,
     1.45,
     vec2(0.00, 0.00),
-    0.85
+    0.85,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
 );
 
 const CloudProfile profile_snow = CloudProfile(
     vec4(0.76, 0.96, 0.88, 0.15),
-    vec4(3500.0, 1.02, 0.38, 0.68),
+    vec4(3500.0, 2.40, 0.38, 0.68),
     vec3(   0.0, 0.00, 0.30),
     vec3(0.30, 0.00, 0.00),
     vec2(0.00, 0.15),
@@ -240,7 +466,10 @@ const CloudProfile profile_snow = CloudProfile(
     0.35,
     1.40,
     vec2(0.00, 0.00),
-    0.25
+    0.25,
+    vec2(0.00, 0.00),
+    vec4(0.00, 0.00, 0.00, 0.00),
+    0.00
 );
 
 // Smooth automatic weather thresholds

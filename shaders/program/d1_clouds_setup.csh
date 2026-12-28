@@ -1,5 +1,3 @@
-// Per-frame lighting and weather setup for d1_clouds.csh (written to bufferObject.5).
-
 #include "/include/global.glsl"
 
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
@@ -83,22 +81,16 @@ void main() {
         moon_dir
     );
 
-    vec3 cloud_sky_radiance;
-    {
-        vec3 sum = vec3(0.0);
-        float wsum = 0.0;
-        const int N = 128;
-        for (int i = 0; i < N; ++i) {
-            float z = (float(i) + 0.5) / float(N);
-            float a = float(i) * 2.39996323;
-            vec3 d = vec3(vec2(cos(a), sin(a)) * sqrt(max(0.0, 1.0 - z * z)), z).xzy;
-            vec3 L = atmosphere_scattering(d, clear_sun_color, sun_dir, clear_moon_color, moon_dir, false);
-            float w = 0.32 + 0.68 * z;
-            sum += L * w;
-            wsum += w;
-        }
-        cloud_sky_radiance = sum / wsum;
-    }
+    vec3 cloud_sky_zenith, cloud_sky_fwd, cloud_sky_back;
+    atmosphere_cloud_sky_lobes(
+        clear_sun_color,
+        sun_dir,
+        clear_moon_color,
+        moon_dir,
+        cloud_sky_zenith,
+        cloud_sky_fwd,
+        cloud_sky_back
+    );
 
     float cloud_light_scale = get_overcast_cloud_light_scale(overcast);
     vec3 sun_color = clear_sun_color * cloud_light_scale;
@@ -107,15 +99,22 @@ void main() {
     float aurora_amount = get_aurora_amount();
     mat2x3 aurora_colors = get_aurora_colors();
 
-    sky_color += aurora_amount * AURORA_CLOUD_LIGHTING
+    vec3 aurora_sky = aurora_amount * AURORA_CLOUD_LIGHTING
         * mix(aurora_colors[0], aurora_colors[1], 0.25);
+    sky_color += aurora_sky;
+    vec3 aurora_rad = aurora_sky * rcp(tau);
+    cloud_sky_zenith += aurora_rad;
+    cloud_sky_fwd    += aurora_rad;
+    cloud_sky_back   += aurora_rad;
 
-    cloud_d1_sun       = vec4(sun_color, aurora_amount);
-    cloud_d1_moon      = vec4(moon_color, 0.0);
-    cloud_d1_sky       = vec4(sky_color, 0.0);
-    cloud_d1_cloud_sky = vec4(cloud_sky_radiance, 0.0);
-    cloud_d1_aurora0   = vec4(aurora_colors[0], 0.0);
-    cloud_d1_aurora1   = vec4(aurora_colors[1], 0.0);
+    cloud_d1_sun            = vec4(sun_color, aurora_amount);
+    cloud_d1_moon           = vec4(moon_color, 0.0);
+    cloud_d1_sky            = vec4(sky_color, 0.0);
+    cloud_d1_cloud_sky_zen  = vec4(cloud_sky_zenith, 0.0);
+    cloud_d1_cloud_sky_fwd  = vec4(cloud_sky_fwd, 0.0);
+    cloud_d1_cloud_sky_back = vec4(cloud_sky_back, 0.0);
+    cloud_d1_aurora0        = vec4(aurora_colors[0], 0.0);
+    cloud_d1_aurora1        = vec4(aurora_colors[1], 0.0);
     cloud_d1_geom      = clouds_params.geometry;
     cloud_d1_low       = clouds_params.low_shape;
     cloud_d1_conv      = clouds_params.convection;

@@ -1,8 +1,11 @@
 #if !defined INCLUDE_SKY_CLOUDS_TROPOSPHERE
 #define INCLUDE_SKY_CLOUDS_TROPOSPHERE
 
-// Physically based volumetric tropospheric cloud renderer using a two-cascade
-// multiple-scattering clipmap and conservative empty-space skipping.
+// Physically based volumetric cloud renderer:
+//   - Transport & multiple scattering: calibrated two-cascade solver
+//     (8 km fine 128x128x28 + 28 km coarse 64x64x16 SSBO + analytic horizon)
+//   - Shape & up-rez: exact Nubis, Cubed (pmndrs/clouds + VoxelCloudSampler.cg)
+//     with conservative analytical empty-space skipping and crisp near-surface sun taps.
 
 #include "/include/lighting/cloud_shadow_projection.glsl"
 #include "/include/sky/clouds/common.glsl"
@@ -14,6 +17,8 @@ const float cloud_albedo = 0.9999;
 const vec3 cloud_ground_albedo = vec3(0.19, 0.20, 0.17);
 const float cloud_skin_step = 28.0;
 const float cloud_deep_growth = 1.65;
+// Similarity scale matching cloud_scatter.csh (SCATTER_G = 0.60).
+const float cloud_scatter_transport_scale = 0.27425;
 
 // Low-VGPR 8-tap clamped trilinear fetch from packed 96x96x24 fine light volume inside 128x128x56
 // (Iris creates custom image.* samplers with GL_NEAREST).
@@ -46,6 +51,7 @@ void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux) {
         f.y
     );
     field = mix(s0, s1, f.z);
+    // Skip 8 moment 3D texelFetches on empty light-volume voxels (100% lossless)
     if (field.a <= 1e-5) {
         flux = vec4(0.0);
         return;
@@ -73,21 +79,27 @@ void sample_fine_light_volume(vec3 uv, out vec4 field, out vec4 flux) {
 #endif
 }
 
-// Multi-order scattering fallback beyond the 48 km coarse clipmap and on thin edges.
+// Directional physical multi-order scattering fallback beyond the 48 km coarse clipmap or on billow edges.
+// Includes forward-peaked low-order Mie phase (matches PT both facing-sun and away-from-sun horizons)
+// plus conservative top-down vertical diffusion so distant backlit clouds never collapse to dark blotches.
 vec2 cloud_horizon_incident_fallback(float local_h, float h_m, float scatter_depth_m, vec3 light, vec3 dir, float sun_tau) {
     float lh = clamp01(local_h);
     float hf = clamp(h_m / max(scatter_depth_m, 1.0), 0.0, 1.0);
     float h_eff = mix(lh, max(lh, hf), 0.25);
-    float sky_fb = mix(0.40, 0.93, pow(h_eff, 0.58));
+    // Match Coarse LV sky_prob (~0.58-0.68 on cumulus) so distant clouds keep warm ground bounce
+    // instead of saturating into dark blue zenith sky.
+    float sky_fb = mix(0.48, 0.88, pow(h_eff, 0.68));
 
     float cos_t = dot(dir, light);
-    const float g = 0.34;
-    float ms_phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.08), 1.5);
-    float tau_sim = sun_tau * 0.1567;
-    float low_ord = exp(-0.65 * tau_sim) * ms_phase;
-    float high_ord = 0.55 * exp(-0.22 * tau_sim) + 0.45 * mix(0.46, 0.90, pow(h_eff, 0.65));
-    float sun_elev = mix(0.54, 0.92, pow(max0(light.y), 0.55));
-    float multi_fb = 0.82 * mix(0.50, 0.96, h_eff) * (0.40 * low_ord + 0.60 * high_ord) * sun_elev;
+    const float g = 0.45;
+    float ms_phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cos_t, 0.10), 1.5);
+    float tau_sim = sun_tau * (cloud_scatter_transport_scale * 0.80);
+    float low_ord = exp(-0.46 * tau_sim) * ms_phase;
+    float high_ord = 0.36 * exp(-0.16 * tau_sim) + 0.64 * mix(0.52, 0.96, pow(h_eff, 0.55));
+    float mu_s = max0(light.y);
+    float sun_elev = mix(0.54, 1.34, pow(mu_s, 0.72));
+    float fwd_mix = mix(0.48, 0.20, smoothstep(0.08, 0.55, mu_s));
+    float multi_fb = 1.28 * mix(0.58, 1.00, pow(h_eff, 0.75)) * mix(high_ord, low_ord, fwd_mix) * sun_elev;
     return vec2(multi_fb, sky_fb);
 }
 
@@ -115,23 +127,36 @@ float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float vi
     float depth_max = troposphere_scatter_depth();
     float extinction = troposphere_extinction();
     float height = troposphere_height(pos);
-    float vertical = dir.y >= 0.0 ? max(depth_max - height, 0.0) : height;
+    // Local solar elevation on curved Earth.
+    vec3 planet_pos = pos + vec3(0.0, troposphere_bottom(), 0.0);
+    float mu_local = dot(planet_pos, dir) * inversesqrt(dot(planet_pos, planet_pos));
+    float vertical = mu_local >= 0.0 ? max(depth_max - height, 0.0) : height;
     if (vertical <= 1.0) return 0.0;
-    // Two-zone solar optical depth: 0..5.2 km 3D march, 5.2..20 km 2D macro taps at low sun.
-    float low_sun = 1.0 - smoothstep(0.04, 0.32, abs(dir.y));
-    float total_limit = min(vertical / max(abs(dir.y), 0.01), mix(5200.0, 20000.0, low_sun));
+    // Two-zone anti-aliased solar optical depth (matches 080b90d/80105bc quality):
+    //   0 .. 5.2 km: crisp 3D march (max ds ~ 1.3 km, zero multi-km 3D point-sampling noise)
+    //   5.2 .. 20 km (low sun only): 2-3 smooth 2D colortex8 macro taps (0 3D texture fetches)
+    float low_sun = 1.0 - smoothstep(0.04, 0.32, abs(mu_local));
+    float total_limit = min(vertical / max(abs(mu_local), 0.01), mix(5200.0, 20000.0, low_sun));
     float near_limit = min(total_limit, 5200.0);
     float ds = near_limit * init_k;
     float t = 0.0;
     float depth = 0.0;
-    float j_w = 1.0;
+    // Zero out random step jitter on far (>18..34 km) 4-tap clouds so tiny distant horizon puffs
+    // stay smooth and clean instead of sparkling with 1-spp 4-tap Worley noise.
+    float far_sun = smoothstep(18000.0, 34000.0, cam_dist);
+    float j_w = mix(1.0, 0.0, far_sun);
     float inv_ext = 1.0 / max(extinction, 1e-4);
     float max_depth = ((cam_dist < 20000.0) ? 6.5 : 8.5) * inv_ext;
 
     for (int i = 0; i < count && depth < max_depth; ++i) {
         float dist = t + ds * mix(0.5, jitter, j_w);
         vec3 p = pos + dir * dist;
-        float tap_dist = (i == 0 && cam_dist < 9000.0 && view_trans >= 0.30) ? (cam_dist + dist) : 0.0;
+        // First near-surface tap uses crisp Nubis^3 erosion (Nubis^3 s113) without
+        // tricubic//fractus overhead; deeper/far taps pass -(cam_dist + dist) so
+        // detail_mode=0 applies matched Nyquist far-LOD band-limiting on distant clouds.
+        float tap_dist = (i == 0 && cam_dist < 9000.0 && view_trans >= 0.30)
+            ? (cam_dist + dist)
+            : -(cam_dist + dist);
         depth += ds * sample_cloud_sun_density_cached(p, tap_dist, zone_hft, cb_cache);
         t += ds;
         ds *= growth;
@@ -152,7 +177,9 @@ float cloud_sun_depth(vec3 pos, vec3 dir, float jitter, float cam_dist, float vi
 }
 
 vec3 cloud_ground_radiance(vec2 xz, vec3 light, vec3 irradiance) {
-    float visibility = 0.65;
+    float overcast = clouds_overcast_factor();
+    float base_vis = mix(0.65, 0.18, overcast);
+    float visibility = base_vis;
 #if defined CLOUD_SHADOWS && !defined PROGRAM_PREPARE1
     if (light.y > 0.025) {
         vec3 ground = vec3(xz.x, 0.0, xz.y) / CLOUDS_SCALE;
@@ -172,17 +199,17 @@ vec3 cloud_ground_radiance(vec2 xz, vec3 light, vec3 irradiance) {
                 }
             }
         }
-        float local_vis = wsum > 1e-4 ? (sum / wsum) : 0.65;
-        visibility = mix(0.65, local_vis, clamp01(wsum * 0.25));
+        float local_vis = wsum > 1e-4 ? (sum / wsum) : base_vis;
+        visibility = mix(base_vis, local_vis, clamp01(wsum * 0.25));
     }
 #endif
-    float overcast = clouds_overcast_factor();
     vec3 direct_ground = irradiance * max0(light.y) * visibility;
     vec3 sky_ground = 0.5 * sky_color * mix(1.0, 0.42, overcast);
     return (cloud_ground_albedo / pi) * (sky_ground + direct_ground);
 }
 
-vec3 cloud_source_weights(
+vec4 cloud_source_weights(
+    float sigma_t_local,
     vec3 pos,
     vec3 light,
     float phase,
@@ -196,7 +223,8 @@ vec3 cloud_source_weights(
     vec2 fine_origin,
     vec2 coarse_origin,
     float scatter_depth_m,
-    float z_pow
+    float z_pow,
+    float view_solar_side
 ) {
     bool is_fractus = local_h < 0.0;
     float lh = abs(local_h);
@@ -205,9 +233,10 @@ vec3 cloud_source_weights(
     vec3 lit_pos = is_fractus ? (pos + vec3(0.0, 180.0, 0.0)) : pos;
     float h = troposphere_height(lit_pos);
 
-    // Sample the two-cascade light volume FIRST and immediately reduce to 4 live floats
-    // (lv_inc, lv_w, lv_beam) so ff/fm/cf/cm are 100% dead before cloud_sun_depth!
+    // Sample the two-cascade light volume FIRST and immediately reduce to 5 live floats
+    // (lv_inc, lv_sun_d, lv_w, lv_beam) so ff/fm/cf/cm are 100% dead before cloud_sun_depth
     vec2 lv_inc = vec2(0.0);
+    float lv_sun_d = 0.0;
     float lv_w = 0.0;
     float lv_beam = 1.0;
     bool in_fine_lv = false;
@@ -219,26 +248,29 @@ vec3 cloud_source_weights(
     float f_edge = max(abs(fuv.x - 0.5), abs(fuv.y - 0.5));
 
     vec2 inc_f = vec2(0.0);
+    float sd_f = 0.0;
     float wf = 0.0;
     float bf = 1.0;
     if (f_edge < 0.48) {
         vec4 ff, fm;
         sample_fine_light_volume(vec3(fuv, uz), ff, fm);
-        if (ff.a < 0.004) {
+        if (ff.a < 0.0025) {
             vec4 ffu, fmu;
             sample_fine_light_volume(vec3(fuv, min(uz + 2.0 / float(CLOUD_FINE_SIZE.z), 1.0)), ffu, fmu);
             if (ffu.a > ff.a) { ff = ffu; fm = fmu; }
         }
         if (ff.a > 1e-5) {
-            vec2 ang = vec2(dot(dir.xzy, fm.xyz), dir.y * fm.w);
-            vec2 raw = (ff.yz + ang) / ff.a;
-            inc_f = vec2(max0(raw.x), clamp01(raw.y));
+            float inv_a = 1.0 / ff.a;
+            sd_f = dot(dir.xzy, fm.xyz) * inv_a;
+            float sky_l1 = (dir.y >= 0.0) ? 2.80 : 0.25;
+            inc_f = vec2(max0(ff.y * inv_a), clamp01((ff.z + dir.y * fm.w * sky_l1) * inv_a));
             wf = smoothstep(0.0, 0.005, ff.a);
-            bf = clamp01(ff.x / ff.a);
+            bf = clamp01(ff.x * inv_a);
         }
     }
     if (f_edge <= 0.42) {
         lv_inc = inc_f;
+        lv_sun_d = sd_f;
         lv_w = wf;
         lv_beam = bf;
         in_fine_lv = true;
@@ -246,67 +278,118 @@ vec3 cloud_source_weights(
         vec2 cuv = (world_xz - coarse_origin) / CLOUD_COARSE_EXTENT + 0.5;
         float c_edge = max(abs(cuv.x - 0.5), abs(cuv.y - 0.5));
         vec2 inc_c = vec2(0.0);
+        float sd_c = 0.0;
         float wc = 0.0;
         float bc = 1.0;
         if (c_edge < 0.48) {
             vec4 cf, cm;
             sample_coarse_ssbo_trilinear(vec3(cuv, uz), cf, cm);
-            if (cf.a < 0.004) {
+            if (cf.a < 0.0025) {
                 vec4 cfu, cmu;
                 sample_coarse_ssbo_bilinear(vec3(cuv, min(uz + 1.5 / 16.0, 1.0)), cfu, cmu);
                 if (cfu.a > cf.a) { cf = cfu; cm = cmu; }
             }
             if (cf.a > 1e-5) {
-                vec2 ang = vec2(dot(dir.xzy, cm.xyz), dir.y * cm.w);
-                vec2 raw = (cf.yz + ang) / cf.a;
-                inc_c = vec2(max0(raw.x), clamp01(raw.y));
+                float inv_a = 1.0 / cf.a;
+                sd_c = dot(dir.xzy, cm.xyz) * inv_a;
+                float sky_l1 = (dir.y >= 0.0) ? 2.80 : 0.25;
+                inc_c = vec2(max0(cf.y * inv_a), clamp01((cf.z + dir.y * cm.w * sky_l1) * inv_a));
                 wc = smoothstep(0.0, 0.005, cf.a) * (1.0 - smoothstep(0.42, 0.48, c_edge));
-                bc = clamp01(cf.x / cf.a);
+                bc = clamp01(cf.x * inv_a);
             }
         }
         if (f_edge < 0.48) {
             float t_fc = smoothstep(0.42, 0.48, f_edge);
             lv_inc = mix(inc_f, inc_c, t_fc);
+            lv_sun_d = mix(sd_f, sd_c, t_fc);
             lv_w = mix(wf, wc, t_fc);
             lv_beam = mix(bf, bc, t_fc);
         } else {
             lv_inc = inc_c;
+            lv_sun_d = sd_c;
             lv_w = wc;
             lv_beam = bc;
         }
     }
 #endif
 
-    // Reuse fine solar beam inside the fine cascade; d0_sky_map reuses across the full volume.
+    // Reuse precomputed fine solar beam ONLY inside the high-res fine cascade (never coarse
+    // on primary view, which can bleed sun through backlit storm rims); d0_sky_map (192x108)
+    // safely reuses lv_beam across the full 40 km volume.
     float sun_tau;
 #if defined PROGRAM_DEFERRED0
     if (lv_w > 0.85) {
-        sun_tau = -log(max(lv_beam, 1e-4)) * (1.0 / 0.1567);
+        sun_tau = -log(max(lv_beam, 1e-4)) * (1.0 / cloud_scatter_transport_scale);
     } else {
         sun_tau = cloud_sun_depth(lit_pos, light, jitter, cam_dist, view_trans, zone_hft, cb_cache);
     }
 #else
     if (in_fine_lv && lv_w > 0.98 && (lv_beam < 0.22 || view_trans < 0.32)) {
-        sun_tau = -log(max(lv_beam, 1e-4)) * (1.0 / 0.1567);
+        sun_tau = -log(max(lv_beam, 1e-4)) * (1.0 / cloud_scatter_transport_scale);
     } else {
         sun_tau = cloud_sun_depth(lit_pos, light, jitter, cam_dist, view_trans, zone_hft, cb_cache);
     }
 #endif
 
-    vec2 incident = (lv_w > 0.995)
-        ? lv_inc
-        : mix(cloud_horizon_incident_fallback(lh, h, scatter_depth_m, light, dir, sun_tau), lv_inc, lv_w);
+    float far_soft = smoothstep(22000.0, 56000.0, cam_dist);
+    // On coarse 4-tap distant sun marches (>22 km), the first tap starts ~220 m away and skips
+    // local skin self-occlusion; include local optical thickness so distant clouds stay calm.
+    float sun_tau_dir = sun_tau + far_soft * sigma_t_local * 125.0;
 
-    float direct = phase * exp(-sun_tau);
-    float multi = incident.x * isotropic_phase;
+    float cos_vl = dot(dir, light);
+    float overcast = clouds_overcast_factor();
+    // On broken backlit clouds, preserve crisp forward L1 anisotropy on rims & medium clouds
+    // (sun_tau <= 2.5) and isotropize smoothly inside deeply occluded cores (sun_tau -> 8.5)
+    // to stop coarse-voxel forward bleed without touching overcast/storm downward slab flux.
+    float backlit_iso = (1.0 - overcast) * smoothstep(0.15, 0.70, cos_vl);
+    float core_occ = smoothstep(2.5, 8.5, sun_tau);
+    float sun_l1_fwd = mix(1.15, mix(1.22, 0.25, core_occ), backlit_iso);
+    float sun_l1 = (lv_sun_d >= 0.0) ? sun_l1_fwd : 0.35;
+    lv_inc.x = max0(lv_inc.x + lv_sun_d * sun_l1);
+
+    vec2 fb_raw = cloud_horizon_incident_fallback(lh, h, scatter_depth_m, light, dir, sun_tau);
+    // Gate fallback multiple scattering ONLY on truly tenuous translucent wisps (sigma_t < 0.002),
+    // never cutting opaque distant clouds or coarse-LV shell edges.
+    float thin_gate = mix(0.35, 1.0, 1.0 - exp(-sigma_t_local * 450.0));
+    vec2 fb = vec2(fb_raw.x * thin_gate, fb_raw.y);
+    vec2 incident = (lv_w > 0.995) ? lv_inc : mix(fb, lv_inc, lv_w);
+
+    float direct = phase * exp(-sun_tau_dir) * mix(1.0, 0.74, far_soft);
+    // Physical 3-order local scattering around the sunlit skin:
+    //   - Back/side sunlit walls (cos_vl < 0): density-gated sub-surface reflection (bounces 2..8)
+    //   - Forward backlit aureole (10..30 deg around sun, sun_tau ~ 0.5..4): Order-2 HG(0.76) lobe
+    //     that restores crisp backlit volume while decaying cleanly inside shadowed cloud cores.
+    float wall_mass = 1.0 - exp(-sigma_t_local * 26.0);
+    float back_w = smoothstep(0.35, -0.85, cos_vl);
+    float skin_k = mix(0.95, 0.55, far_soft);
+    float local_ms = mix(2.35, 0.80, far_soft) * back_w * wall_mass * exp(-skin_k * sun_tau_dir);
+    float oct2_tau = exp(-0.50 * sun_tau_dir) * (1.0 - exp(-1.25 * sun_tau_dir));
+    float oct2_ph = henyey_greenstein_phase_safe(cos_vl, 0.76);
+    float oct2_fwd = mix(0.85, 0.55, far_soft) * oct2_ph * oct2_tau * smoothstep(0.30, 0.80, cos_vl);
+    float multi = (0.90 * incident.x + local_ms) * isotropic_phase + oct2_fwd;
     float sky = incident.y;
-    return vec3(direct + multi, sky, 1.0 - sky);
+
+    // Partition upper-sky ambient across (zenith, solar-horizon, anti-solar-horizon)
+    // with exact conservation (w_zen + w_fwd + w_back == 1):
+    //   - Occluded/overcast interiors funnel escaping paths upward to the zenith cap
+    //   - Forward-looking view rays toward the solar azimuth escape into solar-side horizon sky,
+    //     attenuated in occluded backlit cores so shadowed bellies stay naturally cool.
+    float light_above = smoothstep(-0.02, 0.08, light.y);
+    float sun_open = mix(1.0, exp(-0.28 * sun_tau_dir), light_above);
+    float confined = max(overcast, (1.0 - sun_open) * 0.65);
+    float w_zen = mix(0.54, 0.90, confined);
+    float f_fwd = clamp01(mix(0.18, 0.92, view_solar_side) * mix(0.55, 1.0, sun_open));
+    float w_horiz = 1.0 - w_zen;
+    float w_fwd = w_horiz * f_fwd;
+    float w_back = w_horiz - w_fwd;
+
+    return vec4(direct + multi, sky * w_zen, sky * w_fwd, sky * w_back);
 }
 
 struct CloudIntegral {
     float transmission;
     float moment;
-    vec3 weights;
+    vec4 weights; // x = direct+multi, y = sky_zen, z = sky_fwd, w = sky_back
 };
 
 void integrate_cloud_step(
@@ -315,13 +398,12 @@ void integrate_cloud_step(
     float extinction,
     float t,
     float ds,
-    vec3 weights
+    vec4 weights
 ) {
     float sigma_t = extinction * density;
     float step_t = exp(-sigma_t * ds);
-    vec3 source = weights * (cloud_albedo * sigma_t);
-    vec3 scattering = (source - source * step_t) / max(sigma_t, 1e-6);
-    integral.weights += integral.transmission * scattering;
+    float factor = cloud_albedo * (1.0 - step_t);
+    integral.weights += integral.transmission * factor * weights;
     integral.moment += integral.transmission * (1.0 - step_t) * t;
     integral.transmission *= step_t;
 }
@@ -369,11 +451,16 @@ CloudsResult draw_troposphere_clouds(
     bool moonlit = sun_dir.y < -0.04;
     vec3 light = moonlit ? moon_dir : sun_dir;
     vec3 active_light_color = moonlit ? moon_color : sun_color;
-    float phase = mie_hg_draine_phase(dot(dir, light), mie_hg_draine_params(12.0), 14.0);
-    CloudIntegral integral = CloudIntegral(1.0, 0.0, vec3(0.0));
+    float phase = mie_hg_draine_phase(dot(dir, light), mie_hg_draine_params(12.0), 24.0);
+    float light_hl = length(light.xz);
+    vec2 light_h = (light_hl > 1e-4) ? (light.xz / light_hl) : vec2(1.0, 0.0);
+    float dir_hl = length(dir.xz);
+    vec2 dir_h = (dir_hl > 1e-4) ? (dir.xz / dir_hl) : light_h;
+    float view_solar_side = 0.5 + 0.5 * dot(dir_h, light_h);
+    CloudIntegral integral = CloudIntegral(1.0, 0.0, vec4(0.0));
 
 #if defined PROGRAM_DEFERRED0
-    // Fast macro march for the 192x108 reflection / SH sky map.
+    // 192x108 omnidirectional sky map for reflections & hemisphere SH: fast macro march (-0.7 ms/frame)
     float steps = 16.0;
     float scale = clamp(450.0 + 0.22 * interval.x, 450.0, 6000.0);
     float growth = exp2(log2(1.0 + span / scale) / steps) - 1.0;
@@ -411,6 +498,7 @@ CloudsResult draw_troposphere_clouds(
         float cam_dist = interval.x + t;
         if ((t - cache_check_t) > 2000.0) {
             vec3 cache_pos = origin + dir * t;
+            // 5.6 km pad conservatively covers both the 2.0 km view stride and 5.2 km sun ray
             if (has_cb_global) {
                 cb_cache = cloud_cb_cache_nearby(cache_pos, 5600.0);
             }
@@ -427,7 +515,7 @@ CloudsResult draw_troposphere_clouds(
             }
         }
         // Coarse-to-fine search inside occupied columns: march empty Worley pockets / sub-base air
-        // at 2.5x skin step with cheap trilinear + 1-tap LUT, then refine surface from exact t at skin_init!
+        // at 2.5x skin step with cheap trilinear + 1-tap LUT, then refine surface from exact t at skin_init
         bool probe = !fine;
         float ds = probe
             ? min(min(coarse, 2.2 * skin_init + 0.018 * cam_dist), span - t)
@@ -456,9 +544,11 @@ CloudsResult draw_troposphere_clouds(
         }
         empty = 0;
         float jitter = fract(light_dither.x + float(i) * 0.75487766);
-        vec3 weights = cloud_source_weights(
+        vec4 weights = cloud_source_weights(
+            density * extinction,
             pos, light, phase, dir, jitter, interval.x + sample_t, local_h, integral.transmission,
-            zone_hft, cb_cache, fine_origin, coarse_origin, scatter_depth_m, z_pow
+            zone_hft, cb_cache, fine_origin, coarse_origin, scatter_depth_m, z_pow,
+            view_solar_side
         );
         integrate_cloud_step(integral, density, extinction, sample_t, ds, weights);
         // Keep crisp 28 m skin at entry, then smoothly relax step size even on translucent edges
@@ -480,23 +570,36 @@ CloudsResult draw_troposphere_clouds(
 
     float apparent_distance = interval.x + integral.moment / (1.0 - integral.transmission);
     vec3 hit = eye + dir * apparent_distance;
+    float hit_r = length(hit);
+    float hit_mu = dot(hit, light) / max(hit_r, 1.0);
     vec3 incident = sunlight_color * active_light_color;
     vec3 direct = incident * atmosphere_transmittance(hit, light);
     vec3 terrain_irrad = incident * atmosphere_transmittance(vec3(0.0, planet_radius, 0.0), light);
-    vec3 ground = cloud_ground_radiance(hit.xz, light, terrain_irrad);
+    // Curved-Earth twilight terminator over +/-100 km: near sunrise/sunset, clouds on the
+    // anti-solar horizon sit at lower local sun elevation (entering Earth's shadow earlier)
+    // while clouds on the solar horizon still receive higher-sun sky & terrain bounce.
+    float twilight_w = 1.0 - smoothstep(0.03, 0.20, abs(light.y));
+    float d_mu = hit_mu - light.y;
+    float curve_sky_scale = clamp(exp(14.0 * d_mu * twilight_w), 0.32, 1.65);
+    vec3 ground = cloud_ground_radiance(hit.xz, light, terrain_irrad) * curve_sky_scale;
 
+    float sky_total = integral.weights.y + integral.weights.z + integral.weights.w;
+    // Exact telescoping identity: sky_total + ground_acc == cloud_albedo * (1 - transmission)
+    float ground_acc = max0(cloud_albedo * (1.0 - integral.transmission) - sky_total);
 #ifdef CLOUD_HAS_SKY_RADIANCE
-    vec3 sky_rad = cloud_sky_radiance;
+    vec3 sky_sc = (integral.weights.y * cloud_sky_zenith
+        + integral.weights.z * cloud_sky_fwd
+        + integral.weights.w * cloud_sky_back) * curve_sky_scale;
 #else
-    vec3 sky_rad = sky_color * (1.40 / tau);
+    vec3 sky_sc = sky_total * (sky_color * (1.40 / tau)) * curve_sky_scale;
 #endif
 
     vec3 scattering = integral.weights.x * direct
-        + integral.weights.y * sky_rad + integral.weights.z * ground;
+        + sky_sc + ground_acc * ground;
     vec3 radiance = clouds_aerial_perspective(
         scattering, integral.transmission, eye, hit, dir, clear_sky
     );
-    float ambient_w = (integral.weights.y + integral.weights.z) * (1.0 - integral.transmission);
+    float ambient_w = (sky_total + ground_acc) * (1.0 - integral.transmission);
     return CloudsResult(vec4(radiance, ambient_w), integral.transmission, apparent_distance, true);
 }
 

@@ -1,8 +1,24 @@
-// Two-cascade world-grid-snapped volumetric multiple-scattering solver (prepare1_a..m.csh).
-//   Coarse 64x64x16 : 48 km x 48 km (750 m cell), persisted in bufferObject.5
-//   Fine   96x96x24 :  8 km x  8 km (83.3 m cell), stored in cloud_light_a_img
-//   z in [0..23]    : diffuse field (beam, multi_sun, sky_prob, water)
-//   z in [28..51]   : angular moments (solar_flux xyz, sky_flux_y)
+// Two-cascade world-grid-snapped volumetric multiple-scattering solver for
+// Iris Overworld prepare compute passes (prepare1_a.csh .. prepare1_m.csh).
+//
+// Cascades (camera-centered, world-grid-snapped to eliminate motion shimmer):
+//   Coarse 64x64x16  : 28.0 km x 28.0 km (437.5 m cell) -> saved in bufferObject.5 SSBO
+//   Fine   128x128x28:  8.0 km x  8.0 km ( 62.5 m cell) -> output in cloud_light_a_sampler
+//
+// Packed 3D storage (uses only 2 image.* slots total, strictly <= 16 Iris limit):
+//   cloud_light_a_img / cloud_light_b_img: 128x128x56 rgba16f
+//     z in [0..27]  -> diffuse_field (x: beam, y: multi_sun, z: sky_prob, a: water)
+//     z in [28..55] -> angular moments (xyz: solar_flux [world x,z,y], w: sky_flux_y)
+//   Coarse 64x64x16 uses the lower corner x in [0..63], y in [0..63],
+//     z in [0..15] (field) and z in [28..43] (moments).
+//
+// Pass schedule (CLOUD_PASS):
+//   0      : Coarse 64x64x16 init (beam + shifted warm-start from SSBO) -> writes A
+//   1..8   : 8 coarse iterations (odd: A -> B, even: B -> A; pass 8 saves coarse to SSBO)
+//   9      : Fine 128x128x28 init (beam + world-aligned trilinear seed from coarse in A) -> writes B
+//   10     : Fine iter 1 (8 rays, out-of-box fallback to coarse SSBO): B -> A
+//   11     : Fine iter 2 (8 rays, out-of-box fallback to coarse SSBO): A -> B
+//   12 : Fine iter 3 (16 rays, out-of-box fallback to coarse SSBO): B -> A (final output)
 
 #include "/include/global.glsl"
 #include "/include/utility/camera_motion.glsl"
@@ -69,13 +85,15 @@ uniform sampler3D cloud_light_a_sampler;
 #define SRC_SAMPLER cloud_light_a_sampler
 #endif
 
-const float SCATTER_G = 0.30;
+const float SCATTER_G = 0.60;
 
 vec3 active_light_direction() {
     return (sun_dir.y < -0.04) ? moon_dir : sun_dir;
 }
 
-// Box-average water density across the voxel footprint.
+// Box-average water density across the target world-space voxel footprint.
+// Coarse (750 m cell) averages 4 horizontal corners x 2 heights (shares 1 NDF per corner);
+// Fine (62.5 m cell < 1.5x colortex7 texel) uses 1 center pair (h0, h1) -> 4x faster pass 9
 float sample_cell_water_world(vec2 world_xz, float h, float cell_xy, float cell_z) {
     float hz = 0.25 * cell_z;
     float h0 = h - hz;
@@ -98,6 +116,8 @@ float compute_beam_world(vec2 world_xz, float h, float depth_m, vec3 light, floa
     float max_range = mix(16000.0, 24000.0, low_sun);
     float max_dist = min((depth_m - h) / max(light.y, 0.01), max_range);
     if (max_dist <= 1.0) return 1.0;
+    // Adaptive step count with gr = 1.11 (matches 1.08^40 near-field resolution at N=28,
+    // and shrinks cleanly to N=10 near cloud top / high sun)
     int N = clamp(int(ceil(max_dist / 220.0)), 10, 28);
     const float gr = 1.11;
     float init_k = (gr - 1.0) / (pow(gr, float(N)) - 1.0);
@@ -146,7 +166,7 @@ void sample_coarse_img_trilinear(sampler3D tex, vec3 uv, out vec4 field, out vec
     );
 }
 
-// Clamped exact nearest fetch for inner scatter march steps (skips moment fetch on empty voxels!).
+// Clamped exact nearest fetch for inner scatter march steps (skips moment fetch on empty voxels).
 void sample_coarse_clamped(sampler3D tex, vec3 uv, out vec4 field, out vec4 moment) {
     ivec3 c = ivec3(
         clamp(ivec2(floor(uv.xy * 64.0)), ivec2(0), ivec2(63)),
@@ -175,7 +195,9 @@ void main() {
     if (any(greaterThanEqual(id, GRID_SIZE))) return;
 
 #if (CLOUD_PASS >= 1) && (CLOUD_PASS <= 4)
-    // Amortize coarse cascade to 4 iterations/frame when warm-started.
+    // Temporal coarse amortization: on steady-state warm frames (cloud_state_meta.x > 0.5),
+    // skip passes 1..4 so coarse runs 4 iterations/frame (pass 5..8, exact A<->B ping-pong parity);
+    // cold-start / weather or sun jumps / teleports / offline evals automatically run all 8 passes.
     if (cloud_state_meta.x > 0.5) return;
 #endif
 
@@ -248,7 +270,7 @@ void main() {
     store_voxel(id, vec4(b, init_ms, init_sky, 1.0) * water, vec4(0.0));
 
 #elif CLOUD_PASS == 9
-    // Fine cascade init: compute beam and seed from coarse cascade in A.
+    // Fine 128x128x28 init: compute fine beam and world-aligned trilinear seed from coarse in A
     float water = sample_cell_water_world(world_xz, h, cell_xy, cell_z);
     if (water <= 0.0) {
         store_voxel(id, vec4(0.0), vec4(0.0));
@@ -303,13 +325,13 @@ void main() {
     const int MARCH_STEPS = 9;
     const float STEP_GROWTH = 1.60;
     const int ITER = CLOUD_PASS;
-    float base_step = CLOUD_FINE_CELL;
+    float base_step = max(CLOUD_FINE_CELL, depth_m * 0.045);
 #else
     const int RAYS = 8;
     const int MARCH_STEPS = 9;
     const float STEP_GROWTH = 1.60;
     const int ITER = CLOUD_PASS;
-    float base_step = CLOUD_FINE_CELL;
+    float base_step = max(CLOUD_FINE_CELL, depth_m * 0.045);
 #endif
 
     // Per-voxel low-discrepancy angular phase (eliminates 4x4x4 workgroup brick blotches)
@@ -338,7 +360,8 @@ void main() {
         float ds = base_step;
         float tr = 1.0;
         vec2 sum = vec2(0.0);
-        int exit_type = 0; // 0: steps exhausted inside cloud, 1: top sky, -1: bottom ground, 2: horiz edge
+        int exit_type = 0; // 0: steps exhausted, 1: top sky, -1: bottom ground, 2: horiz edge
+        bool last_in_cloud = false;
         for (int k = 0; k < MARCH_STEPS && tr > 0.015; ++k) {
             float dist = t + 0.5 * ds;
             float qh = h + dir.z * dist;
@@ -381,10 +404,12 @@ void main() {
                 sample_coarse_ssbo_nearest(vec3(cuv, quz), src, m);
             }
 #endif
+            last_in_cloud = (src.a > 1e-4);
             if (src.a > 1e-6) {
                 float stop = exp(-src.a * transport * ds);
                 vec2 source = vec2(src.x * phase + src.y, src.z);
                 source += vec2(dot(dir, m.xyz), dir.z * m.w);
+                source = vec2(max0(source.x), clamp(source.y, 0.0, src.a));
                 sum += (tr * (1.0 - stop)) * (source / src.a);
                 tr *= stop;
             }
@@ -399,12 +424,16 @@ void main() {
                 // Ray escaped cleanly through the cloud base toward ground / bright horizon sky
                 sum.y += tr * smoothstep(-0.12, 0.12, z);
             } else {
-                // Energy-conserving diffusion closure when a ray terminates inside a thick deck
-                // or at the horizontal clipmap boundary (prevents dark energy leak in storms/bases).
-                float sky_wrap = smoothstep(-0.12, 0.12, z);
-                vec2 self_src = vec2(self.x * phase + self.y, self.z) / max(water, 1e-6);
-                float closure_w = (exit_type == 0) ? 0.84 : 0.66;
-                sum += tr * mix(vec2(0.0, sky_wrap), self_src, closure_w);
+                // Only apply diffusion closure when the ray actually terminated inside cloud matter;
+                // rays ending in open clear air between broken cumulus clouds escape cleanly to sky/ground.
+                float sky_wrap = smoothstep(-0.04, 0.04, z);
+                if (!last_in_cloud) {
+                    sum.y += tr * sky_wrap;
+                } else {
+                    vec2 self_src = vec2(self.x * phase + self.y, self.z) / max(water, 1e-6);
+                    float closure_w = (exit_type == 0) ? 0.98 : 0.92;
+                    sum += tr * mix(vec2(0.0, sky_wrap), self_src, closure_w);
+                }
             }
         }
         total += sum;
