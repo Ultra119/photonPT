@@ -117,11 +117,15 @@ uint pt_pack_emitter_cell(ivec3 cell) {
         | ((uint(cell.z) & 1023u) << 18u) | (1u << 30u);
 }
 
-ivec3 pt_unpack_emitter_cell(uint packed) {
-    if ((packed & (1u << 30u)) == 0u) {
+ivec3 pt_unpack_emitter_cell(uint packed_cell) {
+    if ((packed_cell & (1u << 30u)) == 0u) {
         return ivec3(-1);
     }
-    return ivec3(int(packed & 1023u), int((packed >> 10u) & 255u), int((packed >> 18u) & 1023u));
+    return ivec3(
+        int(packed_cell & 1023u),
+        int((packed_cell >> 10u) & 255u),
+        int((packed_cell >> 18u) & 1023u)
+    );
 }
 
 struct PathTraceSample {
