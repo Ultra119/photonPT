@@ -232,8 +232,10 @@ float rtgi_upsample_weight(
 vec3 sample_rtgi_diffuse(
     ivec2 pixel, ivec2 full_size, vec3 view_pos, vec3 scene_pos,
     vec3 flat_normal, uint material, uint kind, vec2 light_levels,
-    float cloud_shadows, float sun_visibility
+    float cloud_shadows, float sun_visibility,
+    bool need_occlusion, out float contact_occlusion
 ) {
+    contact_occlusion = 1.0;
     vec3 fallback = rtgi_fallback_radiance(light_levels, flat_normal, cloud_shadows, sun_visibility);
     if (kind == rtgi_hand) {
 #ifdef RTGI_WORLD_CACHE
@@ -293,6 +295,11 @@ vec3 sample_rtgi_diffuse(
 
     vec3 sum = vec3(0.0);
     float sum_weight = 0.0;
+#if RTGI_RESOLUTION == 1
+    float occ_sum = 0.0;
+    float occ_weight = 0.0;
+    bool fuse_occ = need_occlusion && RT_AO_STRENGTH > 0.0;
+#endif
     int bi_n = 4 + int(frameCounter < -1);
     for (int k = 0; k < bi_n; ++k) {
         ivec2 offset = ivec2(k & 1, k >> 1);
@@ -309,9 +316,20 @@ vec3 sample_rtgi_diffuse(
                 sum += weight * sample_value.rgb;
                 sum_weight += weight;
             }
+#if RTGI_RESOLUTION == 1
+            if (fuse_occ) {
+                occ_sum += weight * texelFetch(colortex6, tap, 0).r;
+                occ_weight += weight;
+            }
+#endif
         }
     }
     if (sum_weight > 1e-4) {
+#if RTGI_RESOLUTION == 1
+        if (fuse_occ && occ_weight > 1e-4) {
+            contact_occlusion = occ_sum / occ_weight;
+        }
+#endif
         return mix(fallback, sum / sum_weight, coverage);
     }
 
@@ -342,6 +360,11 @@ vec3 sample_rtgi_diffuse(
             if (sample_value.a >= 0.0) {
                 nearest = sample_value.rgb;
                 best_score = score;
+#if RTGI_RESOLUTION == 1
+                if (fuse_occ) {
+                    contact_occlusion = texelFetch(colortex6, tap, 0).r;
+                }
+#endif
             }
         }
     }

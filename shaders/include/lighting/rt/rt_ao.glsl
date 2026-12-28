@@ -26,10 +26,14 @@ float compute_rt_ao(
     if (RT_AO_STRENGTH <= 0.0) return 1.0;
 
     vec3 normal = normalize(geometric_normal);
+    vec3 origin = scene_to_voxel_space(scene_pos) + normal * voxel_receiver_bias;
+    ivec3 start_cell = ivec3(floor(origin));
+    if (!is_inside_voxel_grid(start_cell)) return 1.0;
+    uint start_payload = texelFetch(voxel_grid, start_cell, 0).r;
     mat3 basis = build_orthonormal_basis(normal);
     float blocked = 0.0;
 
-    for (int i = 0; i < RT_AO_RAYS; ++i) {
+    for (int i = 0; i < RT_AO_RAYS + int(dither.x < -1.0); ++i) {
         vec2 u = r2(i, dither);
         float radius = sqrt(u.x);
         float phi = tau * u.y;
@@ -40,13 +44,13 @@ float compute_rt_ao(
         );
         vec3 ray_dir = normalize(basis * local_dir);
 
-        blocked += float(trace_any_hit(
-            voxel_grid,
-            scene_pos,
-            normal,
-            ray_dir,
-            RT_AO_RADIUS
-        ));
+        float hit_dist;
+        if (trace_any_hit_cached(voxel_grid, origin, start_payload,
+                                 ray_dir, RT_AO_RADIUS, hit_dist)) {
+            // Quadratic distance falloff to 0 at RT_AO_RADIUS.
+            float rel = clamp01(hit_dist / RT_AO_RADIUS);
+            blocked += 1.0 - rel * rel;
+        }
     }
 
     return clamp01(1.0 - RT_AO_STRENGTH * blocked / float(RT_AO_RAYS));
