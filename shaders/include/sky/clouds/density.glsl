@@ -260,36 +260,6 @@ float hzd_finish_gradient(float g, float h) {
     return clamp(g * top_taper, 0.0, 1.0);
 }
 
-// H5: Tricubic B-spline read of 128^3 HZD Perlin-Worley texture (8 hardware trilinear taps).
-// Eliminates C0 gradient kinks / terracing when magnified at close/mid range.
-vec4 hzd_cubic3(sampler3D tex, vec3 uvw) {
-    const vec3 n = vec3(128.0);
-    vec3 x = uvw * n - 0.5;
-    vec3 i = floor(x);
-    vec3 f = x - i;
-    vec3 f2 = f * f;
-    vec3 f3 = f2 * f;
-    vec3 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) * (1.0 / 6.0);
-    vec3 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) * (1.0 / 6.0);
-    vec3 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) * (1.0 / 6.0);
-    vec3 w3 = f3 * (1.0 / 6.0);
-    vec3 g0 = w0 + w1;
-    vec3 g1 = w2 + w3;
-    vec3 h0 = (i - 0.5 + w1 / g0) / n;
-    vec3 h1 = (i + 1.5 + w3 / g1) / n;
-
-    vec4 r = vec4(0.0);
-    r += (g0.x * g0.y * g0.z) * textureLod(tex, vec3(h0.x, h0.y, h0.z), 0.0);
-    r += (g1.x * g0.y * g0.z) * textureLod(tex, vec3(h1.x, h0.y, h0.z), 0.0);
-    r += (g0.x * g1.y * g0.z) * textureLod(tex, vec3(h0.x, h1.y, h0.z), 0.0);
-    r += (g1.x * g1.y * g0.z) * textureLod(tex, vec3(h1.x, h1.y, h0.z), 0.0);
-    r += (g0.x * g0.y * g1.z) * textureLod(tex, vec3(h0.x, h0.y, h1.z), 0.0);
-    r += (g1.x * g0.y * g1.z) * textureLod(tex, vec3(h1.x, h0.y, h1.z), 0.0);
-    r += (g0.x * g1.y * g1.z) * textureLod(tex, vec3(h0.x, h1.y, h1.z), 0.0);
-    r += (g1.x * g1.y * g1.z) * textureLod(tex, vec3(h1.x, h1.y, h1.z), 0.0);
-    return r;
-}
-
 // H6 height from coverage (shaper.wgsl.ts hzdColumnTop, spike-free):
 // Preset drives height_from_cov / height_cov_ref (0.40/0.40 HZD default, 0.85/0.85 scattered).
 float hzd_column_top(float bottom_m, float top_m, float cov_t, float h_from_cov) {
@@ -570,7 +540,6 @@ float hzd_coarse_eval(
     float table_cu,
     float size,
     float ray_dist,
-    bool use_cubic,
     bool fast_lut,
     out vec4 out_A,
     out float out_h
@@ -611,9 +580,7 @@ float hzd_coarse_eval(
 
     // 2. HZD 128^3 Perlin-Worley base shape (colortex7, 5.2 km tile)
     vec3 uvw_shape = q_shape / (5200.0 * size);
-    vec4 A = use_cubic
-        ? hzd_cubic3(SAMPLER_CLOUD_DETAIL, uvw_shape)
-        : textureLod(SAMPLER_CLOUD_DETAIL, uvw_shape, 0.0);
+    vec4 A = textureLod(SAMPLER_CLOUD_DETAIL, uvw_shape, 0.0);
     out_A = A;
 
     // Nyquist distance band-limiting of un-mipped 128^3 colortex7 (5.2 km tile):
@@ -797,9 +764,6 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
     float h = 0.0;
     vec4 A = vec4(0.5);
     float table_cu = n.table_cu;
-    // Tricubic B-spline is only needed where 128^3 texels (40.6 m) are strongly magnified (< 4.5 km)
-    // on foreground surfaces (detail_mode == 2); mid/far & interior steps use hardware trilinear + Nubis^3.
-    bool use_cubic = (detail_mode == 2) && ray_dist > 0.0 && ray_dist < 4500.0;
     bool fast_lut = (detail_mode <= 0);
 
     // Real 3D HZD/Nubis cloud shaping for Asperitas (wave-rolled cloud ceiling with glowing thin
@@ -813,7 +777,7 @@ float n3_density_world_cb(vec2 world_xz, CloudNdf n, float h_m, float ray_dist, 
     }
 
     if (cov_eff > 0.085 && h_m < top_m) {
-        P = hzd_coarse_eval(world_xz, h_m, bottom_m, top_m, cov_eff, n, table_cu, size, ray_dist, use_cubic, fast_lut, A, h);
+        P = hzd_coarse_eval(world_xz, h_m, bottom_m, top_m, cov_eff, n, table_cu, size, ray_dist, fast_lut, A, h);
     }
 
     // Sparse isolated Cumulonimbus incus / Massive 60-deg D2 cloud / Rotating Supercell mothership
