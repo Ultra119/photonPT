@@ -1,0 +1,343 @@
+// Temporal reprojection for PT reflections (deferred4_b).
+// Mirrors (<= 0.095) pass through; rough surfaces use dual-history YCoCg clamping.
+// Workgroups without rough pixels skip the 10x6 LDS halo.
+
+#include "/include/global.glsl"
+
+#if defined PT_REFLECTIONS
+
+const vec2 workGroupsRender = vec2(1.0, 1.0);
+layout(local_size_x = 8, local_size_y = 4) in;
+
+uniform sampler2D depthtex1;
+
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferModelViewInverse;
+uniform mat4 gbufferProjectionInverse;
+uniform mat4 gbufferPreviousModelView;
+uniform mat4 gbufferPreviousProjection;
+
+#include "/include/utility/camera_motion.glsl"
+
+uniform int frameCounter;
+uniform float near;
+uniform float far;
+uniform vec2 taa_offset;
+
+#include "/include/lighting/rt/rtgi_opaque_depth.glsl"
+#include "/include/lighting/rt/pt_refl_storage.glsl"
+
+shared uint wg_has_rough;
+shared vec4 lds_ycocg[6][10];
+shared vec4 lds_guide[6][10]; // .xyz = normal, .w = signed_view_z
+
+vec3 pt_refl_tm(vec3 c) {
+    float y = dot(c, luminance_weights);
+    return c * rcp(1.0 + y);
+}
+
+vec3 pt_refl_inv_tm(vec3 c) {
+    float y = dot(c, luminance_weights);
+    return c * rcp(max(1.0 - y, 1e-3));
+}
+
+bool reproject_to_prev_pixel(vec3 scene_pos, ivec2 full_size, out vec2 prev_pixel) {
+    vec3 prev_scene = scene_pos + (cameraPosition - previousCameraPosition);
+    vec3 prev_view = (gbufferPreviousModelView * vec4(prev_scene, 1.0)).xyz;
+    if (prev_view.z >= -1e-4) {
+        prev_pixel = vec2(-1.0);
+        return false;
+    }
+    vec4 prev_clip = gbufferPreviousProjection * vec4(prev_view, 1.0);
+    if (prev_clip.w <= 1e-5) {
+        prev_pixel = vec2(-1.0);
+        return false;
+    }
+    vec2 prev_ndc = prev_clip.xy / prev_clip.w;
+    if (any(greaterThan(abs(prev_ndc), vec2(1.0)))) {
+        prev_pixel = vec2(-1.0);
+        return false;
+    }
+    prev_pixel = rtgi_raster_position(prev_ndc, full_size, vec2(0.0));
+    return true;
+}
+
+bool gather_history_exact(
+    int prev_bank,
+    ivec2 texel,
+    ivec2 full_size,
+    PtReflSample cur,
+    out vec3 hist_rad,
+    out float hist_dist,
+    out float hist_len
+) {
+    PtReflSample h = pt_refl_load(prev_bank, texel, full_size);
+    if (h.hit_dist <= 0.0 || h.is_hand != cur.is_hand) {
+        return false;
+    }
+    if (dot(cur.normal, h.normal) < 0.88 || abs(h.roughness - cur.roughness) > 0.10) {
+        return false;
+    }
+    if (!cur.is_hand && abs(h.view_z - cur.view_z) > max(0.06 * cur.view_z, 0.20)) {
+        return false;
+    }
+    hist_rad = h.radiance;
+    hist_dist = h.hit_dist;
+    hist_len = h.history_len;
+    return true;
+}
+
+bool gather_history_bilinear_full(
+    int prev_bank,
+    vec2 prev_pixel,
+    ivec2 active_dims,
+    ivec2 full_size,
+    PtReflSample cur,
+    out vec3 hist_rad,
+    out float hist_dist,
+    out float hist_len
+) {
+    hist_rad = vec3(0.0);
+    hist_dist = 0.0;
+    hist_len = 0.0;
+
+    vec2 fpos = prev_pixel - 0.5;
+    ivec2 base = ivec2(floor(fpos));
+    vec2 frac = fract(fpos);
+
+    float w_sum = 0.0;
+    float depth_tol = max(0.10 * cur.view_z, 0.30);
+
+    for (int k = 0; k < 4; ++k) {
+        ivec2 off = ivec2(k & 1, k >> 1);
+        ivec2 tap = base + off;
+        if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, active_dims))) {
+            continue;
+        }
+        PtReflSample h = pt_refl_load(prev_bank, tap, full_size);
+        if (h.hit_dist <= 0.0 || h.is_hand != cur.is_hand) {
+            continue;
+        }
+        if (dot(cur.normal, h.normal) < 0.80 || abs(h.roughness - cur.roughness) > 0.20) {
+            continue;
+        }
+        if (!cur.is_hand && abs(h.view_z - cur.view_z) > depth_tol) {
+            continue;
+        }
+
+        float bw = (off.x == 0 ? (1.0 - frac.x) : frac.x)
+                 * (off.y == 0 ? (1.0 - frac.y) : frac.y);
+        if (bw <= 1e-4) {
+            continue;
+        }
+        hist_rad += bw * h.radiance;
+        hist_dist += bw * h.hit_dist;
+        hist_len += bw * h.history_len;
+        w_sum += bw;
+    }
+
+    if (w_sum <= 1e-4) {
+        return false;
+    }
+    float inv_w = rcp(w_sum);
+    hist_rad *= inv_w;
+    hist_dist *= inv_w;
+    hist_len *= inv_w;
+    return true;
+}
+
+void main() {
+    ivec2 full_size = textureSize(depthtex1, 0);
+    ivec2 active_dims = pt_refl_active_dims(full_size);
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    int lane = int(gl_LocalInvocationIndex);
+
+    int cur_bank = 1 + (frameCounter & 1);
+    int prev_bank = 2 - (frameCounter & 1);
+
+    if (lane == 0) {
+        wg_has_rough = 0u;
+    }
+    barrier();
+
+    bool in_active = all(lessThan(texel, active_dims));
+    PtReflSample cur;
+    bool needs_temporal = false;
+    if (in_active) {
+        cur = pt_refl_load(0, texel, full_size);
+        needs_temporal = (cur.hit_dist > 0.0 && cur.roughness > (pt_refl_smooth_cutoff + 0.005));
+        if (needs_temporal) {
+            atomicOr(wg_has_rough, 1u);
+        }
+    }
+    barrier();
+
+    // Skip LDS halo when no thread needs rough filtering.
+    if (wg_has_rough == 0u) {
+        if (all(lessThan(texel, full_size))) {
+            if (in_active) {
+                pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(
+                    cur.radiance, cur.hit_dist, cur.normal, cur.roughness, 1.0, cur.view_z, cur.is_hand
+                ));
+            } else {
+                pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(
+                    vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, false
+                ));
+            }
+        }
+        return;
+    }
+
+    // Load 10x6 LDS halo.
+    ivec2 wg_origin = ivec2(gl_WorkGroupID.xy) * ivec2(8, 4) - ivec2(1, 1);
+    for (int i = lane; i < 60; i += 32) {
+        int lx = i % 10;
+        int ly = i / 10;
+        ivec2 p = clamp(wg_origin + ivec2(lx, ly), ivec2(0), max(active_dims - 1, ivec2(0)));
+        PtReflSample s = pt_refl_load(0, p, full_size);
+        bool valid = s.hit_dist > 0.0;
+        lds_ycocg[ly][lx] = vec4(valid ? rgb_to_ycocg(pt_refl_tm(s.radiance)) : vec3(0.0), valid ? 1.0 : 0.0);
+        lds_guide[ly][lx] = vec4(s.normal, s.is_hand ? -s.view_z : s.view_z);
+    }
+    barrier();
+
+    if (any(greaterThanEqual(texel, full_size))) {
+        return;
+    }
+    if (!in_active) {
+        pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(
+            vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, false
+        ));
+        return;
+    }
+    if (!needs_temporal) {
+        pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(
+            cur.radiance, cur.hit_dist, cur.normal, cur.roughness, 1.0, cur.view_z, cur.is_hand
+        ));
+        return;
+    }
+
+    bool cam_moved = length(cameraPosition - previousCameraPosition) > 1e-4;
+    vec3 d_fwd = abs(gbufferModelView[2].xyz - gbufferPreviousModelView[2].xyz);
+    vec3 d_up  = abs(gbufferModelView[1].xyz - gbufferPreviousModelView[1].xyz);
+    bool cam_rotated = max_of(d_fwd) > 1e-4 || max_of(d_up) > 1e-4;
+    bool cam_exact_static = !cam_moved && !cam_rotated;
+
+    // 3x3 tone-mapped YCoCg moments.
+    int cx = int(gl_LocalInvocationID.x) + 1;
+    int cy = int(gl_LocalInvocationID.y) + 1;
+    vec3 m1 = vec3(0.0);
+    vec3 m2 = vec3(0.0);
+    float m_w = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            vec4 yc = lds_ycocg[cy + dy][cx + dx];
+            if (yc.w < 0.5) {
+                continue;
+            }
+            vec4 g = lds_guide[cy + dy][cx + dx];
+            if ((g.w < 0.0) != cur.is_hand || dot(cur.normal, g.xyz) < 0.72) {
+                continue;
+            }
+            if (!cur.is_hand && abs(abs(g.w) - cur.view_z) > max(0.15 * cur.view_z, 0.40)) {
+                continue;
+            }
+            float w = (dx == 0 && dy == 0) ? 2.0 : 1.0;
+            m1 += w * yc.xyz;
+            m2 += w * (yc.xyz * yc.xyz);
+            m_w += w;
+        }
+    }
+    vec3 cur_yc = rgb_to_ycocg(pt_refl_tm(cur.radiance));
+    vec3 mean_yc = m_w > 1e-4 ? (m1 / m_w) : cur_yc;
+    vec3 var_yc = m_w > 1e-4 ? max0(m2 / m_w - mean_yc * mean_yc) : vec3(0.0);
+    vec3 sigma_yc = sqrt(var_yc);
+
+    vec3 hist_rad = cur.radiance;
+    float hist_dist = cur.hit_dist;
+    float hist_len = 0.0;
+    bool has_hist = false;
+
+    if (cam_exact_static || cur.is_hand) {
+        has_hist = gather_history_exact(
+            prev_bank, texel, full_size, cur, hist_rad, hist_dist, hist_len
+        );
+    } else {
+        RtgiOpaqueDepth surface = rtgi_opaque_depth(texel);
+        vec2 jitter = rtgi_raster_jitter(taa_offset, full_size);
+        vec3 pos_view = rtgi_opaque_view_pos(surface, vec2(texel) + 0.5, full_size, jitter);
+        vec3 pos_scene = (gbufferModelViewInverse * vec4(pos_view, 1.0)).xyz;
+
+        // Virtual reflection-point reprojection with surface fallback on disocclusion.
+        float parallax_w = 1.0 - smoothstep(0.15, 0.55, cur.roughness);
+        if (parallax_w > 0.05 && cur.hit_dist > 0.25 && cur.hit_dist < 128.0) {
+            vec3 eye_scene = gbufferModelViewInverse[3].xyz;
+            vec3 view_dir = normalize(pos_scene - eye_scene);
+            vec3 virt_scene = pos_scene + view_dir * (cur.hit_dist * parallax_w);
+            vec2 virt_px;
+            if (reproject_to_prev_pixel(virt_scene, full_size, virt_px)) {
+                has_hist = gather_history_bilinear_full(
+                    prev_bank, virt_px, active_dims, full_size, cur,
+                    hist_rad, hist_dist, hist_len
+                );
+            }
+        }
+        if (!has_hist) {
+            vec2 surf_px;
+            if (reproject_to_prev_pixel(pos_scene, full_size, surf_px)) {
+                has_hist = gather_history_bilinear_full(
+                    prev_bank, surf_px, active_dims, full_size, cur,
+                    hist_rad, hist_dist, hist_len
+                );
+            }
+        }
+    }
+
+    vec3 out_rad = cur.radiance;
+    float out_dist = cur.hit_dist;
+    float out_len = 1.0;
+
+    if (has_hist) {
+        float gamma = cam_exact_static
+            ? mix(2.2, 4.5, smoothstep(0.09, 0.50, cur.roughness))
+            : mix(1.2, 2.0, smoothstep(0.09, 0.50, cur.roughness));
+        vec3 clamp_lo = mean_yc - gamma * sigma_yc;
+        vec3 clamp_hi = mean_yc + gamma * sigma_yc;
+        vec3 hist_tm = ycocg_to_rgb(clamp(rgb_to_ycocg(pt_refl_tm(hist_rad)), clamp_lo, clamp_hi));
+        vec3 cur_tm = pt_refl_tm(cur.radiance);
+
+        // Fast-adapt on sudden lighting or motion changes.
+        float mean_y = mean_yc.x;
+        float hist_y = rgb_to_ycocg(pt_refl_tm(hist_rad)).x;
+        float y_diff = abs(mean_y - hist_y);
+        bool fast_change = y_diff > max(0.06, 0.45 * max(mean_y, hist_y)) + 1.5 * sigma_yc.x;
+
+        float max_hist = cam_exact_static
+            ? mix(16.0, 30.0, smoothstep(0.09, 0.50, cur.roughness))
+            : mix(5.0, 10.0, smoothstep(0.09, 0.50, cur.roughness));
+        out_len = fast_change ? min(hist_len * 0.5 + 1.0, 4.0) : min(hist_len + 1.0, max_hist);
+
+        float min_alpha = cam_exact_static
+            ? mix(0.07, 0.033, smoothstep(0.09, 0.50, cur.roughness))
+            : mix(0.22, 0.12, smoothstep(0.09, 0.50, cur.roughness));
+        float alpha = max(rcp(out_len), min_alpha);
+        if (fast_change) {
+            alpha = max(alpha, 0.35);
+        }
+
+        out_rad = pt_refl_inv_tm(mix(hist_tm, cur_tm, alpha));
+        out_dist = mix(hist_dist, cur.hit_dist, max(alpha, 0.20));
+    }
+
+    pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(
+        out_rad, out_dist, cur.normal, cur.roughness, out_len, cur.view_z, cur.is_hand
+    ));
+}
+
+#else
+
+const ivec3 workGroups = ivec3(1, 1, 1);
+layout(local_size_x = 1) in;
+void main() {}
+
+#endif

@@ -267,6 +267,7 @@ const float wetnessHalflife         = 70.0;
 // Reflections
 
   #define ENVIRONMENT_REFLECTIONS
+  #define PT_REFLECTIONS
   #define SKY_REFLECTIONS
   #define SSR_ROUGHNESS_SUPPORT
   #define SSR_RAY_COUNT 4 // [1 2 3 4 5 6 7 8]
@@ -457,6 +458,9 @@ const float wetnessHalflife         = 70.0;
 #endif
 
 #ifdef RTGI_WORLD_CACHE
+#endif
+
+#ifdef PT_REFLECTIONS
 #endif
 
 

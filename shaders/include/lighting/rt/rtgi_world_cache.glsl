@@ -19,7 +19,8 @@ const uint world_cache_max_frame_samples = 8192u;
 const uint world_cache_reset_bit = 1u << 30u;
 const uint world_cache_count_mask = 0x3FFFFFFFu;
 const float world_cache_max_age = 16.0;
-const uint world_cache_evict_frames = 64u;
+// Retain visited cells for several minutes so floors do not evict overhead ceilings.
+const uint world_cache_evict_frames = 18000u;
 
 // 32-byte std430 slot:
 //   w0.x = non-zero 32-bit key checksum (0u == empty slot)
@@ -147,25 +148,25 @@ bool world_cache_query_bilinear(
     vec3 rad_sum = vec3(0.0);
     float age_sum = 0.0;
     float w_sum = 0.0;
-    for (int dy = 0; dy <= 1; ++dy) {
-        float wy = dy == 0 ? (1.0 - fv) : fv;
-        for (int dx = 0; dx <= 1; ++dx) {
-            float w = (dx == 0 ? (1.0 - fu) : fu) * wy;
-            if (w <= 1e-4) {
-                continue;
-            }
-            ivec3 cell = base_cell + t0 * dx + t1 * dy;
-            if (!is_inside_voxel_grid(cell)) {
-                continue;
-            }
-            vec3 tap_rad;
-            float tap_age;
-            if (world_cache_query_with_age(
-                    world_cache_cell_from_voxel(cell), normal, tap_rad, tap_age)) {
-                rad_sum += w * tap_rad;
-                age_sum += w * tap_age;
-                w_sum += w;
-            }
+    int wc_taps = 4 + int(world_cache_slots.length() == 0u);
+    for (int k = 0; k < wc_taps; ++k) {
+        int dx = k & 1;
+        int dy = k >> 1;
+        float w = (dx == 0 ? (1.0 - fu) : fu) * (dy == 0 ? (1.0 - fv) : fv);
+        if (w <= 1e-4) {
+            continue;
+        }
+        ivec3 cell = base_cell + t0 * dx + t1 * dy;
+        if (!is_inside_voxel_grid(cell)) {
+            continue;
+        }
+        vec3 tap_rad;
+        float tap_age;
+        if (world_cache_query_with_age(
+                world_cache_cell_from_voxel(cell), normal, tap_rad, tap_age)) {
+            rad_sum += w * tap_rad;
+            age_sum += w * tap_age;
+            w_sum += w;
         }
     }
     if (w_sum <= 1e-4) {
@@ -188,11 +189,18 @@ void world_cache_deposit(ivec3 world_cell, vec3 normal, vec3 radiance, bool forc
     uint face = world_cache_face(normal);
     uint start = world_cache_hash1(world_cell, face) & world_cache_mask;
     uint key = world_cache_hash2(world_cell, face);
+    uint oldest_idx = 0u;
+    uint oldest_stale = 119u;
     for (int p = 0; p < world_cache_max_probes; ++p) {
         uint idx = (start + uint(p)) & world_cache_mask;
         uint existing = world_cache_slots[idx].w0.x;
         if (existing != key) {
             if (existing != 0u) {
+                uint st = world_cache_slots[idx].w0.y;
+                if (st > oldest_stale) {
+                    oldest_stale = st;
+                    oldest_idx = idx;
+                }
                 continue;
             }
             uint prev = atomicCompSwap(world_cache_slots[idx].w0.x, 0u, key);
@@ -211,6 +219,22 @@ void world_cache_deposit(ivec3 world_cell, vec3 normal, vec3 radiance, bool forc
             atomicAdd(world_cache_slots[idx].w1.z, q.b);
         }
         return;
+    }
+
+    // Reclaim stalest unused slot when all 4 probes are occupied.
+    if (oldest_stale >= 120u) {
+        uint prev_key = world_cache_slots[oldest_idx].w0.x;
+        if (atomicCompSwap(world_cache_slots[oldest_idx].w0.x, prev_key, key) == prev_key) {
+            world_cache_slots[oldest_idx].w0.y = 0u;
+            world_cache_slots[oldest_idx].w0.z = 0u;
+            world_cache_slots[oldest_idx].w0.w = 0u;
+            world_cache_slots[oldest_idx].w1 = uvec4(0u);
+            uvec3 q = uvec3(round(clamp(radiance, vec3(0.0), vec3(64.0)) * world_cache_fp_scale));
+            atomicAdd(world_cache_slots[oldest_idx].w1.x, q.r);
+            atomicAdd(world_cache_slots[oldest_idx].w1.y, q.g);
+            atomicAdd(world_cache_slots[oldest_idx].w1.z, q.b);
+            atomicAdd(world_cache_slots[oldest_idx].w1.w, 1u | world_cache_reset_bit);
+        }
     }
 }
 #endif

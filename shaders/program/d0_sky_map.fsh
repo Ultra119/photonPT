@@ -371,35 +371,8 @@ void main() {
                 break;
             }
         }
-    } else { // Sky map with cloud-shadowed analytic fog for reflections
+    } else { // Sky, clouds, and aurora without ground fog
         vec3 ray_dir = unproject_sky(uv);
-
         sky_map = draw_sky(ray_dir);
-
-#if defined WORLD_OVERWORLD
-        vec3 fog_dir = normalize(vec3(ray_dir.x, max(ray_dir.y, 0.01), ray_dir.z));
-#ifdef CLOUD_SHADOWS
-#ifdef LOD_MOD_ACTIVE
-        float fog_end = float(lod_render_distance);
-#else
-        float fog_end = far;
-#endif
-        float fog_shadow = (
-            get_cloud_shadows_fast(colortex8, fog_dir * (0.20 * fog_end))
-            + get_cloud_shadows_fast(colortex8, fog_dir * (0.50 * fog_end))
-            + get_cloud_shadows_fast(colortex8, fog_dir * (0.80 * fog_end))
-        ) * rcp(3.0);
-#else
-        const float fog_shadow = 1.0;
-#endif
-        mat2x3 fog = air_fog_analytic(
-            cameraPosition,
-            cameraPosition + fog_dir,
-            true,
-            eye_skylight,
-            fog_shadow
-        );
-        sky_map = sky_map * fog[1] + fog[0];
-#endif
     }
 }

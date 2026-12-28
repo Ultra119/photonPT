@@ -3,6 +3,7 @@
 
 #include "voxel_constants.glsl"
 #include "voxel_storage.glsl"
+#include "voxel_face_cache.glsl"
 #include "/include/utility/color.glsl"
 
 #ifdef RTGI_EMITTER_SAMPLING
@@ -86,7 +87,8 @@ void update_rt_voxel_grid(
     vec3 mid_block_attr,
     vec2 light_levels,
     vec2 mid_tex_coord,
-    vec2 tex_coord
+    vec2 tex_coord,
+    vec4 tangent_attr
 ) {
     // Remap 0u (default unassigned terrain like stone, dirt, deepslate) to
     // the generic solid ID 111
@@ -95,6 +97,19 @@ void update_rt_voxel_grid(
         block_id = 111u;
     }
 #endif
+
+    // Decode corner stairs (128..143) before 7-bit voxel_img block_id clamping:
+    //   128..135 = bottom corner stairs, 136..143 = top corner stairs
+    //   +0..3 = outer corners (NW=0x1, NE=0x2, SW=0x4, SE=0x8)
+    //   +4..7 = inner corners (missing SE=0x7, SW=0xB, NE=0xD, NW=0xE)
+    uint corner_stair_shape = 0u;
+    if (block_id >= 128u && block_id <= 143u) {
+        bool top_corner = block_id >= 136u;
+        uint ci = (block_id - 128u) & 7u;
+        uint qmask = (ci < 4u) ? (1u << ci) : (0xFu ^ (1u << (7u - ci)));
+        corner_stair_shape = (1u << 29u) | qmask;
+        block_id = top_corner ? 104u : 98u;
+    }
 
     // The packed voxel payload has a 7-bit block ID
     if (block_id > 127u) {
@@ -232,6 +247,31 @@ void update_rt_voxel_grid(
             }
         }
 #endif
+#ifdef VOXEL_FACE_CACHE_ACTIVE
+        if ((gl_VertexID & 3) == 0 && final_data != 0u) {
+            uint face = voxel_face_from_normal(world_normal);
+            vec2 uv_half = abs(tex_coord - mid_tex_coord);
+            bool has_uv = mid_tex_coord != vec2(0.0) && all(greaterThan(uv_half, vec2(1e-6)));
+            vec2 tile_min = has_uv ? (mid_tex_coord - uv_half) : vec2(0.0);
+            vec2 tile_ext = has_uv ? (2.0 * uv_half) : vec2(0.0);
+            vec3 view_t = mat3(gl_ModelViewMatrix) * tangent_attr.xyz;
+#ifdef PROGRAM_SHADOW
+            vec3 raw_t = mat3(shadowModelViewInverse) * view_t;
+            uint src_prio = 1u;
+#else
+            vec3 raw_t = mat3(gbufferModelViewInverse) * view_t;
+            uint src_prio = 2u;
+#endif
+            float t_len = length(raw_t);
+            vec3 world_t = t_len > 1e-4 ? (raw_t / t_len) : vec3(1.0, 0.0, 0.0);
+            vec3 world_b = cross(world_t, world_normal) * (tangent_attr.w < 0.0 ? -1.0 : 1.0);
+            uint orient = voxel_face_encode_orient(face, world_t, world_b);
+            voxel_face_cache_deposit(
+                cell, face, final_data, 0u,
+                tile_min, tile_ext, vertex_tint, orient, src_prio, has_uv
+            );
+        }
+#endif
         return;
     }
 
@@ -240,7 +280,12 @@ void update_rt_voxel_grid(
     // block (door, trapdoor, anvil, candle, chain, glass pane, bars, sign, slab,
     // fence, carpet, chest, modded decor) has at least one interior coordinate.
     bool has_interior = !is_fixed_shape && any(greaterThan(min(local_v, 1.0 - local_v), vec3(0.02)));
-    if (!is_fixed_shape) {
+    uint final_shape = corner_stair_shape;
+    if (corner_stair_shape != 0u) {
+        if (imageLoad(voxel_shape_img, cell).r != corner_stair_shape) {
+            imageAtomicMax(voxel_shape_img, cell, corner_stair_shape);
+        }
+    } else if (!is_fixed_shape) {
         // Nudge 0.5/16 inward along the face normal so single-sided faces whose
         // neighbors were culled by Sodium (e.g. dirt_path/farmland top at 15/16,
         // carpets at 1/16) quantize into the solid side of the face instead of
@@ -251,6 +296,7 @@ void update_rt_voxel_grid(
         uvec3 v_hi_m1 = uvec3(clamp(ceil(scaled - 0.02) - 1.0, vec3(0.0), vec3(15.0)));
         uint partial_bit = has_interior ? (1u << 30u) : 0u;
         uint sc = imageLoad(voxel_shape_img, cell).r;
+        final_shape = sc;
         for (int iter = 0; iter < 16; ++iter) {
             uint desired;
             if ((sc >> 31u) == 0u) {
@@ -263,13 +309,16 @@ void update_rt_voxel_grid(
                 desired = (1u << 31u) | (sc & (1u << 30u)) | partial_bit | pack_emitter_aabb(m_lo, m_hi);
             }
             if (desired == sc) {
+                final_shape = sc;
                 break;
             }
             uint observed = imageAtomicCompSwap(voxel_shape_img, cell, sc, desired);
             if (observed == sc) {
+                final_shape = desired;
                 break;
             }
             sc = observed;
+            final_shape = sc;
         }
     }
 
@@ -298,39 +347,65 @@ void update_rt_voxel_grid(
         | ((is_translucent ? 1u : 0u) << 23u)
         | ((block_id & 0x7Fu) << 24u);
     uint existing_voxel = imageLoad(voxel_img, cell).r;
-    if (existing_voxel >= header_bits) {
-        return;
-    }
-
-    vec2 sample_uv = (mid_tex_coord != vec2(0.0)) ? mid_tex_coord : tex_coord;
-    vec4 tex_sample = textureLod(tex, sample_uv, 0.0);
-    if (tex_sample.a < 0.1 && sample_uv != tex_coord) {
-        tex_sample = textureLod(tex, tex_coord, 0.0);
-    }
-    vec3 albedo_srgb = (tex_sample.a > 0.05) ? (tex_sample.rgb * vertex_tint) : vertex_tint;
-    vec3 linear_albedo = srgb_eotf_inv(clamp01(albedo_srgb));
-
-    uint packed_data = pack_voxel_data(
-        block_id,
-        0.0,
-        shape_class,
-        linear_albedo,
-        is_translucent,
-        false,
-        face_priority
-    );
-
-    uint previous = imageAtomicMax(voxel_img, cell, packed_data);
-#ifdef RTGI_EMITTER_SAMPLING
-    // Bits 8..15 conservatively mark occupied 4x4x4 sub-bricks for 2-level
-    // empty-space DDA skipping.
-    if (previous == 0u) {
-        ivec3 sub = (cell >> 2) & 1;
-        uint mark_bits = 1u << (8u + uint(sub.x | (sub.y << 1) | (sub.z << 2)));
-        ivec2 mark_texel = emitter_mark_texel(cell >> 3);
-        if ((imageLoad(rtgi_emitter_marks_img, mark_texel).r & mark_bits) != mark_bits) {
-            imageAtomicOr(rtgi_emitter_marks_img, mark_texel, mark_bits);
+    uint voxel_for_face = existing_voxel;
+    if (existing_voxel < header_bits) {
+        vec2 sample_uv = (mid_tex_coord != vec2(0.0)) ? mid_tex_coord : tex_coord;
+        vec4 tex_sample = textureLod(tex, sample_uv, 0.0);
+        if (tex_sample.a < 0.1 && sample_uv != tex_coord) {
+            tex_sample = textureLod(tex, tex_coord, 0.0);
         }
+        vec3 albedo_srgb = (tex_sample.a > 0.05) ? (tex_sample.rgb * vertex_tint) : vertex_tint;
+        vec3 linear_albedo = srgb_eotf_inv(clamp01(albedo_srgb));
+
+        uint packed_data = pack_voxel_data(
+            block_id,
+            0.0,
+            shape_class,
+            linear_albedo,
+            is_translucent,
+            false,
+            face_priority
+        );
+        voxel_for_face = max(existing_voxel, packed_data);
+
+        uint previous = imageAtomicMax(voxel_img, cell, packed_data);
+#ifdef RTGI_EMITTER_SAMPLING
+        // Bits 8..15 conservatively mark occupied 4x4x4 sub-bricks for 2-level
+        // empty-space DDA skipping.
+        if (previous == 0u) {
+            ivec3 sub = (cell >> 2) & 1;
+            uint mark_bits = 1u << (8u + uint(sub.x | (sub.y << 1) | (sub.z << 2)));
+            ivec2 mark_texel = emitter_mark_texel(cell >> 3);
+            if ((imageLoad(rtgi_emitter_marks_img, mark_texel).r & mark_bits) != mark_bits) {
+                imageAtomicOr(rtgi_emitter_marks_img, mark_texel, mark_bits);
+            }
+        }
+#endif
+    }
+
+#ifdef VOXEL_FACE_CACHE_ACTIVE
+    if ((gl_VertexID & 3) == 0 && voxel_for_face != 0u) {
+        uint face = voxel_face_from_normal(world_normal);
+        vec2 uv_half = abs(tex_coord - mid_tex_coord);
+        bool has_uv = mid_tex_coord != vec2(0.0) && all(greaterThan(uv_half, vec2(1e-6)));
+        vec2 tile_min = has_uv ? (mid_tex_coord - uv_half) : vec2(0.0);
+        vec2 tile_ext = has_uv ? (2.0 * uv_half) : vec2(0.0);
+        vec3 view_t = mat3(gl_ModelViewMatrix) * tangent_attr.xyz;
+#ifdef PROGRAM_SHADOW
+        vec3 raw_t = mat3(shadowModelViewInverse) * view_t;
+        uint src_prio = 1u;
+#else
+        vec3 raw_t = mat3(gbufferModelViewInverse) * view_t;
+        uint src_prio = 2u;
+#endif
+        float t_len = length(raw_t);
+        vec3 world_t = t_len > 1e-4 ? (raw_t / t_len) : vec3(1.0, 0.0, 0.0);
+        vec3 world_b = cross(world_t, world_normal) * (tangent_attr.w < 0.0 ? -1.0 : 1.0);
+        uint orient = voxel_face_encode_orient(face, world_t, world_b);
+        voxel_face_cache_deposit(
+            cell, face, voxel_for_face, final_shape,
+            tile_min, tile_ext, vertex_tint, orient, src_prio, has_uv
+        );
     }
 #endif
 }

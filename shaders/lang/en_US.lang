@@ -342,6 +342,8 @@ value.TEXTURE_FORMAT.TEXTURE_FORMAT_OLD = Old PBR
 
 option.ENVIRONMENT_REFLECTIONS         = Environment Reflections
 option.ENVIRONMENT_REFLECTIONS.comment = Screen-space reflections. Makes water and shiny blocks reflect their environment. Big performance impact
+option.PT_REFLECTIONS                  = Path-Traced Reflections
+option.PT_REFLECTIONS.comment          = Full-resolution textured 2-bounce path-traced specular reflections with emitter octree NEE, persistent ceilings, and Dual-History SVGF denoising
 option.SKY_REFLECTIONS                 = Sky Reflections
 option.SKY_REFLECTIONS.comment         = Makes water and shiny blocks reflect the sky
 option.SSR_ROUGHNESS_SUPPORT           = Roughness Support

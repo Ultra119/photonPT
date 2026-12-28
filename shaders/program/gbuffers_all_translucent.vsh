@@ -145,7 +145,7 @@ void main() {
     tbn = get_tbn_matrix();
 
 #if defined PROGRAM_GBUFFERS_WATER
-    update_rt_voxel_grid(material_mask, tint.rgb, at_midBlock, light_levels, mc_midTexCoord, uv);
+    update_rt_voxel_grid(material_mask, tint.rgb, at_midBlock, light_levels, mc_midTexCoord, uv, at_tangent);
 #endif
 
     vec3 raw_view_pos = transform(gl_ModelViewMatrix, gl_Vertex.xyz);
