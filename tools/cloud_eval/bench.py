@@ -568,10 +568,12 @@ def cmd_ab_git(args):
     import subprocess, tempfile
     W, H = map(int, args.size.split("x"))
     names = args.scenes.split(",") if args.scenes else ["Day10_Sunset", "Day20_MultiZ_Sun", "Day16_StormSun", "Day10_Cumulus"]
+    new_defs = [d for d in args.defines.split(",") if d] if getattr(args, "defines", "") else []
+    ref_defs = [d for d in args.ref_defines.split(",") if d] if getattr(args, "ref_defines", "") else []
 
     # 1. Render CURRENT working tree
-    r_new = Renderer(source([], mode="realtime"))
-    s_new = Suite(r_new, defines=[], use_scatter=True)
+    r_new = Renderer(source(new_defs, mode="realtime"))
+    s_new = Suite(r_new, defines=new_defs, use_scatter=True)
     r_new.accum = r_new.ctx.buffer(reserve=W * H * 16)
     r_new.accum.bind_to_storage_buffer(1)
     new_hdr, new_rgb = {}, {}
@@ -598,8 +600,8 @@ def cmd_ab_git(args):
             import runtime as runtime_mod
             clouds_mod.SHADERS = ref_shaders
             runtime_mod.SHADERS = ref_shaders
-            r_ref = Renderer(clouds_mod.source([], mode="realtime"))
-            s_ref = clouds_mod.Suite(r_ref, defines=[], use_scatter=True)
+            r_ref = Renderer(clouds_mod.source(ref_defs, mode="realtime"))
+            s_ref = clouds_mod.Suite(r_ref, defines=ref_defs, use_scatter=True)
             r_ref.accum = r_ref.ctx.buffer(reserve=W * H * 16)
             r_ref.accum.bind_to_storage_buffer(1)
             ref_hdr, ref_rgb = {}, {}
@@ -1011,6 +1013,8 @@ def main():
     p_df.add_argument("--scenes", default="")
     p_df.add_argument("--spp", type=int, default=4)
     p_df.add_argument("--size", default="800x450")
+    p_df.add_argument("--defines", default="", help="Comma-separated defines for working tree")
+    p_df.add_argument("--ref-defines", default="", help="Comma-separated defines for git ref")
     p_df.add_argument("--out", default="")
 
     p_pt = sub.add_parser("pt_cmp", help="Compare RT vs cached Clean PT (RGB, chroma, SH30, FAR>20km) + optional PNG")

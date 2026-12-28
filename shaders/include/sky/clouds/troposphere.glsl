@@ -22,8 +22,12 @@
 
 const float cloud_albedo = 0.9999;
 const vec3 cloud_ground_albedo = vec3(0.19, 0.20, 0.17);
-const float cloud_skin_step = 28.0;
-const float cloud_deep_growth = 1.65;
+// Scale surface skin step & interior step growth cleanly with PRIMARY_STEPS_H:
+//   low/medium/high (<=28) -> 28.0 m / 1.65 (unchanged)
+//   ultra (38)             -> 20.6 m / 1.55
+//   screenshot (48)        -> 16.3 m / 1.45
+const float cloud_skin_step = clamp(28.0 * (28.0 / float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H)), 14.0, 28.0);
+const float cloud_deep_growth = mix(1.65, 1.45, clamp((float(CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H) - 28.0) / 20.0, 0.0, 1.0));
 // Exact similarity transport scale matching cloud_scatter.csh (SCATTER_G = 0.60):
 // (1 - g_eff) / (1 - SCATTER_G) = (1 - 0.8882) / (1 - 0.60) = 0.2795
 const float cloud_scatter_g = 0.60;
@@ -237,7 +241,7 @@ float cloud_sun_depth_macro(
     vec3 zone_hft,
     vec4 cb_cache
 ) {
-    const int count = min(clamp(CLOUDS_VOLUMETRIC_LIGHTING_STEPS + 2, 6, 10), 6);
+    const int count = min(clamp(CLOUDS_VOLUMETRIC_LIGHTING_STEPS + 2, 6, 10), 7);
     const float growth = 1.65;
     const float init_k = (growth - 1.0) / (pow(growth, float(count)) - 1.0);
     float depth_max = troposphere_scatter_depth();
@@ -919,22 +923,36 @@ CloudsResult draw_troposphere_clouds(
             seg_dist0 = b1_dist;
             ext_scale = ext_scale_dm1;
             albedo_b = albedo_dm1;
+#if INFO >= 3
+            dsb = 48.0;
+#else
             dsb = 65.0;
+#endif
             uk_base = u_phi + float(seg) * 0.31;
             uc_base = u_cos + float(seg) * 0.27;
             j_sun = fract(u_lobe + 0.37 + float(seg) * 0.29);
             if (seg == 0) {
                 w = dir;
                 seg_w = cloud_albedo * f_tot;
+#if INFO >= 3
+                seg_steps = 9;
+                ds_grow = 1.56;
+#else
                 seg_steps = 7;
                 ds_grow = 1.68;
+#endif
             } else {
                 float phi_u = (seg == 1) ? u_phi : fract(u_phi + 0.5);
                 float cos_u = (seg == 1) ? u_cos : (1.0 - u_cos);
                 w = cloud_pt_sample_hg_u(dir, g_s1, cos_u, phi_u);
                 seg_w = cloud_albedo * (0.5 * rem);
+#if INFO >= 3
+                seg_steps = 7;
+                ds_grow = 1.58;
+#else
                 seg_steps = 5;
                 ds_grow = 1.75;
+#endif
             }
         }
 #if CLOUDS_PT_BOUNCES >= 3
@@ -964,9 +982,15 @@ CloudsResult draw_troposphere_clouds(
 #endif
             seg_dist0 = cur_dist;
             seg_w = thru;
+#if INFO >= 3
+            seg_steps = 8;
+            dsb = 72.0;
+            ds_grow = 1.54;
+#else
             seg_steps = 6;
             dsb = 95.0;
             ds_grow = 1.68;
+#endif
             uk_base = up;
             uc_base = uc;
             j_sun = fract(ul + 0.37);
