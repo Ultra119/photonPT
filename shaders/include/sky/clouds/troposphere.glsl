@@ -213,7 +213,7 @@ float cloud_sun_depth(
         float ds_far = rem / float(far_taps);
         for (int k = 0; k < far_taps && depth < max_depth; ++k) {
             float dist = near_limit + (float(k) + 0.5) * ds_far;
-            depth += ds_far * sample_cloud_sun_macro_2d(pos + dir * dist);
+            depth += ds_far * sample_cloud_sun_density_cached(pos + dir * dist, -90000.0, zone_hft, cb_cache);
         }
     }
 #endif
