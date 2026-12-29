@@ -58,30 +58,53 @@ void main() {
     }
 
 #if PT_REFL_FILTER_PASS == 0
-    int stride = 1;
+    int stride = (c.roughness >= 0.25) ? 2 : 1;
 #else
-    float contact_scale = clamp(c.hit_dist * 0.35, 0.35, 1.0);
-    float hist_boost = mix(1.4, 1.0, clamp01((c.history_len - 2.0) * 0.12));
-    float raw_stride = mix(2.0, 4.0, smoothstep(0.10, 0.65, c.roughness)) * contact_scale * hist_boost;
+    float contact_scale = clamp(c.hit_dist * 0.30, 0.45, 1.0);
+    float hist_boost = mix(1.5, 1.0, clamp01((c.history_len - 2.0) * 0.08));
+    float raw_stride = mix(2.0, 5.0, smoothstep(0.06, 0.45, c.roughness)) * contact_scale * hist_boost;
     int stride = max(int(round(raw_stride)), 1);
 #endif
 
-    float norm_exp = mix(40.0, 6.0, clamp01(c.roughness * 1.15));
+    float norm_exp = mix(48.0, 6.0, clamp01(c.roughness * 1.15));
     float depth_sigma = max(0.035 * c.view_z, 0.10);
-    float rough_sigma = mix(0.08, 0.22, c.roughness);
+    // Keep rough_sigma wide enough that per-texel Minecraft roughness detail on
+    // the same flat block face blends cleanly instead of trapping 1-SPP dither.
+    float rough_sigma = mix(0.20, 0.38, c.roughness);
 
-    float w_center = mix(1.5, 0.8, smoothstep(0.10, 0.45, c.roughness));
-    vec3 sum_rad = c.radiance * w_center;
+    // Filter in tone-mapped Reinhard space so bright sky/emitter fireflies
+    // average smoothly without salt-and-pepper blotches. Lower center weight
+    // when history_len is low (camera motion / disocclusion) washes out 1-SPP noise.
+    float hist_conf = clamp01((c.history_len - 2.0) * 0.10);
+    float w_center = mix(0.45, mix(0.95, 0.40, smoothstep(0.04, 0.25, c.roughness)), hist_conf);
+    float c_lum = dot(c.radiance, luminance_weights);
+    vec3 sum_rad = (c.radiance * rcp(1.0 + c_lum)) * w_center;
     float sum_dist = c.hit_dist * w_center;
     float sum_w = w_center;
 
+#if PT_REFL_FILTER_PASS == 0
     int n_taps = 9 + int(frameCounter < -1);
+#else
+    // Pass 1 adds 4 outer orthogonal ring-2 taps (+/- 2*stride) -> 2x wider
+    // smooth blur radius on glossy/rough surfaces at minimal cost.
+    int n_taps = 13 + int(frameCounter < -1);
+#endif
     for (int k = 0; k < n_taps; ++k) {
         if (k == 4) {
             continue;
         }
-        int dx = (k % 3) - 1;
-        int dy = (k / 3) - 1;
+        int dx, dy;
+        float w_spatial;
+        if (k < 9) {
+            dx = (k % 3) - 1;
+            dy = (k / 3) - 1;
+            w_spatial = (dx == 0 || dy == 0) ? 0.65 : 0.38;
+        } else {
+            int o = k - 9;
+            dx = (o == 0) ? -2 : ((o == 1) ? 2 : 0);
+            dy = (o == 2) ? -2 : ((o == 3) ? 2 : 0);
+            w_spatial = 0.28;
+        }
         ivec2 nb_px = texel + ivec2(dx, dy) * stride;
         if (any(lessThan(nb_px, ivec2(0))) || any(greaterThanEqual(nb_px, active_dims))) {
             continue;
@@ -97,19 +120,22 @@ void main() {
         float w_norm = pow(nd, norm_exp);
         float w_depth = c.is_hand ? 1.0 : exp(-abs(nb.view_z - c.view_z) / depth_sigma);
         float w_rough = exp(-abs(nb.roughness - c.roughness) / rough_sigma);
-        float w_spatial = (dx == 0 || dy == 0) ? 0.5 : 0.25;
         float w = w_spatial * w_norm * w_depth * w_rough;
         if (w <= 1e-4) {
             continue;
         }
-        sum_rad += w * nb.radiance;
+        float nb_lum = dot(nb.radiance, luminance_weights);
+        sum_rad += w * (nb.radiance * rcp(1.0 + nb_lum));
         sum_dist += w * nb.hit_dist;
         sum_w += w;
     }
 
     float inv_w = rcp(sum_w);
+    vec3 avg_tm = sum_rad * inv_w;
+    float avg_y = dot(avg_tm, luminance_weights);
+    vec3 out_rad = avg_tm * rcp(max(1.0 - avg_y, 1e-3));
     pt_refl_store(dst_bank, texel, full_size, pt_refl_pack(
-        sum_rad * inv_w, sum_dist * inv_w, c.normal, c.roughness, c.history_len, c.view_z, c.is_hand
+        out_rad, sum_dist * inv_w, c.normal, c.roughness, c.history_len, c.view_z, c.is_hand
     ));
 }
 

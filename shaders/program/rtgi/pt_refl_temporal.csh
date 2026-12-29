@@ -75,7 +75,7 @@ bool gather_history_exact(
     if (h.hit_dist <= 0.0 || h.is_hand != cur.is_hand) {
         return false;
     }
-    if (dot(cur.normal, h.normal) < 0.88 || abs(h.roughness - cur.roughness) > 0.10) {
+    if (dot(cur.normal, h.normal) < 0.88 || abs(h.roughness - cur.roughness) > 0.22) {
         return false;
     }
     if (!cur.is_hand && abs(h.view_z - cur.view_z) > max(0.06 * cur.view_z, 0.20)) {
@@ -118,7 +118,7 @@ bool gather_history_bilinear_full(
         if (h.hit_dist <= 0.0 || h.is_hand != cur.is_hand) {
             continue;
         }
-        if (dot(cur.normal, h.normal) < 0.80 || abs(h.roughness - cur.roughness) > 0.20) {
+        if (dot(cur.normal, h.normal) < 0.80 || abs(h.roughness - cur.roughness) > 0.30) {
             continue;
         }
         if (!cur.is_hand && abs(h.view_z - cur.view_z) > depth_tol) {
@@ -157,10 +157,13 @@ void main() {
 
     bool in_active = all(lessThan(texel, active_dims));
     PtReflSample cur;
+    bool is_untraced = false;
     bool needs_temporal = false;
     if (in_active) {
         cur = pt_refl_load(0, texel, full_size);
-        needs_temporal = (cur.hit_dist > 0.0 && cur.roughness > (pt_refl_smooth_cutoff + 0.005));
+        is_untraced = (cur.hit_dist > -0.75 && cur.hit_dist <= 0.0);
+        needs_temporal = is_untraced
+            || (cur.hit_dist > 0.0 && cur.roughness > (pt_refl_smooth_cutoff + 0.005));
     }
 
     bool any_rough;
@@ -226,11 +229,13 @@ void main() {
         return;
     }
 
-    bool cam_moved = length(cameraPosition - previousCameraPosition) > 1e-4;
+    // Continuous camera motion metric avoids sudden resets on motion start.
+    float cam_trans = length(cameraPosition - previousCameraPosition);
     vec3 d_fwd = abs(gbufferModelView[2].xyz - gbufferPreviousModelView[2].xyz);
     vec3 d_up  = abs(gbufferModelView[1].xyz - gbufferPreviousModelView[1].xyz);
-    bool cam_rotated = max_of(d_fwd) > 1e-4 || max_of(d_up) > 1e-4;
-    bool cam_exact_static = !cam_moved && !cam_rotated;
+    float cam_rot = max(max_of(d_fwd), max_of(d_up));
+    float cam_motion = clamp01(max(cam_trans * 6.0, cam_rot * 35.0));
+    bool cam_exact_static = (cam_trans <= 1e-4) && (cam_rot <= 1e-4);
 
     // 3x3 tone-mapped YCoCg moments.
     int cx = int(gl_LocalInvocationID.x) + 1;
@@ -251,19 +256,33 @@ void main() {
             if (!cur.is_hand && abs(abs(g.w) - cur.view_z) > max(0.15 * cur.view_z, 0.40)) {
                 continue;
             }
-            float w = (dx == 0 && dy == 0) ? 2.0 : 1.0;
+            float w = (dx == 0 && dy == 0) ? 1.5 : 1.0;
             m1 += w * yc.xyz;
             m2 += w * (yc.xyz * yc.xyz);
             m_w += w;
         }
     }
-    vec3 cur_yc = rgb_to_ycocg(pt_refl_tm(cur.radiance));
+    vec3 cur_rad = cur.radiance;
+    float cur_dist = cur.hit_dist;
+    if (is_untraced) {
+        if (m_w > 1e-4) {
+            cur_rad = pt_refl_inv_tm(ycocg_to_rgb(m1 / m_w));
+            cur_dist = 8.0;
+        } else {
+            cur_rad = vec3(0.0);
+            cur_dist = pt_refl_invalid;
+        }
+    }
+    vec3 cur_yc = rgb_to_ycocg(pt_refl_tm(cur_rad));
     vec3 mean_yc = m_w > 1e-4 ? (m1 / m_w) : cur_yc;
     vec3 var_yc = m_w > 1e-4 ? max0(m2 / m_w - mean_yc * mean_yc) : vec3(0.0);
     vec3 sigma_yc = sqrt(var_yc);
+    if (is_untraced && m_w < 2.5) {
+        sigma_yc = max(sigma_yc, vec3(0.05));
+    }
 
-    vec3 hist_rad = cur.radiance;
-    float hist_dist = cur.hit_dist;
+    vec3 hist_rad = cur_rad;
+    float hist_dist = cur_dist;
     float hist_len = 0.0;
     bool has_hist = false;
 
@@ -277,65 +296,88 @@ void main() {
         vec3 pos_view = rtgi_opaque_view_pos(surface, vec2(texel) + 0.5, full_size, jitter);
         vec3 pos_scene = (gbufferModelViewInverse * vec4(pos_view, 1.0)).xyz;
 
-        // Virtual reflection-point reprojection with surface fallback on disocclusion.
-        float parallax_w = 1.0 - smoothstep(0.15, 0.55, cur.roughness);
-        if (parallax_w > 0.05 && cur.hit_dist > 0.25 && cur.hit_dist < 128.0) {
+        // Reproject on the surface point first for a stable smoothed hit distance.
+        vec2 surf_px;
+        if (reproject_to_prev_pixel(pos_scene, full_size, surf_px)) {
+            has_hist = gather_history_bilinear_full(
+                prev_bank, surf_px, active_dims, full_size, cur,
+                hist_rad, hist_dist, hist_len
+            );
+        }
+
+        // Refine with virtual reflection parallax on low-roughness surfaces.
+        float parallax_w = 1.0 - smoothstep(0.06, 0.22, cur.roughness);
+        float stable_dist = has_hist ? hist_dist : cur_dist;
+        if (parallax_w > 0.05 && stable_dist > 0.25 && stable_dist < 96.0) {
             vec3 eye_scene = gbufferModelViewInverse[3].xyz;
             vec3 view_dir = normalize(pos_scene - eye_scene);
-            vec3 virt_scene = pos_scene + view_dir * (cur.hit_dist * parallax_w);
+            vec3 virt_scene = pos_scene + view_dir * (stable_dist * parallax_w);
             vec2 virt_px;
-            if (reproject_to_prev_pixel(virt_scene, full_size, virt_px)) {
-                has_hist = gather_history_bilinear_full(
+            vec3 v_rad;
+            float v_dist, v_len;
+            if (reproject_to_prev_pixel(virt_scene, full_size, virt_px)
+                && gather_history_bilinear_full(
                     prev_bank, virt_px, active_dims, full_size, cur,
-                    hist_rad, hist_dist, hist_len
-                );
-            }
-        }
-        if (!has_hist) {
-            vec2 surf_px;
-            if (reproject_to_prev_pixel(pos_scene, full_size, surf_px)) {
-                has_hist = gather_history_bilinear_full(
-                    prev_bank, surf_px, active_dims, full_size, cur,
-                    hist_rad, hist_dist, hist_len
-                );
+                    v_rad, v_dist, v_len
+                )) {
+                hist_rad = v_rad;
+                hist_dist = v_dist;
+                hist_len = v_len;
+                has_hist = true;
             }
         }
     }
 
-    vec3 out_rad = cur.radiance;
-    float out_dist = cur.hit_dist;
-    float out_len = 1.0;
+    vec3 out_rad = cur_rad;
+    float out_dist = cur_dist;
+    float out_len = (cur_dist > 0.0) ? 1.0 : 0.0;
 
     if (has_hist) {
-        float gamma = cam_exact_static
-            ? mix(2.2, 4.5, smoothstep(0.09, 0.50, cur.roughness))
-            : mix(1.2, 2.0, smoothstep(0.09, 0.50, cur.roughness));
-        vec3 clamp_lo = mean_yc - gamma * sigma_yc;
-        vec3 clamp_hi = mean_yc + gamma * sigma_yc;
-        vec3 hist_tm = ycocg_to_rgb(clamp(rgb_to_ycocg(pt_refl_tm(hist_rad)), clamp_lo, clamp_hi));
-        vec3 cur_tm = pt_refl_tm(cur.radiance);
+        if (is_untraced && m_w <= 1e-4) {
+            out_rad = hist_rad;
+            out_dist = hist_dist;
+            out_len = max(hist_len, 1.0);
+        } else {
+            // Motion-scaled variance box prevents snapping history to noisy 1-SPP mean.
+            float gamma_static = mix(2.5, 4.8, smoothstep(0.04, 0.45, cur.roughness));
+            float gamma_move   = mix(1.9, 3.6, smoothstep(0.04, 0.45, cur.roughness));
+            float gamma = mix(gamma_static, gamma_move, cam_motion);
+            vec3 clamp_lo = mean_yc - gamma * sigma_yc;
+            vec3 clamp_hi = mean_yc + gamma * sigma_yc;
+            vec3 hist_tm = ycocg_to_rgb(clamp(rgb_to_ycocg(pt_refl_tm(hist_rad)), clamp_lo, clamp_hi));
+            vec3 cur_tm = pt_refl_tm(cur_rad);
 
-        // Fast-adapt on sudden lighting or motion changes.
-        float mean_y = mean_yc.x;
-        float hist_y = rgb_to_ycocg(pt_refl_tm(hist_rad)).x;
-        float y_diff = abs(mean_y - hist_y);
-        bool fast_change = y_diff > max(0.06, 0.45 * max(mean_y, hist_y)) + 1.5 * sigma_yc.x;
+            // Fast-adapt on genuine lighting changes while ignoring normal 1-SPP variance.
+            float mean_y = mean_yc.x;
+            float hist_y = rgb_to_ycocg(pt_refl_tm(hist_rad)).x;
+            float y_diff = abs(mean_y - hist_y);
+            float rel_tol = mix(0.60, 1.00, smoothstep(0.10, 0.55, cur.roughness));
+            float sig_tol = mix(2.2, 3.4, smoothstep(0.10, 0.55, cur.roughness));
+            bool fast_change = y_diff > max(0.10, rel_tol * max(mean_y, hist_y)) + sig_tol * sigma_yc.x;
 
-        float max_hist = cam_exact_static
-            ? mix(16.0, 30.0, smoothstep(0.09, 0.50, cur.roughness))
-            : mix(5.0, 10.0, smoothstep(0.09, 0.50, cur.roughness));
-        out_len = fast_change ? min(hist_len * 0.5 + 1.0, 4.0) : min(hist_len + 1.0, max_hist);
+            if (is_untraced) {
+                float u_alpha = fast_change ? 0.30 : (cam_exact_static ? 0.0 : 0.06 * cam_motion);
+                out_rad = pt_refl_inv_tm(mix(hist_tm, cur_tm, u_alpha));
+                out_dist = hist_dist;
+                out_len = fast_change ? min(hist_len * 0.5 + 1.0, 6.0) : max(hist_len, 1.0);
+            } else {
+                float max_hist_static = mix(18.0, 30.0, smoothstep(0.04, 0.45, cur.roughness));
+                float max_hist_move   = mix(12.0, 22.0, smoothstep(0.04, 0.45, cur.roughness));
+                float max_hist = mix(max_hist_static, max_hist_move, cam_motion);
+                out_len = fast_change ? min(hist_len * 0.5 + 1.0, 6.0) : min(hist_len + 1.0, max_hist);
 
-        float min_alpha = cam_exact_static
-            ? mix(0.07, 0.033, smoothstep(0.09, 0.50, cur.roughness))
-            : mix(0.22, 0.12, smoothstep(0.09, 0.50, cur.roughness));
-        float alpha = max(rcp(out_len), min_alpha);
-        if (fast_change) {
-            alpha = max(alpha, 0.35);
+                float min_alpha_static = mix(0.055, 0.033, smoothstep(0.04, 0.45, cur.roughness));
+                float min_alpha_move   = mix(0.095, 0.055, smoothstep(0.04, 0.45, cur.roughness));
+                float min_alpha = mix(min_alpha_static, min_alpha_move, cam_motion);
+                float alpha = max(rcp(out_len), min_alpha);
+                if (fast_change) {
+                    alpha = max(alpha, 0.28);
+                }
+
+                out_rad = pt_refl_inv_tm(mix(hist_tm, cur_tm, alpha));
+                out_dist = mix(hist_dist, cur_dist, max(alpha, 0.15));
+            }
         }
-
-        out_rad = pt_refl_inv_tm(mix(hist_tm, cur_tm, alpha));
-        out_dist = mix(hist_dist, cur.hit_dist, max(alpha, 0.20));
     }
 
     pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(

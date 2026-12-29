@@ -160,7 +160,8 @@ bool rtgi_is_opaque_solid(uint material) {
         || (material >= 6u && material <= 13u)
         || (material >= 16u && material <= 31u)
         || material == 58u
-        || (material >= 97u && material <= 113u && material != 102u);
+        || (material >= 97u && material <= 113u && material != 102u)
+        || material >= 128u;
 }
 
 bool rtgi_material_matches(uint a, uint b) {

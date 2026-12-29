@@ -9,6 +9,7 @@ const ivec3 workGroups = ivec3(8192, 1, 1);
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 uniform sampler2D depthtex1;
+uniform sampler2D colortex1;
 #ifdef SPECULAR_MAPPING
 uniform sampler2D colortex2;
 #endif
@@ -23,6 +24,7 @@ uniform float near;
 uniform float far;
 
 #include "/include/utility/encoding.glsl"
+#include "/include/surface/material.glsl"
 #include "/include/lighting/voxel/voxel_storage.glsl"
 #include "/include/lighting/voxel/voxel_face_cache.glsl"
 
@@ -139,27 +141,52 @@ void main() {
         }
 #endif
 
-#ifdef SPECULAR_MAPPING
+        // PBR metadata capture into bufferObject.7 w1.z bits 22..31:
+        // uses LabPBR/OldPBR colortex2 when authored, falling back cleanly to
+        // balanced vanilla hardcoded roughness/metalness from colortex1.
         uint cur_w1z = voxel_face_slots[idx].w1.z;
         if ((cur_w1z & (1u << 31u)) == 0u || geom_changed) {
             ivec2 px;
             float face_z, scene_z;
             if (project_face_to_depth(voxel_cell, face, px, face_z, scene_z)
                 && abs(scene_z - face_z) < 0.65) {
+                float pbr_rough = 0.85;
+                bool pbr_metal = false;
+                float pbr_em = 0.0;
+                bool has_spec_map = false;
+#ifdef SPECULAR_MAPPING
                 vec4 g2 = texelFetch(colortex2, px, 0);
                 vec4 spec = vec4(unpack_unorm_2x8(g2.z), unpack_unorm_2x8(g2.w));
 #if defined POM && defined POM_SHADOW
                 spec.a = fract(spec.a * 2.0);
 #endif
 #if TEXTURE_FORMAT == TEXTURE_FORMAT_LAB
-                float pbr_rough = sqr(1.0 - spec.r);
-                bool pbr_metal = spec.g >= (229.5 / 255.0);
-                float pbr_em = (spec.a < (254.5 / 255.0)) ? spec.a : 0.0;
+                bool empty_spec = max_of(spec.rgb) < (0.5 / 255.0)
+                    && (spec.a < (0.5 / 255.0) || spec.a > (254.5 / 255.0));
+                if (!empty_spec) {
+                    pbr_rough = max(sqr(1.0 - spec.r), 0.002);
+                    pbr_metal = spec.g >= (229.5 / 255.0);
+                    pbr_em = (spec.a < (254.5 / 255.0)) ? spec.a : 0.0;
+                    has_spec_map = true;
+                }
 #else
-                float pbr_rough = sqr(1.0 - spec.r);
-                bool pbr_metal = spec.g > 0.5;
-                float pbr_em = spec.b;
+                bool empty_spec = max_of(spec.rgb) < (0.5 / 255.0);
+                if (!empty_spec) {
+                    pbr_rough = max(sqr(1.0 - spec.r), 0.002);
+                    pbr_metal = spec.g > 0.5;
+                    pbr_em = spec.b;
+                    has_spec_map = true;
+                }
 #endif
+#endif
+                if (!has_spec_map) {
+                    vec4 g1 = texelFetch(colortex1, px, 0);
+                    vec2 gb0 = unpack_unorm_2x8(g1.x);
+                    vec2 gb1 = unpack_unorm_2x8(g1.y);
+                    vec3 alb_srgb = vec3(gb0, gb1.x);
+                    uint mm = uint(round(255.0 * gb1.y));
+                    material_vanilla_pbr_summary(mm, alb_srgb, pbr_rough, pbr_metal);
+                }
                 uint r4 = uint(clamp(round(pbr_rough * 15.0), 0.0, 15.0));
                 uint m1 = pbr_metal ? 1u : 0u;
                 uint e4 = uint(clamp(round(pbr_em * 15.0), 0.0, 15.0));
@@ -167,7 +194,6 @@ void main() {
                 voxel_face_slots[idx].w1.z = (cur_w1z & 0x003FFFFFu) | pbr_bits;
             }
         }
-#endif
         return;
     }
 

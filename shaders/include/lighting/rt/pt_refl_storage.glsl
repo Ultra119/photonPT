@@ -20,11 +20,14 @@
 #include "/include/lighting/voxel/voxel_constants.glsl"
 #include "/include/surface/material.glsl"
 
-const float pt_refl_invalid        = -1.0;
-const float pt_refl_smooth_cutoff  = 0.09;
-const float pt_refl_max_roughness  = 0.85;
-const float pt_refl_fade_roughness = 0.70;
-const float pt_refl_max_distance   = rt_primary_max_distance;
+const float pt_refl_invalid              = -1.0;
+const float pt_refl_untraced             = -0.5;
+const float pt_refl_smooth_cutoff        = 0.025;
+const float pt_refl_halfres_roughness    = 0.22;
+const float pt_refl_quarterres_roughness = 0.45;
+const float pt_refl_max_roughness        = 0.85;
+const float pt_refl_fade_roughness       = 0.70;
+const float pt_refl_max_distance         = rt_primary_max_distance;
 
 struct PtReflSample {
     vec3 radiance;
@@ -127,17 +130,23 @@ void pt_refl_store(int bank, ivec2 texel, ivec2 dims, uvec4 packed_val) {
 // Full-res specular Fresnel, tint, and roughness fade.
 vec3 pt_refl_demodulated_weight(Material material, float NoV) {
     vec3 albedo_tint = material.is_hardcoded_metal ? material.albedo : vec3(1.0);
-    float NoV_eff = mix(NoV, max(NoV, 0.35 * material.roughness), material.roughness);
-    vec3 fresnel;
-    if (material.is_hardcoded_metal) {
-        fresnel = fresnel_lazanyi_2019(NoV_eff, material.f0, material.f82);
-    } else if (material.is_metal) {
-        fresnel = fresnel_schlick(NoV_eff, material.albedo);
-    } else {
-        fresnel = fresnel_dielectric(NoV_eff, material.f0.x);
-    }
-    float rough_fade = 1.0 - smoothstep(pt_refl_fade_roughness, pt_refl_max_roughness, material.roughness);
-    vec3 ms_comp = get_specular_multiscatter_compensation(material.f0, material.roughness, NoV);
+    float r = clamp01(material.roughness);
+    float rough_grazing_damp = sqr(1.0 - r);
+
+    // Roughness-attenuated environment Fresnel (Lagarde / Frostbite):
+    // strongly suppresses grazing reflection boost on flat rough dielectrics
+    // while preserving full physical Fresnel on smooth mirrors, glass, and puddles.
+    vec3 fresnel_die = fresnel_dielectric(NoV, material.f0.x);
+    fresnel_die = mix(vec3(material.f0.x), fresnel_die, rough_grazing_damp * (1.0 - r));
+
+    vec3 fresnel_met = material.is_hardcoded_metal
+        ? fresnel_lazanyi_2019(NoV, material.f0, material.f82)
+        : fresnel_schlick(NoV, material.f0);
+    fresnel_met = mix(material.f0, fresnel_met, mix(0.35, 1.0, rough_grazing_damp));
+
+    vec3 fresnel = mix(fresnel_die, fresnel_met, material.metalness);
+    float rough_fade = 1.0 - smoothstep(pt_refl_fade_roughness, pt_refl_max_roughness, r);
+    vec3 ms_comp = get_specular_multiscatter_compensation(material.f0, r, NoV);
     return albedo_tint * fresnel * ms_comp * (material.ssr_multiplier * rough_fade);
 }
 

@@ -91,7 +91,26 @@ vec3 pt_refl_sample_ggx_vndf(vec3 viewer_dir, vec2 alpha, vec2 hash) {
 void main() {
     ivec2 full_size = textureSize(depthtex1, 0);
     ivec2 active_dims = pt_refl_active_dims(full_size);
-    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    // Rotating Bayer mapping across each 2x2 block of workgroups (16x8 px):
+    //   - Smooth / hand : all 4 subgroups trace (full-res)
+    //   - Satin         : 2 subgroups trace (checkerboard)
+    //   - Rough         : 1 subgroup traces (rotating 2x2)
+    bool paired = ((gl_WorkGroupID.x | 1u) < gl_NumWorkGroups.x)
+        && ((gl_WorkGroupID.y | 1u) < gl_NumWorkGroups.y);
+    uint wave = 0u;
+    ivec2 texel;
+    if (paired) {
+        uvec2 wg_sub = gl_WorkGroupID.xy & 1u;
+        wave = wg_sub.x | (wg_sub.y << 1u);
+        uint lane = gl_LocalInvocationIndex;
+        uint bayer = wave ^ ((uint(frameCounter) & 1u) << 1u) ^ ((uint(frameCounter) >> 1u) & 1u);
+        uint sx = ((bayer + 1u) >> 1u) & 1u;
+        uint sy = bayer & 1u;
+        texel = ivec2(gl_WorkGroupID.xy >> 1u) * ivec2(16, 8)
+            + ivec2(((lane & 7u) << 1u) | sx, ((lane >> 3u) << 1u) | sy);
+    } else {
+        texel = ivec2(gl_GlobalInvocationID.xy);
+    }
     if (any(greaterThanEqual(texel, full_size))) {
         return;
     }
@@ -176,10 +195,25 @@ void main() {
         return;
     }
 
+    // Adaptive resolution for rough surfaces; mirrors and held items stay full-res.
+    if (!is_hand
+        && ((wave >= 2u && material.roughness >= pt_refl_halfres_roughness)
+            || (wave >= 1u && material.roughness >= pt_refl_quarterres_roughness))) {
+        pt_refl_store(0, texel, full_size, pt_refl_pack(
+            vec3(0.0), pt_refl_untraced, normal, material.roughness, 0.0, view_dist, false
+        ));
+        return;
+    }
+
     vec3 eye_scene = gbufferModelViewInverse[3].xyz;
     vec3 world_dir = normalize(position_scene - eye_scene);
 
-    // Deterministic rays for roughness <= 0.09; truncated GGX VNDF above.
+    // Guard steep PBR normal maps against backfacing view vectors.
+    if (dot(normal, -world_dir) < 0.01) {
+        normal = flat_normal;
+    }
+
+    // True mirrors trace deterministic rays; rougher surfaces use GGX VNDF cones.
     vec3 ray_dir;
     float g_weight = 1.0;
     if (material.roughness <= pt_refl_smooth_cutoff) {
@@ -188,9 +222,18 @@ void main() {
             ray_dir = reflect(world_dir, flat_normal);
         }
     } else {
-        float eff_rough = material.roughness * smoothstep(0.08, 0.18, material.roughness);
-        vec4 stbn = sample_stbn(texel, frameCounter + 17);
-        vec2 hash = vec2(stbn.x * 0.80, stbn.y);
+        float eff_rough = material.roughness;
+        // Sample STBN at the active sub-grid coordinate so 1/2-res and 1/4-res
+        // tracing preserves true blue-noise cancellation instead of clumpy dither.
+        ivec2 stbn_px = (material.roughness >= pt_refl_quarterres_roughness && !is_hand)
+            ? (texel >> 1)
+            : ((material.roughness >= pt_refl_halfres_roughness && !is_hand)
+                ? ivec2(texel.x >> 1, texel.y)
+                : texel);
+        vec4 stbn = sample_stbn(stbn_px, frameCounter + 17);
+        // Trim the grazing VNDF tail to suppress 1-SPP specular fireflies.
+        float vndf_trim = mix(0.52, 0.35, smoothstep(0.05, 0.50, material.roughness));
+        vec2 hash = vec2(stbn.x * vndf_trim, stbn.y);
 
         mat3 tbn = get_tbn_matrix(normal);
         vec3 tangent_dir = world_dir * tbn;
@@ -206,7 +249,7 @@ void main() {
         float alpha_sq = sqr(material.roughness);
         float v1 = v1_smith_ggx(NoV, alpha_sq);
         float v2 = v2_smith_ggx(NoL, NoV, alpha_sq);
-        g_weight = clamp(2.0 * NoL * v2 / max(v1, 1e-4), 0.0, 1.5);
+        g_weight = clamp(2.0 * NoL * v2 / max(v1, 1e-4), 0.35, 1.15);
     }
 
     // Pack receiver fields before tracing to reduce live VGPRs.
@@ -237,10 +280,11 @@ void main() {
 
     final_rad *= unpackHalf2x16(gw_sl_p).x;
 
-    // Compress specular fireflies above 14.0.
+    // Soft-compress specular fireflies (tighter knee on rough VNDF cones).
     float lum = dot(final_rad, luminance_weights);
-    if (lum > 14.0) {
-        final_rad *= (14.0 + 4.0 * log2(1.0 + (lum - 14.0) * 0.25)) / lum;
+    float ff_knee = mix(14.0, 8.0, smoothstep(0.04, 0.25, unpackUnorm4x8(packed_nr).z));
+    if (lum > ff_knee) {
+        final_rad *= (ff_knee + 3.0 * log2(1.0 + (lum - ff_knee) * 0.25)) / lum;
     }
 
     vec3 safe_rad = (!any(isnan(final_rad)) && !any(isinf(final_rad)))

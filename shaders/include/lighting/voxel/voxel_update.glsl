@@ -107,6 +107,13 @@ void update_rt_voxel_grid(
         block_id = top_corner ? 104u : 98u;
     }
 
+    // Full-cube PBR material classes (144..155) keep the 1-vertex-
+    // per-quad full-cube fast path in voxel_img (exact roughness & metalness
+    // flow to 2nd-bounce PT reflections via bufferObject.7 PBR metadata).
+    if (block_id >= 144u && block_id <= 155u) {
+        block_id = 103u;
+    }
+
     // The packed voxel payload has a 7-bit block ID
     if (block_id > 127u) {
         block_id = 111u;

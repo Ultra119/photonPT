@@ -101,10 +101,10 @@ vec3 diffuse_hammon(
 
 // Kulla-Conty Multi-Scattering Specular Energy Compensation
 vec3 get_specular_multiscatter_compensation(vec3 f0, float roughness, float NoV) {
-    float e_s = exp(-4.0 * max(NoV, 1e-2) * (1.0 - roughness));
-    float E_mu = clamp01(mix(1.0 - roughness * 0.5, mix(e_s, 1.0, 0.15 + 0.85 * NoV), roughness));
-    vec3 E_avg = f0 + (vec3(1.0) - f0) * 0.45;
-    vec3 f_ms = (vec3(1.0) - E_mu) * E_avg / max(vec3(1e-4), vec3(1.0) - E_avg * (1.0 - E_mu));
+    float a = clamp01(roughness);
+    float E_mu = clamp01(1.0 - a * (0.45 - 0.30 * NoV) - 0.25 * a * a * (1.0 - NoV));
+    vec3 F_avg = f0 * (20.0 / 21.0) + vec3(1.0 / 21.0);
+    vec3 f_ms = (vec3(1.0) - E_mu) * F_avg / max(vec3(1e-4), vec3(1.0) - F_avg * (1.0 - E_mu));
     return vec3(1.0) + f_ms;
 }
 
