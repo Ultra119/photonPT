@@ -62,7 +62,7 @@ CloudsResult draw_cirrus_clouds(
     float tau_sun = (0.40 * tau_v + 0.35 * t1 + 0.35 * t2) * slant_l;
 
     // 22-deg ice halo weight
-    float halo_22_w = high_amt.w * (0.35 + 0.65 * veil_share);
+    float halo_22_w = high_amt.w * (0.15 + 0.85 * veil_share);
 
     return upper_cloud_shade_layer(
         air_viewer_pos,

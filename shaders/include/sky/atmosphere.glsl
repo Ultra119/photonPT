@@ -90,17 +90,17 @@ vec3 atmosphere_mie_phase_sun(float nu) {
 }
 
 vec3 atmosphere_mie_phase_moon(float nu) {
-    float moonIntensity = 1.02;
+    // Match lunar Mie scale to sun (0.20) using actual lunar angular radius.
+    const float moon_mie_scale = 0.22;
 
     float t = float(moonPhase) / 4.0;
     t = t > 1.0 ? 2.0 - t : t;
     t = sqr(1.0 - t) * 0.04 + 0.96; // small phase difference
 
-    float r = nvidia_phase_area(nu, 0.895 * t, 1.0, 2 * moon_angular_radius);
-    float g = nvidia_phase_area(nu, 0.90 * t, 1.0, 2 * moon_angular_radius);
-    float b = nvidia_phase_area(nu, 0.905 * t, 1.0, 2 * moon_angular_radius);
-    vec3 nvidiaRGB = vec3(r, g, b);
-    return nvidiaRGB * moonIntensity;
+    float r = nvidia_phase_area(nu, 0.815 * t, 1.0, moon_angular_radius);
+    float g = nvidia_phase_area(nu, 0.825 * t, 1.0, moon_angular_radius);
+    float b = nvidia_phase_area(nu, 0.835 * t, 1.0, moon_angular_radius);
+    return vec3(r, g, b) * moon_mie_scale;
 }
 
 // Post-processing applied to the atmosphere color (no-op at physical defaults)
