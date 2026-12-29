@@ -35,8 +35,11 @@ CloudsResult upper_cloud_shade_layer(
     float cos_vl = dot(ray_dir, light);
 
     // Primary phase with optional halo/corona
+    // Smooth rational cap prevents a flat disc around the moon/sun.
     vec4 mie_p = mie_hg_draine_params(droplet_um);
-    float phase1 = mie_hg_draine_phase(cos_vl, mie_p, moonlit ? 4.5 : 16.0);
+    float raw_phase1 = mie_hg_draine_phase(cos_vl, mie_p, 64.0);
+    float phase_cap = moonlit ? 2.4 : 16.0;
+    float phase1 = (raw_phase1 * phase_cap) / (raw_phase1 + phase_cap);
     if (corona_w > 0.01) {
             float corona = henyey_greenstein_phase_safe(cos_vl, 0.90);
         phase1 = mix(phase1, max(phase1, 0.55 * corona), 0.65 * corona_w);

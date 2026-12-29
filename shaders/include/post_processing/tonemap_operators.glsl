@@ -119,4 +119,57 @@ vec3 tonemap_reinhard_jodie(vec3 rgb) {
     return mix(rgb / (dot(rgb, luminance_weights) + 1.0), reinhard, reinhard);
 }
 
+// AgX highlight-preserving tonemap curve.
+vec3 tonemap_agx(vec3 rgb) {
+    // Row-major inset/outset matrices matching Photon's row-vector convention.
+    const mat3 agx_inset = mat3(
+        0.842479062253094,  0.0784335999999992, 0.0792237451477643,
+        0.0423282422610123, 0.878468636469772,  0.0791661274605434,
+        0.0423756549057051, 0.0784336,          0.879142973793104
+    );
+    const mat3 agx_outset = mat3(
+         1.19687900512017,  -0.0980208811401368, -0.0990297440797205,
+        -0.0528968517574562, 1.15190312990417,   -0.0989611768448433,
+        -0.0529716355144438,-0.0980434501171241,  1.15107367264116
+    );
+    const float min_ev = -12.47393;
+    const float max_ev = 4.026069;
+
+    vec3 c = max(rgb * working_to_display_color, vec3(0.0));
+    c = max(c * agx_inset, vec3(1e-10));
+    c = clamp01((log2(c) - min_ev) * rcp(max_ev - min_ev));
+
+    vec3 c2 = c * c;
+    vec3 c4 = c2 * c2;
+    c = 15.5 * c4 * c2 - 40.14 * c4 * c + 31.96 * c4
+        - 6.868 * c2 * c + 0.4298 * c2 + 0.1191 * c - 0.00232;
+
+    c = clamp01(c * agx_outset);
+    // AgX contrast polynomial outputs ~gamma 2.2 display encoding -> linearize
+    c = pow(c, vec3(2.2));
+    return max0(c * display_to_working_color);
+}
+
+// Khronos PBR Neutral: linear below 0.8, smooth highlight roll-off above.
+vec3 tonemap_pbr_neutral(vec3 rgb) {
+    const float start_comp = 0.76;
+    const float desat = 0.15;
+
+    vec3 c = max0(rgb * working_to_display_color);
+    float x = min_of(c);
+    float offset = (x < 0.08) ? (x - 6.25 * x * x) : 0.04;
+    c = max0(c - offset);
+
+    float peak = max_of(c);
+    if (peak >= start_comp) {
+        const float d = 1.0 - start_comp;
+        float new_peak = 1.0 - (d * d) * rcp(peak + d - start_comp);
+        c *= new_peak * rcp(max(peak, 1e-6));
+        float g = 1.0 - rcp(desat * (peak - new_peak) + 1.0);
+        c = mix(c, vec3(new_peak), g);
+    }
+
+    return max0(c * display_to_working_color);
+}
+
 #endif // INCLUDE_MISC_TONEMAP_OPERATORS

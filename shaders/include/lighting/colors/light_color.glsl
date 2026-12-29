@@ -12,7 +12,7 @@ uniform float moon_phase_brightness;
 // dominates over torches in daylight, while auto exposure keeps midday output
 // 1:1 and opens up indoors/at night.
 float get_sun_exposure() {
-#if AUTO_EXPOSURE == AUTO_EXPOSURE_OFF
+#if POSTFX_MODE != POSTFX_MODE_MOVIE && AUTO_EXPOSURE == AUTO_EXPOSURE_OFF
     const float base_scale = 7.0 * SUN_I;
 
     float blue_hour

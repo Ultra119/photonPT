@@ -46,7 +46,10 @@ void main() {
         vec2 uv_src = clamp(tile_uv, pad_amount, 1.0 - pad_amount) * src_tile_scale
             + src_tile_offset;
 
-        const float src_weight = mix(0.25, 0.90, 0.5 * BLOOM_SPREAD);
+        // Per-octave veil decay weighting
+        float octave_t = float(BLOOM_TILE_INDEX) * 0.25;
+        float src_weight = mix(0.24, 0.80, 0.5 * BLOOM_SPREAD) * mix(1.06, 0.78, octave_t);
+        src_weight = clamp(src_weight, 0.15, 0.88);
         bloom_tile = texelFetch(SRC_SAMPLER, texel, 0).rgb * (1.0 - src_weight); // Destination tile.
         bloom_tile += BLOOM_UPSAMPLING_FILTER(SRC_SAMPLER, uv_src).rgb * src_weight; // Source tile.
     } else {
@@ -65,7 +68,9 @@ void main() {
     vec2 uv_src = clamp(uv, pad_amount, 1.0 - pad_amount) * src_tile_scale
         + src_tile_offset;
 
-    const float src_weight = mix(0.25, 0.90, 0.5 * BLOOM_SPREAD);
+    float octave_t = float(BLOOM_TILE_INDEX) * 0.25;
+    float src_weight = mix(0.24, 0.80, 0.5 * BLOOM_SPREAD) * mix(1.06, 0.78, octave_t);
+    src_weight = clamp(src_weight, 0.15, 0.88);
     bloom_tile = texelFetch(SRC_SAMPLER, texel, 0).rgb * (1.0 - src_weight); // Destination tile.
     bloom_tile += BLOOM_UPSAMPLING_FILTER(SRC_SAMPLER, uv_src).rgb * src_weight; // Source tile.
 #endif
