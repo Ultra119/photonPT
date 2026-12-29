@@ -303,8 +303,8 @@ void main() {
     uint weight_sl_p = packHalf2x16(vec2(wd.z, skylight));
     uint ray_dir_p = packUnorm2x16(clamp01(encode_unit_vector(pt_ray_dir)));
 
-    float water_pt_pixel_dist = min(float(rt_voxel_dim) * 0.5, 64.0);
-    float water_pt_ray_dist = min(float(rt_voxel_dim) * 0.5, 80.0);
+    float water_pt_pixel_dist = min(float(rt_voxel_dim) * 0.5 - 4.0, float(PT_REFL_WATER_DISTANCE));
+    float water_pt_ray_dist = min(float(rt_voxel_dim) * 0.5 - 4.0, float(max(PT_REFL_WATER_DISTANCE, PT_REFL_RAY_DISTANCE)));
     vec3 refl_rad = vec3(0.0);
     float pt_hit_dist = pt_refl_sky_distance;
     bool pt_hit_surface = false;
@@ -389,7 +389,7 @@ void main() {
         refl_rad *= (14.0 + 4.0 * log2(1.0 + (pt_lum - 14.0) * 0.25)) / pt_lum;
     }
 
-    vec3 out_refl = refl_rad * ws.x;
+    vec3 out_refl = refl_rad * (ws.x * PT_REFL_INTENSITY);
     out_refl = purkinje_shift(out_refl, vec2(0.0, ws.y));
     if (!any(isnan(out_refl)) && !any(isinf(out_refl))) {
         vec4 cur = imageLoad(colorimg13, out_texel);

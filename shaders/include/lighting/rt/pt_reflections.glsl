@@ -492,7 +492,7 @@ vec3 pt_refl_trace(
                            packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
 
         // Trace second bounce on reflective/metallic hits (or smooth LabPBR/OldPBR) within 24 blocks.
-#ifdef PT_REFL_WATER_FAST
+#if defined PT_REFL_WATER_FAST || !defined PT_REFL_SECOND_BOUNCE
         break;
 #else
         bool hit_has_pbr = (hit_pbr & (1u << 9u)) != 0u;

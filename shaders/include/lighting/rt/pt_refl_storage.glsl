@@ -23,11 +23,20 @@
 const float pt_refl_invalid              = -1.0;
 const float pt_refl_untraced             = -0.5;
 const float pt_refl_smooth_cutoff        = 0.025;
+#if PT_REFL_ROUGH_SUBRES == 0
+const float pt_refl_halfres_roughness    = 2.0;
+const float pt_refl_quarterres_roughness = 2.0;
+#elif PT_REFL_ROUGH_SUBRES == 2
+const float pt_refl_halfres_roughness    = 0.12;
+const float pt_refl_quarterres_roughness = 0.30;
+#else
 const float pt_refl_halfres_roughness    = 0.22;
 const float pt_refl_quarterres_roughness = 0.45;
-const float pt_refl_max_roughness        = 0.85;
-const float pt_refl_fade_roughness       = 0.70;
-const float pt_refl_max_distance         = rt_primary_max_distance;
+#endif
+const float pt_refl_max_roughness        = float(PT_REFL_MAX_ROUGHNESS);
+const float pt_refl_fade_roughness       = max(pt_refl_max_roughness - 0.15, 0.05);
+const float pt_refl_max_distance         = min(float(RT_CLIPMAP_SIZE) * 0.5 - 4.0, float(PT_REFL_DISTANCE));
+const float pt_refl_ray_distance         = min(float(RT_CLIPMAP_SIZE) * 0.5 - 4.0, float(PT_REFL_RAY_DISTANCE));
 
 struct PtReflSample {
     vec3 radiance;
@@ -147,7 +156,7 @@ vec3 pt_refl_demodulated_weight(Material material, float NoV) {
     vec3 fresnel = mix(fresnel_die, fresnel_met, material.metalness);
     float rough_fade = 1.0 - smoothstep(pt_refl_fade_roughness, pt_refl_max_roughness, r);
     vec3 ms_comp = get_specular_multiscatter_compensation(material.f0, r, NoV);
-    return albedo_tint * fresnel * ms_comp * (material.ssr_multiplier * rough_fade);
+    return albedo_tint * fresnel * ms_comp * (material.ssr_multiplier * rough_fade * PT_REFL_INTENSITY);
 }
 
 #endif // PT_REFLECTIONS

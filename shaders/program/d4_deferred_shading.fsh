@@ -477,6 +477,10 @@ void main() {
         }
 #endif
 
+#ifdef PT_REFLECTIONS
+        material.roughness = clamp(material.roughness * PT_REFL_ROUGHNESS_SCALE, 0.002, 1.0);
+#endif
+
         // Calculate lighting dot products
 
         float NoL = dot(normal, light_dir);
@@ -636,6 +640,15 @@ void main() {
             float ssr_weight = 1.0;
 #ifdef PT_REFLECTIONS
             float refl_view_dist = max(-position_view.z, 1e-4);
+            // Smooth 12-block horizon fade (84..96m on 256+ clipmaps):
+            // kill near-field SSR completely inside PT range, and keep distant
+            // SSR strictly as a far-field fallback for smooth mirrors (< 0.22)
+            // so rough surfaces never crossfade into razor-sharp SSR.
+            float pt_far_fade = is_hand
+                ? 0.0
+                : smoothstep(pt_refl_max_distance - 12.0, pt_refl_max_distance, refl_view_dist);
+            float far_ssr_allow = 1.0 - smoothstep(0.06, 0.22, material.roughness);
+            ssr_weight = pt_far_fade * far_ssr_allow;
             bool pt_refl_eligible = is_hand
                 || (refl_view_dist <= pt_refl_max_distance
 #ifdef LOD_MOD_ACTIVE
@@ -647,10 +660,7 @@ void main() {
                 vec3 pt_in = sample_pt_reflections(texel, full_size, is_hand, pt_valid);
                 if (pt_valid) {
                     vec3 pt_spec = pt_in * pt_refl_demodulated_weight(material, NoV);
-                    ssr_weight = is_hand
-                        ? 0.0
-                        : smoothstep(pt_refl_max_distance - 8.0, pt_refl_max_distance, refl_view_dist);
-                    fragment_color += pt_spec * (1.0 - ssr_weight);
+                    fragment_color += pt_spec * (1.0 - pt_far_fade);
                 }
             }
 #endif
