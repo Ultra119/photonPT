@@ -97,8 +97,8 @@ vec3 pt_refl_sample_atlas_albedo(
             }
             vec2 atlas_dim = vec2(textureSize(block_atlas, 0));
             float tile_px = max(min_of(entry.tile_extent_uv * atlas_dim), 8.0);
-            float rough_cone = max(roughness - 0.09, 0.0);
-            float block_footprint = max(ray_dist * 0.0025, ray_dist * rough_cone * 0.25);
+            float rough_cone = max(roughness - 0.025, 0.0);
+            float block_footprint = max(ray_dist * 0.0025, ray_dist * rough_cone * 0.28);
             float raw_mip = clamp(log2(max(block_footprint * tile_px, 1.0)), 0.0, 4.0);
             bool cutout = pt_refl_is_cutout(block_id, shape_class);
             float mip = cutout ? min(raw_mip, 0.5) : raw_mip;
@@ -308,12 +308,13 @@ vec3 pt_refl_shade_surface(
         }
     }
 
-    // Metallic blocks (vanilla metals + U1 LabPBR/OldPBR metals) keep physically
+    // Metallic blocks (vanilla metals/copper + U1 LabPBR/OldPBR metals) keep
     // darker diffuse (specular energy comes from the 2nd mirror-in-mirror bounce).
-    bool is_hit_metal = (sample_data.block_id == 12u || sample_data.block_id == 13u
-        || sample_data.block_id == 28u)
-        || (has_pbr && ((pbr_meta >> 4u) & 1u) != 0u);
-    float diff_scale = is_hit_metal ? 0.35 : 1.0;
+    bool is_hit_metal = has_pbr
+        ? (((pbr_meta >> 4u) & 1u) != 0u)
+        : (sample_data.block_id == 12u || sample_data.block_id == 18u
+            || sample_data.block_id == 27u || sample_data.block_id == 28u);
+    float diff_scale = is_hit_metal ? (allow_nee ? 0.25 : 0.50) : 1.0;
 
     // Indirect GI from persistent WorldCache (converged, noise-free D_block + D_indirect).
     vec3 indirect_irrad = vec3(0.0);
@@ -520,13 +521,17 @@ vec3 pt_refl_trace(
         break;
 #else
         bool hit_has_pbr = (hit_pbr & (1u << 9u)) != 0u;
-        bool b2_metal = (hit_bid == 12u || hit_bid == 13u || hit_bid == 28u)
-            || (hit_has_pbr && ((hit_pbr >> 4u) & 1u) != 0u);
-        bool hit_pbr_smooth = hit_has_pbr && ((hit_pbr & 0xFu) <= 5u);
+        bool b2_metal = hit_has_pbr
+            ? (((hit_pbr >> 4u) & 1u) != 0u)
+            : (hit_bid == 12u || hit_bid == 18u || hit_bid == 27u || hit_bid == 28u);
+        float hit_rough = hit_has_pbr
+            ? (float(hit_pbr & 0xFu) * (1.0 / 15.0))
+            : ((b2_metal || hit_bid == 8u || hit_bid == 11u || hit_bid == 13u) ? 0.14 : 0.85);
+        float b2_rough_w = 1.0 - smoothstep(0.16, 0.42, hit_rough);
         bool glossy_hit = (bounce == 0)
-            && (b2_metal || hit_bid == 11u || hit_bid == 8u || hit_pbr_smooth)
+            && b2_rough_w > 0.05
             && total_seg_dist < 24.0
-            && roughness < 0.35;
+            && roughness < 0.22;
         if (!glossy_hit) {
             break;
         }
@@ -538,9 +543,9 @@ vec3 pt_refl_trace(
 
         float NoV2 = clamp01(dot(hit_normal, -cur_dir));
         vec3 f2 = b2_metal
-            ? fresnel_schlick(NoV2, max(hit_albedo, vec3(0.15)))
-            : fresnel_dielectric(NoV2, 0.04);
-        throughput *= hit.transmittance * f2 * (b2_metal ? 0.85 : 0.70);
+            ? fresnel_schlick(NoV2, max(hit_albedo, vec3(0.16)))
+            : fresnel_dielectric(NoV2, hit_bid == 13u ? 0.08 : 0.045);
+        throughput *= hit.transmittance * f2 * (b2_rough_w * (b2_metal ? 0.90 : 0.78));
         tp_p = uvec2(packHalf2x16(throughput.rg), packHalf2x16(vec2(throughput.b, 0.0)));
         cur_dir = reflect(cur_dir, hit_normal);
         bounce = 1;

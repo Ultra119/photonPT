@@ -108,8 +108,10 @@ vec3 get_specular_highlight(
     vec3 fresnel;
     if (material.is_hardcoded_metal) {
         fresnel = fresnel_lazanyi_2019(LoH, material.f0, material.f82);
-    } else if (material.is_metal) {
-        fresnel = fresnel_schlick(LoH, material.albedo);
+    } else if (material.metalness > eps) {
+        vec3 f_met = fresnel_schlick(LoH, material.f0);
+        vec3 f_die = fresnel_dielectric(LoH, material.f0.x);
+        fresnel = mix(f_die, f_met, material.metalness);
     } else {
         fresnel = fresnel_dielectric(LoH, material.f0.x);
     }
@@ -372,8 +374,10 @@ vec3 get_specular_reflections(
         sample_weight = fresnel_dielectric_n(NoV, air_n / water_n);
     } else if (material.is_hardcoded_metal) {
         sample_weight = fresnel_lazanyi_2019(NoV, material.f0, material.f82);
-    } else if (material.is_metal) {
-        sample_weight = fresnel_schlick(NoV, material.albedo);
+    } else if (material.metalness > eps) {
+        vec3 f_met = fresnel_schlick(NoV, material.f0);
+        vec3 f_die = fresnel_dielectric(NoV, material.f0.x);
+        sample_weight = mix(f_die, f_met, material.metalness);
     } else {
         sample_weight = fresnel_dielectric(NoV, material.f0.x);
     }

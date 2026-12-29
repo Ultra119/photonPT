@@ -26,9 +26,14 @@ uniform usampler2D rtgi_guide_odd_sampler;
 const float sss_density = 6.5;
 const float sss_scale = 2.15 * SSS_INTENSITY;
 const float night_vision_scale = 1.5;
+#ifdef PT_REFLECTIONS
+const float metal_diffuse_amount
+    = 0.15; // Physical conductor diffuse floor under 360-deg PT reflections
+#else
 const float metal_diffuse_amount
     = 0.5; // Scales diffuse lighting on metals, ideally this would be zero but
            // purely specular metals don't play well with SSR
+#endif
 
 #if defined SHADOW_PCF || defined SHADOW_VPS
 vec3 sss_approx(
@@ -520,7 +525,7 @@ vec3 get_diffuse_lighting(
     // must not be multiplied by diffuse albedo or metallic attenuation again.
     vec3 outgoing_emission = max0(material.emission) * (emission_scale * rcp_pi);
     vec3 final_diffuse = (max0(direct_lighting) * rcp_pi + indirect_radiance)
-        * material.albedo * mix(1.0, metal_diffuse_amount, float(material.is_metal));
+        * material.albedo * mix(1.0, metal_diffuse_amount, material.metalness);
     return conserve_diffuse_energy(final_diffuse, material.f0, NoV)
         + outgoing_emission;
 }
