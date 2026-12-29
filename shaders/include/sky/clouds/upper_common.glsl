@@ -48,21 +48,31 @@ CloudsResult upper_cloud_shade_layer(
 
     // 1. Primary Mie phase (HG + Draine) + optional 22-deg ice halo + altostratus milky corona
     vec4 mie_p = mie_hg_draine_params(droplet_um);
-    float phase1 = mie_hg_draine_phase(cos_vl, mie_p, 16.0);
-    if (halo_22_w > 0.01) {
-        float da = fast_acos(clamp(cos_vl, -1.0, 1.0)) - 0.3840; // 22 deg
-        float width = (da > 0.0) ? 0.00068 : 0.000055;
-        phase1 += halo_22_w * 0.20 * exp(-(da * da) / width);
-    }
+    float phase1 = mie_hg_draine_phase(cos_vl, mie_p, moonlit ? 4.5 : 16.0);
     if (corona_w > 0.01) {
         // Soft milky forward solar corona through translucent altostratus veil
         float corona = henyey_greenstein_phase_safe(cos_vl, 0.90);
         phase1 = mix(phase1, max(phase1, 0.55 * corona), 0.65 * corona_w);
     }
 
+    vec3 phase1_rgb = vec3(phase1);
+    if (halo_22_w > 0.01) {
+        // Subtle physically dispersed 22-deg hexagonal ice halo (n_ice ~ 1.307..1.317):
+        // reddish inner rim (~21.6 deg), pale outer tail (~22.3+ deg), softer and
+        // nearly achromatic under moonlight.
+        float theta = fast_acos(clamp(cos_vl, -1.0, 1.0));
+        vec3 da = vec3(theta) - vec3(0.3775, 0.3835, 0.3900);
+        vec3 width = mix(vec3(0.00022), vec3(0.00125), step(vec3(0.0), da));
+        vec3 halo_rgb = exp(-(da * da) / width);
+        float halo_luma = dot(halo_rgb, vec3(0.2627, 0.6780, 0.0593));
+        halo_rgb = mix(vec3(halo_luma), halo_rgb, moonlit ? 0.25 : 0.70);
+        float halo_amp = halo_22_w * (moonlit ? 0.045 : 0.085);
+        phase1_rgb += halo_amp * halo_rgb;
+    }
+
     // 2. Two-stream similarity multi-order scattering (matched energy scale to troposphere.glsl)
     float albedo = mix(0.9999, 0.97, rainStrength * (1.0 - step(14.0, droplet_um)));
-    float direct_w = albedo * phase1 * exp(-tau_sun);
+    vec3 direct_w = albedo * phase1_rgb * exp(-tau_sun);
 
     float tau_sim = tau_sun * g_sim_scale;
     float oct2_ph = henyey_greenstein_phase_safe(cos_vl, 0.62);
@@ -71,7 +81,7 @@ CloudsResult upper_cloud_shade_layer(
     float sun_elev = mix(0.38, 1.0, smoothstep(0.0, 0.30, light.y));
     float diff_tail = 0.68 * isotropic_phase * exp(-0.22 * tau_sim)
         * (1.0 - exp(-0.85 * tau_sun)) * sun_elev;
-    float solar_weight = (direct_w + oct2_w + diff_tail) * above_trans;
+    vec3 solar_weight = (direct_w + (oct2_w + diff_tail)) * above_trans;
 
     // 3. Curved-Earth twilight terminator (exact same law as troposphere.glsl)
     float hit_r = length(layer_pos);
