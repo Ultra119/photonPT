@@ -278,7 +278,7 @@ option.BLOOMY_FOG.comment                   = Intense bloom in fog. This gives t
 option.BLOOMY_FOG_INTENSITY                 = Bloomy Fog Intensity
 option.BLOOMY_FOG_INTENSITY.comment         = Adjusts the intensity of "bloomy fog"
 option.WEATHER_FOG_INTENSITY                = Weather Fog Intensity
-option.WEATHER_FOG_INTENSITY.comment        = Strength of fog coupling to active cloud weather profiles (clear air, stratus mist, showers, pre-storm/storm haze)
+option.WEATHER_FOG_INTENSITY.comment        = Strength of meteorological fog coupling to active weather, humidity, wind, and calm-morning mist
 option.OVERWORLD_FOG_INTENSITY              = Overworld Fog Intensity
 option.NETHER_FOG_INTENSITY                 = Nether Fog Intensity
 option.VL                                   = Volumetric Fog
@@ -290,15 +290,9 @@ value.FROXEL_QUALITY.1                      = Medium
 value.FROXEL_QUALITY.2                      = High
 value.FROXEL_QUALITY.3                      = Ultra
 option.AIR_FOG_CLOUDY_NOISE                 = Cloudy Fog
-option.AIR_FOG_CLOUDY_NOISE.comment         = Subtle cloudy shapes in the fog, best visible in the morning.\nRequires volumetric fog!
+option.AIR_FOG_CLOUDY_NOISE.comment         = Wind-driven 3D mist wisps in the fog, best visible during humid mornings and overcast weather.\nRequires volumetric fog!
 option.AIR_FOG_COLORED_LIGHT_SHAFTS         = Colored Light Shafts
 option.AIR_FOG_COLORED_LIGHT_SHAFTS.comment = Light shafts passing through translucent objects are tinted by their color
-
-
-# Rayleigh Fog
-
-
-# Mie Fog
 
 
 # Materials settings

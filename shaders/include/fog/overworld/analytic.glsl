@@ -129,11 +129,14 @@ mat2x3 air_fog_analytic(
     scattering *= max(skylight, eye_skylight);
     scattering *= clamp01(1.0 - blindness - darknessFactor);
 
-    // Gently brighten clear-sky twilight fog (disabled in rain)
-    float evening_glow
-        = 0.75 * (1.0 - rainStrength)
-        * linear_step(0.05, 1.0, exp(-300.0 * sqr(sun_dir.y + 0.02)));
-    scattering += scattering * evening_glow;
+    // Weather-gated rose-gold twilight air glow (matches froxel_inject.csh)
+    float heavy_overcast = smoothstep(0.0022, 0.0050, max_of(fog_params.mie_extinction_coeff));
+    float twilight_band = smoothstep(-0.085, -0.015, sun_dir.y)
+        * (1.0 - smoothstep(0.025, 0.11, sun_dir.y));
+    float twilight_clear = (1.0 - 0.85 * rainStrength) * (1.0 - 0.55 * heavy_overcast);
+    float twilight_glow = 0.72 * twilight_band * twilight_clear;
+    vec3 twilight_tint = mix(vec3(1.0), vec3(1.14, 0.94, 1.03), twilight_band * twilight_clear);
+    scattering *= twilight_tint * (1.0 + twilight_glow);
 
     return mat2x3(max0(scattering), max0(transmittance));
 }

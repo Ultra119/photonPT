@@ -462,11 +462,8 @@ void main() {
         ivec3(texel & 63, frameCounter & 63),
         0
     ).r;
-#ifdef TAA
-    bool froxel_use_trilinear = still_sky || (RTGI_ADAPT_STRENGTH <= 0.0);
-#else
+    // Use 8-tap trilinear Z interpolation (avoids Z-dither grain on thick slices).
     const bool froxel_use_trilinear = true;
-#endif
 
     vec3 fog_transmittance, fog_scattering;
     sample_froxel_fog_with_far(

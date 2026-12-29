@@ -13,6 +13,7 @@ uniform float biome_pale_garden;
 OverworldFogParameters get_fog_parameters(Weather weather) {
     OverworldFogParameters params;
 
+    // Couple haze and valley mist to cloud weather, humidity, wind, and precipitation.
     CloudProfile cloud_profile = get_cloud_profile(get_cloud_weather());
     float cloud_cov = clamp01(dot(cloud_profile.low.xy, vec2(0.55, 0.45)));
     float cloud_stratus = clamp01(cloud_profile.low.z);
@@ -25,118 +26,147 @@ OverworldFogParameters get_fog_parameters(Weather weather) {
     );
 
     float thunder = clouds_thunder_strength();
-    float dry_mie_raw = mix(0.70, 1.05, smoothstep(0.05, 0.55, cloud_cov))
-        + 0.14 * cloud_tower
-        + 0.72 * cloud_stratus
-        + 0.55 * cloud_storm;
-    float dry_rayleigh_raw = mix(0.92, 1.18, smoothstep(0.15, 0.90, cloud_cov))
-        + 0.14 * cloud_stratus
-        + 0.12 * cloud_veil;
-    float rain_profile_raw = mix(1.0, 0.72, cloud_rain_open)
-        * (1.0 + 0.15 * cloud_stratus + 0.20 * cloud_storm + 0.35 * thunder);
+    float weather_scale = clamp(WEATHER_FOG_INTENSITY, 0.0, 2.0);
+    float rain_w = rainStrength * max(biome_may_rain, biome_may_snow);
 
-    // Scale fog by WEATHER_FOG_INTENSITY within clamped visibility bounds.
-    float dry_mie_profile = clamp(
-        mix(1.0, dry_mie_raw, WEATHER_FOG_INTENSITY),
-        0.55,
-        2.20
-    );
-    float dry_rayleigh_profile = clamp(
-        mix(1.0, dry_rayleigh_raw, WEATHER_FOG_INTENSITY),
+    // Rayleigh scattering (.x)
+    const vec3 rayleigh_air = air_rayleigh_coefficient
+        * (0.000185 / dot(air_rayleigh_coefficient, luminance_weights));
+
+    float hum_01 = clamp01((weather.humidity - 0.15) * rcp(0.75));
+    float dry_rayleigh_raw = mix(0.86, 1.18, smoothstep(0.10, 0.85, cloud_cov))
+        * (0.90 + 0.30 * hum_01)
+        + 0.12 * cloud_stratus
+        + 0.10 * cloud_veil;
+    float dry_rayleigh = clamp(mix(1.0, dry_rayleigh_raw, weather_scale), 0.72, 1.55);
+    float rain_rayleigh = clamp(
+        mix(1.0, 0.95 + 0.25 * thunder, weather_scale),
         0.75,
-        1.55
+        1.45
     );
-    float rain_profile_mod = clamp(
-        mix(1.0, rain_profile_raw, WEATHER_FOG_INTENSITY),
-        0.65,
-        1.65
+    params.rayleigh_scattering_coeff = rayleigh_air
+        * mix(dry_rayleigh, rain_rayleigh, rain_w);
+
+    // Mie haze and radiation mist (.y)
+
+    // Boundary-layer weather haze
+    float haze_clear_cu = mix(
+        0.00022,
+        0.00105,
+        smoothstep(0.02, 0.62, cloud_cov) * (0.45 + 0.55 * hum_01)
     );
+    float haze_overcast = (0.00175 * cloud_stratus
+        + 0.00130 * cloud_storm
+        + 0.00045 * cloud_tower) * (0.65 + 0.55 * hum_01);
+    float haze_raw = haze_clear_cu + haze_overcast;
+    float mie_haze = mix(0.00055, haze_raw, clamp(weather_scale, 0.0, 1.75));
 
-    // Use the atmosphere's linear Rayleigh spectrum for background air. The
-    // stock sRGB blue swatch suppresses red/green before multiplying an already
-    // blue sky. Normalize to its old luminance to retain the optical-depth scale.
-    const vec3 rayleigh_normal = air_rayleigh_coefficient
-        * (0.00019235 / dot(air_rayleigh_coefficient, luminance_weights));
-    const vec3 rayleigh_rain = rayleigh_normal;
-
-    // Retain the distinct dust/mist palettes of specialized biomes.
-    const vec3 rayleigh_arid = from_srgb(vec3(0.65, 0.80, 1.00)) * 0.0003;
-    const vec3 rayleigh_snowy = from_srgb(vec3(0.50, 0.81, 1.00)) * 0.0010;
-    const vec3 rayleigh_taiga = from_srgb(vec3(0.31, 0.85, 1.00)) * 0.0006;
-    const vec3 rayleigh_jungle = from_srgb(vec3(0.40, 0.95, 1.00)) * 0.0013;
-    const vec3 rayleigh_swamp = from_srgb(vec3(0.67, 1.00, 0.94)) * 0.0014;
-    const vec3 rayleigh_pale_garden = from_srgb(vec3(0.90, 0.80, 1.00)) * 0.03;
-
-    params.rayleigh_scattering_coeff = rayleigh_normal * biome_temperate
-        + rayleigh_arid * biome_arid + rayleigh_snowy * biome_snowy
-        + rayleigh_taiga * biome_taiga + rayleigh_jungle * biome_jungle
-        + rayleigh_swamp * biome_swamp
-        + rayleigh_pale_garden * biome_pale_garden;
-
-    // rain
-    params.rayleigh_scattering_coeff = mix(
-        params.rayleigh_scattering_coeff
-            * (1.0 + weather.humidity * weather.temperature)
-            * dry_rayleigh_profile,
-        rayleigh_rain * rain_profile_mod,
-        rainStrength * biome_may_rain
-    );
-    params.rayleigh_scattering_coeff *= AIR_FOG_RAYLEIGH_INTENSITY;
-
-    // Mie coefficient (tuned time-of-day & weather defaults scaled by AIR_FOG_MIE_INTENSITY)
-
-    // Increased mie density and scattering strength during late sunset / blue
-    // hour
+    // Radiation mist in humid, calm air
     float blue_hour
         = linear_step(0.05, 1.0, exp(-190.0 * sqr(sun_dir.y + 0.07283)));
+    float calm_wind = 1.0 - smoothstep(0.18, 0.78, weather.wind);
+    float local_moisture = clamp01(
+        weather.humidity
+        + 0.18 * biome_swamp
+        + 0.14 * biome_jungle
+        - 0.28 * biome_arid
+    );
+    float dew_cond = smoothstep(0.24, 0.78, local_moisture);
+    float cool_hour = clamp01(
+        1.00 * time_sunrise
+        + 0.68 * time_sunset
+        + 0.52 * time_midnight
+        + 0.45 * blue_hour
+        + 0.20 * cloud_stratus * dew_cond
+    );
+    float mist_drive = calm_wind * dew_cond * cool_hour;
+    float mie_mist = 0.0074 * mist_drive * mix(0.55, 1.35, clamp01(weather_scale * 0.75));
 
-    const float mie_morning = 0.0070;
-    const float mie_noon = 0.0001;
-    const float mie_evening = 0.0050;
-    const float mie_midnight = 0.0050;
-    const float mie_rain = 0.018;
-    const float mie_snow = 0.014;
-    const float mie_blue_hour = 0.0020;
+    // Biome aerosols in Mie
+    float desert_dust = biome_arid
+        * (0.00035 + 0.0022 * smoothstep(0.22, 0.85, weather.wind));
+    float humid_biome_mist = (0.0014 * biome_swamp + 0.00085 * biome_jungle)
+        * (0.35 + 0.65 * dew_cond);
+    float cold_biome_haze = (0.00055 * biome_snowy + 0.00035 * biome_taiga)
+        * (0.50 + 0.50 * weather.wind);
+    float pale_mist = 0.0052 * biome_pale_garden;
 
-    float mie = mie_morning * time_sunrise
-        + mie_noon * time_noon
-        + mie_evening * time_sunset
-        + mie_midnight * time_midnight
-        + mie_blue_hour * blue_hour;
+    float mie_dry = mie_haze + mie_mist + desert_dust + humid_biome_mist
+        + cold_biome_haze + pale_mist;
 
-    float mie_dry = (mie + 8.0 * mie_noon * sqr(clamp01(weather.humidity * rcp(0.8))))
-        * dry_mie_profile;
-    mie_dry += (0.00025 * cloud_stratus + 0.00020 * cloud_storm)
-        * min(WEATHER_FOG_INTENSITY, 1.5);
+    // Precipitation haze
+    float rain_profile_raw = mix(1.0, 0.70, cloud_rain_open)
+        * (1.0 + 0.15 * cloud_stratus + 0.22 * cloud_storm + 0.38 * thunder);
+    float rain_profile_mod = clamp(
+        mix(1.0, rain_profile_raw, weather_scale),
+        0.65,
+        1.70
+    );
+    float mie_rain = 0.015 * rain_profile_mod;
+    float mie_snow = 0.012 * rain_profile_mod;
 
-    mie = mix(mie_dry, mie_rain * rain_profile_mod, rainStrength * biome_may_rain);
-    mie = mix(mie, mie_snow * rain_profile_mod, rainStrength * biome_may_snow);
-    mie *= AIR_FOG_MIE_INTENSITY;
+    float mie = mix(mie_dry, mie_rain, rainStrength * biome_may_rain);
+    mie = mix(mie, mie_snow, rainStrength * biome_may_snow);
 
-    // Keep rain/storm droplet albedo in [0.74, 0.84] (< 1.0 for energy conservation with 2*isotropic_phase).
+    // Aerosol spectral tint
+    vec3 biome_tint = vec3(1.0);
+    biome_tint = mix(biome_tint, vec3(1.00, 0.90, 0.76), clamp01(desert_dust * 320.0));
+    biome_tint = mix(biome_tint, vec3(0.95, 1.00, 0.96), clamp01(biome_swamp * 0.65 + biome_jungle * 0.45));
+    biome_tint = mix(biome_tint, vec3(0.94, 0.97, 1.00), clamp01(biome_snowy * 0.55 + biome_taiga * 0.30));
+    biome_tint = mix(biome_tint, vec3(0.93, 0.90, 0.98), clamp01(biome_pale_garden * 0.85));
+    biome_tint = mix(biome_tint, vec3(1.0), rain_w);
+
+    // Energy-conserving droplet single-scattering albedo (< 1.0)
     float dry_albedo = mix(0.90, 0.80, clamp01(0.55 * cloud_stratus + 0.65 * cloud_storm));
+    dry_albedo = mix(dry_albedo, 0.82, clamp01(desert_dust * 300.0));
     float rain_albedo = mix(0.84, 0.74, max(0.5 * cloud_storm, thunder));
+    float snow_albedo = 0.90;
     float mie_albedo = mix(dry_albedo, rain_albedo, rainStrength * biome_may_rain);
-    params.mie_scattering_coeff = vec3(mie_albedo * mie);
+    mie_albedo = mix(mie_albedo, snow_albedo, rainStrength * biome_may_snow);
+
+    params.mie_scattering_coeff = biome_tint * (mie_albedo * mie);
     params.mie_extinction_coeff = vec3(mie);
 
-    // Raise Mie ceiling in overcast/rain/thunderstorm.
-    float weather_lift_scale = clamp(WEATHER_FOG_INTENSITY, 0.0, 1.5);
-    float rain_w = rainStrength * max(biome_may_rain, biome_may_snow);
-    float dry_overcast_lift = clamp01(0.65 * cloud_stratus + 0.50 * cloud_storm)
-        * weather_lift_scale;
+    // World-anchored vertical scale heights:
+    //   .x: Rayleigh/haze (52..140 m)
+    //   .y: valley mist (12..18 m) rising to 45..115 m in overcast/rain/storm
+    float overcast_lift = clamp01(0.70 * cloud_stratus + 0.55 * cloud_storm)
+        * clamp(weather_scale, 0.0, 1.4);
+    float mist_share = clamp01(
+        (mie_mist + humid_biome_mist + pale_mist) / max(mie_dry, 1e-4)
+    );
+
+    float high_start = SEA_LEVEL + mix(32.0, 56.0, clamp01(max(overcast_lift, rain_w)));
+    float high_half_life = mix(
+        52.0,
+        140.0,
+        clamp01(0.50 * overcast_lift + 0.65 * rain_w + 0.35 * thunder)
+    );
+
+    float dry_mie_start = mix(
+        22.0 + 18.0 * overcast_lift,
+        10.0 + 8.0 * biome_pale_garden,
+        mist_share
+    );
+    float dry_mie_half_life = mix(
+        38.0 + 44.0 * overcast_lift,
+        13.0 + 12.0 * biome_pale_garden,
+        mist_share
+    );
+
     float mie_start_offset = mix(
-        7.0 + 14.0 * dry_overcast_lift,
-        mix(26.0, 44.0, thunder) * mix(0.5, 1.0, clamp01(weather_lift_scale)),
+        dry_mie_start,
+        mix(32.0, 54.0, thunder),
         rain_w
     );
     float mie_half_life = mix(
-        7.0 + 14.0 * dry_overcast_lift,
-        mix(28.0, 48.0, thunder) * mix(0.5, 1.0, clamp01(weather_lift_scale)),
+        dry_mie_half_life,
+        mix(52.0, 110.0, thunder),
         rain_w
     );
-    params.falloff_start = vec2(air_fog_falloff_start.x, SEA_LEVEL + mie_start_offset);
-    params.falloff_half_life = vec2(air_fog_falloff_half_life.x, max(mie_half_life, 7.0));
+
+    params.falloff_start = vec2(high_start, SEA_LEVEL + mie_start_offset);
+    params.falloff_half_life = vec2(high_half_life, max(mie_half_life, 10.0));
 
 #ifdef DESERT_SANDSTORM
     const float desert_sandstorm_density = 0.2;
