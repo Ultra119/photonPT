@@ -26,6 +26,7 @@ screen.light_sources                   = Light Sources
 screen.shadows                         = Shadows
 screen.color_grading                   = Color Grading
 screen.exposure                        = Exposure
+screen.camera_optics                   = Camera & Cinema Optics
 screen.developer                       = Developer Options
 
 screen.distant_horizons                = Distant Horizons
@@ -392,6 +393,98 @@ option.WATER_SCATTERING_UNDERWATER     = Scattering - Underwater
 
 # Post-processing settings
 
+option.POSTFX_MODE                     = PostFX Preset
+option.POSTFX_MODE.comment             = Gameplay: fast modern PostFX (OpenGL & Vulkan). Movie: full physical cinema camera simulation (wave-optics glare, physical thin-lens DoF, coupled exposure triangle, film emulsion)
+value.POSTFX_MODE.POSTFX_MODE_GAMEPLAY = Gameplay
+value.POSTFX_MODE.POSTFX_MODE_MOVIE    = Movie (Cinema)
+
+option.CAMERA_LENS_PRESET              = Lens Preset (Realtime)
+option.CAMERA_LENS_PRESET.comment      = Instant swappable cinema lens profiles (select Custom to use every manual optics slider below)
+value.CAMERA_LENS_PRESET.0             = Custom (Manual Sliders)
+value.CAMERA_LENS_PRESET.1             = Modern Cinema (ARRI)
+value.CAMERA_LENS_PRESET.2             = Vintage 1970s (Cooke)
+value.CAMERA_LENS_PRESET.3             = Anamorphic 2x (Panavision)
+value.CAMERA_LENS_PRESET.4             = Dirty Street (Uncoated)
+value.CAMERA_LENS_PRESET.5             = Telephoto Prime (65mm)
+
+option.CAMERA_EXPOSURE_MODE            = Camera Exposure Mode
+option.CAMERA_EXPOSURE_MODE.comment    = How the physical exposure triangle (f-stop, shutter, ISO) is solved in Movie mode
+value.CAMERA_EXPOSURE_MODE.CAMERA_EXP_AUTO   = Program Auto (P)
+value.CAMERA_EXPOSURE_MODE.CAMERA_EXP_AV     = Aperture Priority (Av)
+value.CAMERA_EXPOSURE_MODE.CAMERA_EXP_MANUAL = Full Manual (M)
+
+option.CAMERA_METERING_MODE            = Metering Mode
+option.CAMERA_METERING_MODE.comment    = Spatial weighting for the compute luminance histogram
+value.CAMERA_METERING_MODE.CAMERA_METERING_EVALUATIVE = Evaluative (Center)
+value.CAMERA_METERING_MODE.CAMERA_METERING_SPOT       = Spot (Center)
+value.CAMERA_METERING_MODE.CAMERA_METERING_UNIFORM    = Uniform (Average)
+
+option.CAMERA_SENSOR_FORMAT            = Sensor Format
+option.CAMERA_SENSOR_FORMAT.comment    = Physical sensor height controlling focal length and depth-of-field geometry
+value.CAMERA_SENSOR_FORMAT.CAMERA_SENSOR_FF35   = 35mm Full-Frame
+value.CAMERA_SENSOR_FORMAT.CAMERA_SENSOR_MF645  = Medium Format 645
+value.CAMERA_SENSOR_FORMAT.CAMERA_SENSOR_IMAX65 = IMAX 65mm
+
+option.CAMERA_FOCAL_OVERRIDE           = Focal Length
+option.CAMERA_FOCAL_OVERRIDE.comment   = Override effective lens focal length for DoF geometry (Auto syncs 1:1 to Minecraft FOV)
+value.CAMERA_FOCAL_OVERRIDE.0.0        = Auto (Sync FOV)
+suffix.CAMERA_FOCAL_OVERRIDE           = mm
+
+option.CAMERA_APERTURE                 = Aperture (f-stop)
+option.CAMERA_APERTURE.comment         = Lens f-number controlling exposure, depth-of-field bokeh size, diffraction glare sharpness, and mechanical vignetting
+prefix.CAMERA_APERTURE                 = f/
+
+option.CAMERA_SHUTTER_DENOM            = Shutter Speed
+option.CAMERA_SHUTTER_DENOM.comment    = Manual shutter speed (1/X s) controlling exposure and motion blur length
+prefix.CAMERA_SHUTTER_DENOM            = 1/
+suffix.CAMERA_SHUTTER_DENOM            = s
+
+option.CAMERA_ISO                      = ISO Sensitivity
+option.CAMERA_ISO.comment              = Sensor sensitivity in Manual mode (also scales physical sensor/film grain)
+
+option.CAMERA_APERTURE_BLADES          = Aperture Blades
+option.CAMERA_APERTURE_BLADES.comment  = Number of diaphragm blades shaping polygonal bokeh and wave-optics diffraction spikes
+
+option.CAMERA_APERTURE_CURVATURE       = Blade Curvature
+option.CAMERA_APERTURE_CURVATURE.comment = Rounding of iris blades (0 = sharp polygon & crisp diffraction spikes, 1 = circular aperture)
+
+option.CAMERA_ANAMORPHIC               = Anamorphic Squeeze
+option.CAMERA_ANAMORPHIC.comment       = Horizontal anamorphic stretch (1.0 = spherical cinema prime, 1.8-2.0 = classic oval bokeh & horizontal flares)
+suffix.CAMERA_ANAMORPHIC               = x
+
+option.CAMERA_GLARE_DIFFRACTION        = Wave-Optics Diffraction (Vulkan)
+option.CAMERA_GLARE_DIFFRACTION.comment = Strength of polychromatic Fraunhofer rainbow diffraction starbursts computed via 512x512 2D FFT of the iris aperture
+
+option.CAMERA_LENS_GHOSTS              = Lens Ghosts (Vulkan)
+option.CAMERA_LENS_GHOSTS.comment      = Multi-element internal chromatic glass reflections from bright light sources
+
+option.CAMERA_LENS_DIRT                = Lens Dirt & Moisture (Vulkan)
+option.CAMERA_LENS_DIRT.comment        = Subtle front-element micro-dust & bokeh smudges illuminated by optical glare (intensifies naturally in rain)
+
+option.CAMERA_DOF                      = Physical Thin-Lens DoF (Movie)
+option.CAMERA_DOF.comment              = Enables 2-layer Near/Far physical thin-lens Depth of Field automatically in Movie mode (including foreground hand blur)
+
+option.CAMERA_BOKEH_CATSEYE            = Cat's-Eye Optical Vignetting
+option.CAMERA_BOKEH_CATSEYE.comment    = Mechanical lens-barrel clipping of off-axis bokeh discs toward frame corners at wide apertures
+
+option.CAMERA_LOCA                     = Bokeh Axial Chromatic (LoCA)
+option.CAMERA_LOCA.comment             = Subtle longitudinal chromatic aberration tinting far bokeh rims green-cyan and near bokeh rims magenta
+
+option.CAMERA_MOTION_BLUR              = Shutter Motion Blur (Movie)
+option.CAMERA_MOTION_BLUR.comment      = Enables physical shutter-angle velocity motion blur automatically in Movie mode (coupled to camera shutter speed)
+
+option.CAMERA_HALATION                 = Film Halation
+option.CAMERA_HALATION.comment         = Physical 35mm emulsion red-orange light scatter around ultra-bright high-contrast edges
+
+option.CAMERA_FILM_GRAIN               = ISO Sensor / Film Grain
+option.CAMERA_FILM_GRAIN.comment       = Physically modeled photographic grain that scales dynamically with camera ISO sensitivity
+
+option.CAMERA_DISTORTION               = Lens Distortion
+option.CAMERA_DISTORTION.comment       = Brown-Conrady radial optical lens distortion (negative = barrel, positive = pincushion, 0 = rectilinear)
+
+option.CAMERA_LATERAL_CA               = Lateral Chromatic Aberration
+option.CAMERA_LATERAL_CA.comment       = Subtle radial prism color fringing toward frame corners (zero at optical center)
+
 option.BLOOM                           = Bloom
 option.BLOOM.comment                   = Soft "glow" effect around bright areas and light sources
 option.BLOOM_INTENSITY                 = Bloom Intensity
@@ -439,6 +532,8 @@ value.tonemap.tonemap_aces_full        = ACES Full
 value.tonemap.tonemap_hejl_2015        = Hejl 2015
 value.tonemap.tonemap_hejl_burgess     = Hejl-Burgess
 value.tonemap.tonemap_lottes           = Lottes
+value.tonemap.tonemap_agx              = AgX (Cinema)
+value.tonemap.tonemap_pbr_neutral      = Khronos PBR Neutral
 value.tonemap.tonemap_uncharted_2      = Uncharted 2
 value.tonemap.tonemap_tech             = Tech
 value.tonemap.tonemap_ozius            = Ozius

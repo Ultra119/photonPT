@@ -47,8 +47,12 @@ CloudsResult upper_cloud_shade_layer(
     float cos_vl = dot(ray_dir, light);
 
     // 1. Primary Mie phase (HG + Draine) + optional 22-deg ice halo + altostratus milky corona
+    // Use smooth rational peak roll-off instead of hard min() clamp so forward
+    // ice/water scattering never forms a sharp flat circular pancake around the moon/sun.
     vec4 mie_p = mie_hg_draine_params(droplet_um);
-    float phase1 = mie_hg_draine_phase(cos_vl, mie_p, moonlit ? 4.5 : 16.0);
+    float raw_phase1 = mie_hg_draine_phase(cos_vl, mie_p, 64.0);
+    float phase_cap = moonlit ? 2.4 : 16.0;
+    float phase1 = (raw_phase1 * phase_cap) / (raw_phase1 + phase_cap);
     if (corona_w > 0.01) {
         // Soft milky forward solar corona through translucent altostratus veil
         float corona = henyey_greenstein_phase_safe(cos_vl, 0.90);

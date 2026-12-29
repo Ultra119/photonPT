@@ -1,10 +1,11 @@
 /*
 --------------------------------------------------------------------------------
 
-  Photon Shader by SixthSurge
+  Photon Shader by SixthSurge (+ Physical Camera Optics in Movie Mode)
 
-  program/program/final.glsl:
-  CAS, dithering, debug views
+  program/final.fsh:
+  Optical lens distortion, lateral chromatic aberration, CAS, physical ISO
+  sensor/film grain, 8-bit dithering, and debug views.
 
 --------------------------------------------------------------------------------
 */
@@ -25,8 +26,11 @@ uniform sampler2D colortex0; // Scene color
 uniform sampler2D DEBUG_SAMPLER;
 #endif
 
+uniform float viewWidth;
 uniform float viewHeight;
+uniform float aspectRatio;
 uniform float frameTimeCounter;
+uniform int frameCounter;
 
 #if defined WORLD_NETHER
 uniform sampler2D shadowtex0;
@@ -36,6 +40,7 @@ uniform sampler2D shadowtex0;
 #include "/include/utility/color.glsl"
 #include "/include/utility/dithering.glsl"
 #include "/include/utility/text_rendering.glsl"
+#include "/include/post_processing/camera_state.glsl"
 
 #if DEBUG_VIEW == DEBUG_VIEW_GI
 uniform mat4 gbufferModelView;
@@ -50,7 +55,6 @@ uniform float near;
 uniform float far;
 
 uniform vec3 cameraPosition;
-uniform int frameCounter;
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
 
@@ -96,70 +100,193 @@ vec3 max_of(vec3 a, vec3 b, vec3 c, vec3 d, vec3 f) {
     return max(a, max(b, max(c, max(d, f))));
 }
 
+// Normalized Brown-Conrady radial lens distortion (r in [0, 1] to corners):
+//   k < 0 : barrel distortion (straight lines bow gently outward)
+//   k > 0 : pincushion distortion (straight lines bow gently inward)
+// Mathematically guaranteed to map [0, 1]^2 strictly inside [0, 1]^2 (zero
+// clamped/smeared border edges at any aspect ratio or distortion strength).
+vec2 apply_lens_distortion(vec2 p_uv, float k) {
+    if (abs(k) < 1e-4) {
+        return p_uv;
+    }
+    vec2 d = (p_uv - 0.5) * 2.0;
+    float asp2 = aspectRatio * aspectRatio;
+    float r2 = (d.x * d.x * asp2 + d.y * d.y) * rcp(asp2 + 1.0); // [0 .. 1]
+
+    float scale;
+    if (k < 0.0) {
+        float a = -k;
+        scale = (1.0 + a * r2) * rcp(1.0 + a);
+    } else {
+        scale = 1.0 - k * r2;
+    }
+    return clamp01(0.5 + 0.5 * d * scale);
+}
+
+// Sample linear scene color with optional optical lens distortion and radial
+// lateral chromatic aberration (zero at optical axis, cubic prism dispersion
+// toward corners).
+vec3 sample_optical_linear(vec2 sample_uv, float k1, float ca_str) {
+    vec2 base_uv = apply_lens_distortion(sample_uv, k1);
+    if (ca_str <= 1e-4) {
+        return textureLod(colortex0, base_uv, 0.0).rgb;
+    }
+
+    vec2 d = base_uv - 0.5;
+    vec2 d_asp = vec2(d.x * aspectRatio, d.y);
+    float r2 = dot(d_asp, d_asp);
+    // Subtle real apochromatic prime lateral shift (~1.5 px at extreme corners at 1.0)
+    vec2 shift = d * (r2 * ca_str * 0.0022);
+
+    float r = textureLod(colortex0, clamp01(base_uv + shift), 0.0).r;
+    float g = textureLod(colortex0, base_uv, 0.0).g;
+    float b = textureLod(colortex0, clamp01(base_uv - shift), 0.0).b;
+    return vec3(r, g, b);
+}
+
 // FidelityFX contrast-adaptive sharpening filter
 // https://github.com/GPUOpen-Effects/FidelityFX-CAS
-vec3 cas_filter(sampler2D tex_sampler, ivec2 texel, const float sharpness) {
+vec3 cas_filter_uv(vec2 center_uv, float k1, float ca_str, const float sharpness) {
+    vec2 px = vec2(rcp(max(viewWidth, 1.0)), rcp(max(viewHeight, 1.0)));
+
 #ifndef CAS
-    return display_eotf(texelFetch(tex_sampler, texel, 0).rgb);
+    return display_eotf(sample_optical_linear(center_uv, k1, ca_str));
 #endif
 
-    // Fetch 3x3 neighborhood
-    // a b c
-    // d e f
-    // g h i
-    vec3 a = texelFetch(tex_sampler, texel + ivec2(-1, -1), 0).rgb;
-    vec3 b = texelFetch(tex_sampler, texel + ivec2(0, -1), 0).rgb;
-    vec3 c = texelFetch(tex_sampler, texel + ivec2(1, -1), 0).rgb;
-    vec3 d = texelFetch(tex_sampler, texel + ivec2(-1, 0), 0).rgb;
-    vec3 e = texelFetch(tex_sampler, texel, 0).rgb;
-    vec3 f = texelFetch(tex_sampler, texel + ivec2(1, 0), 0).rgb;
-    vec3 g = texelFetch(tex_sampler, texel + ivec2(-1, 1), 0).rgb;
-    vec3 h = texelFetch(tex_sampler, texel + ivec2(0, 1), 0).rgb;
-    vec3 i = texelFetch(tex_sampler, texel + ivec2(1, 1), 0).rgb;
+    // Fetch 3x3 neighborhood in display-encoded sRGB
+    vec3 a = display_eotf(sample_optical_linear(center_uv + vec2(-px.x, -px.y), k1, 0.0));
+    vec3 b = display_eotf(sample_optical_linear(center_uv + vec2( 0.0,  -px.y), k1, 0.0));
+    vec3 c = display_eotf(sample_optical_linear(center_uv + vec2( px.x, -px.y), k1, 0.0));
+    vec3 d = display_eotf(sample_optical_linear(center_uv + vec2(-px.x,  0.0 ), k1, 0.0));
+    vec3 e = display_eotf(sample_optical_linear(center_uv,                       k1, ca_str));
+    vec3 f = display_eotf(sample_optical_linear(center_uv + vec2( px.x,  0.0 ), k1, 0.0));
+    vec3 g = display_eotf(sample_optical_linear(center_uv + vec2(-px.x,  px.y), k1, 0.0));
+    vec3 h = display_eotf(sample_optical_linear(center_uv + vec2( 0.0,   px.y), k1, 0.0));
+    vec3 i = display_eotf(sample_optical_linear(center_uv + vec2( px.x,  px.y), k1, 0.0));
 
-    // Convert to sRGB before performing CAS
-    a = display_eotf(a);
-    b = display_eotf(b);
-    c = display_eotf(c);
-    d = display_eotf(d);
-    e = display_eotf(e);
-    f = display_eotf(f);
-    g = display_eotf(g);
-    h = display_eotf(h);
-    i = display_eotf(i);
-
-    // Soft min and max. These are 2x bigger (factored out the extra multiply)
     vec3 min_color = min_of(d, e, f, b, h);
     min_color += min_of(min_color, a, c, g, i);
 
     vec3 max_color = max_of(d, e, f, b, h);
     max_color += max_of(max_color, a, c, g, i);
 
-    // Smooth minimum distance to the signal limit divided by smooth max
-    vec3 w = clamp01(min(min_color, 2.0 - max_color) / max_color);
-    w = 1.0 - sqr(1.0 - w); // Shaping amount of sharpening
+    vec3 w = clamp01(min(min_color, 2.0 - max_color) / max(max_color, vec3(1e-5)));
+    w = 1.0 - sqr(1.0 - w);
     w *= -1.0 / mix(8.0, 5.0, sharpness);
 
-    // Filter shape:
-    // 0 w 0
-    // w 1 w
-    // 0 w 0
     vec3 weight_sum = 1.0 + 4.0 * w;
-    return clamp01((b + d + f + h) * w + e) / weight_sum;
+    return clamp01(((b + d + f + h) * w + e) / weight_sum);
 }
 
+// Fast integer-hash Gaussian-like spatiotemporal noise (zero pattern, zero scratch)
+vec3 film_grain_noise(ivec2 texel, int frame) {
+    uvec3 p = uvec3(uint(texel.x), uint(texel.y), uint(frame & 1023));
+    uvec3 h1 = p * uvec3(1597334677u, 3812015801u, 2798796415u);
+    h1 ^= (h1.yzx >> 13u);
+    h1 *= 2246822519u;
+    h1 ^= (h1.zxy >> 16u);
+
+    uvec3 h2 = (p + uvec3(37u, 91u, 17u)) * uvec3(3266489917u, 668265263u, 374761393u);
+    h2 ^= (h2.yzx >> 14u);
+    h2 *= 2246822519u;
+    h2 ^= (h2.zxy >> 16u);
+
+    // Triangular PDF in [-1, 1] approximates Gaussian photographic grain cleanly
+    vec3 u1 = vec3(h1) * (1.0 / 4294967295.0);
+    vec3 u2 = vec3(h2) * (1.0 / 4294967295.0);
+    return (u1 + u2) - 1.0;
+}
+
+#if POSTFX_MODE == POSTFX_MODE_MOVIE
+// Physical ISO-coupled sensor & cinema film grain:
+//   - Base subtle organic stock texture at ISO 100
+//   - Scales physically with sqrt(ISO / 100) in dim scenes / high manual ISO
+//   - Signal-dependent midtone/shadow envelope (clean deep blacks & pure white)
+//   - Luminance-dominant with subtle color chroma noise emerging only > ISO 800
+vec3 apply_physical_film_grain(vec3 srgb, ivec2 texel) {
+    float user_grain = clamp(camera_state.eff_film_grain, 0.0, 2.5);
+    if (user_grain <= 1e-4) {
+        return srgb;
+    }
+
+    float iso_gain = clamp(camera_state.grain_scale, 0.0, 12.0);
+    float iso = clamp(camera_state.iso, 50.0, 25600.0);
+
+    // Base subtle cinema grain (0.014 at ISO 100) + realistic high-ISO shot noise
+    float amp = user_grain * (0.014 + 0.011 * iso_gain);
+    vec3 n = film_grain_noise(texel, frameCounter);
+
+    // Luminance-dominant grain; chroma sensor noise appears organically at high ISO
+    float chroma_mix = clamp01((iso - 600.0) / 3600.0) * 0.42;
+    vec3 grain_vec = mix(vec3(n.x), n, chroma_mix);
+
+    // Photographic grain density peaks in shadows/midtones and rolls off cleanly
+    // at clipped white (1.0) and pure black (0.0)
+    float luma = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
+    float response = sqrt(clamp01(luma * 3.5 + 0.08)) * (1.0 - 0.75 * luma * luma);
+
+    return clamp01(srgb + grain_vec * (amp * response));
+}
+#endif
+
+// Fast direct texelFetch CAS path for Gameplay mode (zero distortion/CA overhead)
+vec3 cas_filter_fast(sampler2D tex_sampler, ivec2 texel, const float sharpness) {
+#ifndef CAS
+    return display_eotf(texelFetch(tex_sampler, texel, 0).rgb);
+#endif
+
+    vec3 a = display_eotf(texelFetch(tex_sampler, texel + ivec2(-1, -1), 0).rgb);
+    vec3 b = display_eotf(texelFetch(tex_sampler, texel + ivec2( 0, -1), 0).rgb);
+    vec3 c = display_eotf(texelFetch(tex_sampler, texel + ivec2( 1, -1), 0).rgb);
+    vec3 d = display_eotf(texelFetch(tex_sampler, texel + ivec2(-1,  0), 0).rgb);
+    vec3 e = display_eotf(texelFetch(tex_sampler, texel,                 0).rgb);
+    vec3 f = display_eotf(texelFetch(tex_sampler, texel + ivec2( 1,  0), 0).rgb);
+    vec3 g = display_eotf(texelFetch(tex_sampler, texel + ivec2(-1,  1), 0).rgb);
+    vec3 h = display_eotf(texelFetch(tex_sampler, texel + ivec2( 0,  1), 0).rgb);
+    vec3 i = display_eotf(texelFetch(tex_sampler, texel + ivec2( 1,  1), 0).rgb);
+
+    vec3 min_color = min_of(d, e, f, b, h);
+    min_color += min_of(min_color, a, c, g, i);
+
+    vec3 max_color = max_of(d, e, f, b, h);
+    max_color += max_of(max_color, a, c, g, i);
+
+    vec3 w = clamp01(min(min_color, 2.0 - max_color) / max(max_color, vec3(1e-5)));
+    w = 1.0 - sqr(1.0 - w);
+    w *= -1.0 / mix(8.0, 5.0, sharpness);
+
+    vec3 weight_sum = 1.0 + 4.0 * w;
+    return clamp01(((b + d + f + h) * w + e) / weight_sum);
+}
 
 void main() {
-
     ivec2 texel = ivec2(gl_FragCoord.xy);
 
+#if POSTFX_MODE == POSTFX_MODE_MOVIE
+    float k1 = clamp(camera_state.eff_distortion, -0.35, 0.35);
+    float ca_str = clamp(camera_state.eff_lateral_ca, 0.0, 2.5);
+    bool optical_warp = (abs(k1) > 1e-4) || (ca_str > 1e-4);
+
     if (abs(MC_RENDER_QUALITY - 1.0) < 0.01) {
-        fragment_color
-            = cas_filter(colortex0, texel, CAS_INTENSITY * 2.0 - 1.0);
+        if (optical_warp) {
+            fragment_color = cas_filter_uv(uv, k1, ca_str, CAS_INTENSITY * 2.0 - 1.0);
+        } else {
+            fragment_color = cas_filter_fast(colortex0, texel, CAS_INTENSITY * 2.0 - 1.0);
+        }
+    } else {
+        vec2 d_uv = apply_lens_distortion(uv, k1);
+        fragment_color = display_eotf(catmull_rom_filter_fast_rgb(colortex0, d_uv, 0.6));
+    }
+
+    fragment_color = apply_physical_film_grain(fragment_color, texel);
+#else
+    if (abs(MC_RENDER_QUALITY - 1.0) < 0.01) {
+        fragment_color = cas_filter_fast(colortex0, texel, CAS_INTENSITY * 2.0 - 1.0);
     } else {
         fragment_color = catmull_rom_filter_fast_rgb(colortex0, uv, 0.6);
         fragment_color = display_eotf(fragment_color);
     }
+#endif
 
     fragment_color = dither_8bit(fragment_color, bayer16(vec2(texel)));
 

@@ -71,27 +71,25 @@ void main() {
     vec3 i = textureLod(SRC_SAMPLER, uv_src + vec2( 2.0, -2.0) * view_pixel_size, 0).rgb;
 
 #if BLOOM_TILE_INDEX == 0
-    // Per-tap Karis luma weighting across all 13 CoD:AW taps, scaled by current
-    // exposure so firefly suppression is invariant to physical sun radiance.
+    // True Jimenez CoD:AW 5-box Karis weighting scaled by current exposure:
+    // suppresses single-pixel specular fireflies without crushing real lights
+    // (torches, lava, lanterns, sun, moon) next to dark backgrounds.
     float bloom_exp = max(texelFetch(colortex5, ivec2(0), 0).a, 1e-4);
-    float we = 0.125   * rcp(1.0 + bloom_exp * max0(dot(e, luminance_weights_rec2020)));
-    float wj = 0.125   * rcp(1.0 + bloom_exp * max0(dot(j, luminance_weights_rec2020)));
-    float wk = 0.125   * rcp(1.0 + bloom_exp * max0(dot(k, luminance_weights_rec2020)));
-    float wl = 0.125   * rcp(1.0 + bloom_exp * max0(dot(l, luminance_weights_rec2020)));
-    float wm = 0.125   * rcp(1.0 + bloom_exp * max0(dot(m, luminance_weights_rec2020)));
-    float wb = 0.0625  * rcp(1.0 + bloom_exp * max0(dot(b, luminance_weights_rec2020)));
-    float wd = 0.0625  * rcp(1.0 + bloom_exp * max0(dot(d, luminance_weights_rec2020)));
-    float wf = 0.0625  * rcp(1.0 + bloom_exp * max0(dot(f, luminance_weights_rec2020)));
-    float wh = 0.0625  * rcp(1.0 + bloom_exp * max0(dot(h, luminance_weights_rec2020)));
-    float wa = 0.03125 * rcp(1.0 + bloom_exp * max0(dot(a, luminance_weights_rec2020)));
-    float wc = 0.03125 * rcp(1.0 + bloom_exp * max0(dot(c, luminance_weights_rec2020)));
-    float wg = 0.03125 * rcp(1.0 + bloom_exp * max0(dot(g, luminance_weights_rec2020)));
-    float wi = 0.03125 * rcp(1.0 + bloom_exp * max0(dot(i, luminance_weights_rec2020)));
+    vec3 box0 = 0.25 * (j + k + l + m);
+    vec3 box1 = 0.25 * (a + b + d + e);
+    vec3 box2 = 0.25 * (b + c + e + f);
+    vec3 box3 = 0.25 * (d + e + g + h);
+    vec3 box4 = 0.25 * (e + f + h + i);
 
-    float w_sum = we + wj + wk + wl + wm + wb + wd + wf + wh + wa + wc + wg + wi;
-    bloom_tile = (we * e + wj * j + wk * k + wl * l + wm * m
-                + wb * b + wd * d + wf * f + wh * h
-                + wa * a + wc * c + wg * g + wi * i) * rcp(max(w_sum, eps));
+    float w0 = 0.500 * rcp(1.0 + 0.25 * bloom_exp * max0(dot(box0, luminance_weights_rec2020)));
+    float w1 = 0.125 * rcp(1.0 + 0.25 * bloom_exp * max0(dot(box1, luminance_weights_rec2020)));
+    float w2 = 0.125 * rcp(1.0 + 0.25 * bloom_exp * max0(dot(box2, luminance_weights_rec2020)));
+    float w3 = 0.125 * rcp(1.0 + 0.25 * bloom_exp * max0(dot(box3, luminance_weights_rec2020)));
+    float w4 = 0.125 * rcp(1.0 + 0.25 * bloom_exp * max0(dot(box4, luminance_weights_rec2020)));
+
+    float w_sum = w0 + w1 + w2 + w3 + w4;
+    bloom_tile = (w0 * box0 + w1 * box1 + w2 * box2 + w3 * box3 + w4 * box4)
+        * rcp(max(w_sum, eps));
 #else
     bloom_tile = e * 0.125
         + (j + k + l + m) * 0.125

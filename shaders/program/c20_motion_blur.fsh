@@ -1,10 +1,12 @@
 /*
 --------------------------------------------------------------------------------
 
-  Photon Shader by SixthSurge
+  Photon Shader — Physical PostFX
 
   program/c20_motion_blur:
-  Apply motion blur
+  Centered symmetric, blue-noise-jittered, depth-aware Shutter-Angle Motion Blur.
+  In Movie mode, blur duration scales physically with solved shutter_speed from
+  CameraState (short crisp 1/400s daylight shutter, silky 1/48s cinema dim shutter).
 
 --------------------------------------------------------------------------------
 */
@@ -17,13 +19,9 @@ layout(location = 0) out vec3 scene_color;
 
 in vec2 uv;
 
-// ------------
-//   Uniforms
-// ------------
-
-uniform sampler2D colortex0; // Scene color
-
+uniform sampler2D colortex0; // Tone-mapped scene color
 uniform sampler2D depthtex0;
+uniform sampler2D noisetex;
 
 uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
@@ -39,47 +37,116 @@ uniform vec3 previousCameraPosition;
 uniform float frameTime;
 uniform float near;
 uniform float far;
+uniform int frameCounter;
 
 uniform vec2 view_res;
 uniform vec2 view_pixel_size;
 uniform vec2 taa_offset;
 
 #define TEMPORAL_REPROJECTION
+#include "/include/utility/random.glsl"
 #include "/include/utility/space_conversion.glsl"
+#include "/include/post_processing/camera_state.glsl"
 
-#define MOTION_BLUR_SAMPLES 20
+#define MOTION_BLUR_SAMPLES 16
 
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     ivec2 view_texel = ivec2(gl_FragCoord.xy * taau_render_scale);
 
     float depth = texelFetch(depthtex0, view_texel, 0).x;
+    bool is_hand = depth < hand_depth;
 
-    if (depth < hand_depth) {
+#if POSTFX_MODE != POSTFX_MODE_MOVIE
+    if (is_hand) {
         scene_color = texelFetch(colortex0, texel, 0).rgb;
         return;
     }
+#endif
 
-    vec2 velocity = uv - reproject(vec3(uv, depth)).xy;
-    ;
-    vec2 pos = uv;
-    vec2 increment
-        = (0.5 * MOTION_BLUR_INTENSITY / float(MOTION_BLUR_SAMPLES)) * velocity;
+    vec3 center_color = texelFetch(colortex0, texel, 0).rgb;
 
-    vec3 color_sum = vec3(0.0);
-    float weight_sum = 0.0;
-
-    for (uint i = 0u; i < MOTION_BLUR_SAMPLES; ++i, pos += increment) {
-        ivec2 tap = ivec2(pos * view_res);
-        ivec2 view_tap = ivec2(pos * view_res * taau_render_scale);
-
-        vec3 color = texelFetch(colortex0, tap, 0).rgb;
-        float depth = texelFetch(depthtex0, view_tap, 0).x;
-        float weight = (clamp01(pos) == pos && depth > hand_depth) ? 1.0 : 0.0;
-
-        color_sum += color * weight;
-        weight_sum += weight;
+    // Reproject world velocity (hand moves with camera -> small subtle camera-lag velocity)
+    vec2 velocity = vec2(0.0);
+    if (!is_hand) {
+        velocity = uv - reproject(vec3(uv, depth)).xy;
     }
 
-    scene_color = color_sum * rcp(weight_sum);
+    // Physical shutter-angle scaling in Movie mode; artist slider in Gameplay mode
+#if POSTFX_MODE == POSTFX_MODE_MOVIE
+    float shutter_scale = clamp(camera_state.shutter_blur_scale, 0.08, 1.0)
+        * float(MOTION_BLUR_INTENSITY);
+#else
+    float shutter_scale = 0.5 * float(MOTION_BLUR_INTENSITY);
+#endif
+
+    vec2 blur_vec = velocity * shutter_scale;
+    // Clamp extreme camera snaps to 4.5% of screen to avoid tearing artifacts
+    float speed = length(blur_vec);
+    if (speed > 0.045) {
+        blur_vec *= 0.045 / speed;
+        speed = 0.045;
+    }
+
+    // Fast skip when stationary (< 0.35 px total motion)
+    if (speed * view_res.y < 0.35) {
+        scene_color = center_color;
+        return;
+    }
+
+    float center_z = is_hand
+        ? 0.5
+        : (depth >= 1.0 - 1e-6 ? 10000.0 : screen_to_view_space_depth(gbufferProjectionInverse, depth));
+
+    // Temporal blue-noise offset along shutter interval eliminates banding
+    float dither = r1(frameCounter, texelFetch(noisetex, texel & 511, 0).b) - 0.5;
+
+    vec3 color_sum = center_color * 0.5;
+    float weight_sum = 0.5;
+
+    float inv_n = rcp(float(MOTION_BLUR_SAMPLES));
+    for (int i = 0; i < MOTION_BLUR_SAMPLES; ++i) {
+        // Centered symmetric shutter interval [-0.5, +0.5]
+        float t = (float(i) + 0.5 + dither) * inv_n - 0.5;
+        vec2 sample_uv = uv + blur_vec * t;
+        if (any(lessThan(sample_uv, vec2(0.0))) || any(greaterThan(sample_uv, vec2(1.0)))) {
+            continue;
+        }
+
+        ivec2 view_tap = clamp(
+            ivec2(sample_uv * view_res * taau_render_scale),
+            ivec2(0),
+            max(ivec2(view_res * taau_render_scale) - 1, ivec2(0))
+        );
+        float tap_depth = texelFetch(depthtex0, view_tap, 0).x;
+        bool tap_hand = tap_depth < hand_depth;
+        if (tap_hand && !is_hand) {
+            continue;
+        }
+
+        float tap_z = tap_hand
+            ? 0.5
+            : (tap_depth >= 1.0 - 1e-6 ? 10000.0 : screen_to_view_space_depth(gbufferProjectionInverse, tap_depth));
+
+        // Soft depth-aware weight: prevents distant sky/background from bleeding
+        // across sharp foreground silhouettes while still blurring edges cleanly
+        float depth_diff = abs(tap_z - center_z) / max(min(tap_z, center_z), 1.0);
+        float w = (tap_z <= center_z * 1.15) ? 1.0 : exp(-2.5 * depth_diff);
+
+        vec3 tap_col = textureLod(colortex0, sample_uv, 0.0).rgb;
+        color_sum += tap_col * w;
+        weight_sum += w;
+    }
+
+    scene_color = color_sum * rcp(max(weight_sum, eps));
 }
+
+#if POSTFX_MODE == POSTFX_MODE_MOVIE
+#ifndef CAMERA_MOTION_BLUR
+#error "This program should be disabled if Camera Motion Blur is disabled"
+#endif
+#else
+#ifndef MOTION_BLUR
+#error "This program should be disabled if Motion Blur is disabled"
+#endif
+#endif

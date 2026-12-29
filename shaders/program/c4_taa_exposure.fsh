@@ -23,13 +23,6 @@ layout(location = 2) out vec2 depth_and_history;
 
 in vec2 uv;
 
-flat in float exposure;
-
-#if DEBUG_VIEW == DEBUG_VIEW_HISTOGRAM
-flat in vec4[HISTOGRAM_BINS / 4] histogram_pdf;
-flat in float histogram_selected_bin;
-#endif
-
 // ------------
 //   Uniforms
 // ------------
@@ -68,6 +61,7 @@ uniform vec2 taa_offset;
 #include "/include/utility/bicubic.glsl"
 #endif
 #include "/include/lighting/rt/rtgi_surface.glsl"
+#include "/include/post_processing/camera_state.glsl"
 #include "/include/utility/color.glsl"
 
 #define TAA_VARIANCE_CLIPPING // More aggressive neighborhood clipping method
@@ -81,13 +75,6 @@ uniform vec2 taa_offset;
 #define TAAU_FLICKER_REDUCTION \
     1.0 // Increases ghosting but reduces flickering caused by aggressive
         // clipping
-
-/*
-(needed by vertex stage for auto exposure)
-#if AUTO_EXPOSURE != AUTO_EXPOSURE_OFF
-const bool colortex0MipmapEnabled = true;
-#endif
- */
 
 vec3 scene_color(ivec2 texel) {
     vec3 color = texelFetch(colortex0, texel, 0).rgb;
@@ -142,7 +129,8 @@ vec3 clip_aabb(vec3 history_color, vec3 min_color, vec3 max_color) {
 float get_flicker_reduction(
     vec3 history_color,
     vec3 min_color,
-    vec3 max_color
+    vec3 max_color,
+    float exposure
 ) {
     const float flicker_sensitivity = 5.0;
 
@@ -260,13 +248,14 @@ vec3 neighborhood_clipping(
 
 #if AUTO_EXPOSURE == AUTO_EXPOSURE_HISTOGRAM \
     && DEBUG_VIEW == DEBUG_VIEW_HISTOGRAM
-void draw_histogram(ivec2 texel) {
+void draw_histogram(ivec2 texel, float exposure) {
     const int width = 512;
     const int height = 256;
 
     const vec3 white = vec3(1.0);
     const vec3 black = vec3(0.0);
     const vec3 red = vec3(1.0, 0.0, 0.0);
+    const vec3 cyan = vec3(0.0, 0.8, 1.0);
 
     vec2 coord = texel / vec2(width, height);
 
@@ -274,17 +263,26 @@ void draw_histogram(ivec2 texel) {
         int index = clamp(int(HISTOGRAM_BINS * coord.x), 0, HISTOGRAM_BINS - 1);
         float threshold = coord.y;
 
-        result.rgb
-            = histogram_pdf[index >> 2][index & 3] > threshold ? black : white;
+        // Scale normalized PDF vertically so 64/128-bin histograms remain readable
+        float pdf_val = camera_state.hist_pdf[index] * (float(HISTOGRAM_BINS) * 0.125);
+        result.rgb = pdf_val > threshold ? black : white;
 
-        float median = max0(1.0 - abs(index - histogram_selected_bin));
-        result.rgb = mix(result.rgb, red, median) / exposure;
+        float bin_f = HISTOGRAM_BINS * coord.x;
+        float trim_edge = max(
+            max0(1.0 - abs(bin_f - camera_state.hist_low_bin)),
+            max0(1.0 - abs(bin_f - camera_state.hist_high_bin))
+        );
+        float median = max0(1.0 - abs(bin_f - camera_state.selected_bin));
+
+        result.rgb = mix(result.rgb, cyan, 0.65 * trim_edge);
+        result.rgb = mix(result.rgb, red, median) / max(exposure, 1e-4);
     }
 }
 #endif
 
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
+    float exposure = camera_get_exposure();
 
 #ifdef TAA
     ivec2 size = textureSize(colortex0, 0);
@@ -380,7 +378,7 @@ void main() {
         bool history_clipped;
         history_color = clip_aabb(rgb_to_ycocg(history_color), min_color, max_color, history_clipped);
         float flicker_reduction = history_clipped ? 0.0
-            : get_flicker_reduction(history_color, min_color, max_color);
+            : get_flicker_reduction(history_color, min_color, max_color, exposure);
         history_color = ycocg_to_rgb(history_color);
 
         float curr_luma = dot(current_color, luminance_weights_rec2020);
@@ -422,7 +420,7 @@ void main() {
 
 #if AUTO_EXPOSURE == AUTO_EXPOSURE_HISTOGRAM \
     && DEBUG_VIEW == DEBUG_VIEW_HISTOGRAM
-    draw_histogram(pixel);
+    draw_histogram(pixel, exposure);
 #endif
 
     bloom_input = result.rgb;
