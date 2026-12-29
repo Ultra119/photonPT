@@ -49,7 +49,7 @@ const uint voxel_face_cache_size = 262144u;
 const uint voxel_face_cache_mask = voxel_face_cache_size - 1u;
 const int voxel_face_cache_max_probes = 4;
 const uint voxel_face_cache_seen_bit = 1u << 31u;
-const int voxel_face_cache_radius = max(80, int(rt_primary_max_distance));
+const int voxel_face_cache_radius = min(int(RT_CLIPMAP_SIZE) >> 1, max(int(PT_REFL_DISTANCE), int(rt_primary_max_distance)));
 
 // Isotropic cutout foliage/plants/grates share one texture across all faces:
 // collapsing them to canonical face 0u cuts jungle cache occupancy by ~5-6x

@@ -12,7 +12,7 @@ EXCLUDED = {
     "RTGI_RAY_COUNT", "RTGI_RESOLUTION", "CLOUDS_PT_BOUNCES", "CLOUDS_TEMPORAL_UPSCALING",
     "RT_AO_RAYS", "CLOUDS_VOLUMETRIC_PRIMARY_STEPS_H",
     "CLOUDS_VOLUMETRIC_PRIMARY_STEPS_Z", "CLOUDS_VOLUMETRIC_SUN_STEPS",
-    "FROXEL_QUALITY", "TEXTURE_FORMAT", "TAAU_RENDER_SCALE",
+    "FROXEL_QUALITY", "TEXTURE_FORMAT", "TAAU_RENDER_SCALE", "HISTOGRAM_BINS",
     "WEATHER_TEMPERATURE_BIAS", "WEATHER_HUMIDITY_BIAS", "WEATHER_WIND_BIAS",
     "CLOUD_SHADOWS_INTENSITY", "AURORA_CLOUD_LIGHTING",
 }
@@ -51,6 +51,8 @@ def main():
             continue
         for cm in re.finditer(r"\bconst\b[^;]+;", flat):
             const_used.update(re.findall(r"\b[A-Z][A-Z0-9_]*\b", cm.group(0)))
+        for am in re.finditer(r"\b(?:shared|in|out|uniform|float|vec[234]|int|ivec[234]|uint|uvec[234]|bool)\b[^;]*\[([^\]]+)\]", flat):
+            const_used.update(re.findall(r"\b[A-Z][A-Z0-9_]*\b", am.group(1)))
         for line in flat.splitlines():
             s = line.strip()
             if s.startswith("#if") or s.startswith("#elif"):

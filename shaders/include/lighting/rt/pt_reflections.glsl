@@ -517,7 +517,7 @@ vec3 pt_refl_trace(
         // Continue to 2nd specular bounce (mirror-in-mirror) when primary ray
         // hits a reflective block (vanilla metals/gems/obsidian/ice OR any U1
         // LabPBR/OldPBR smooth/metallic block) within 24 blocks.
-#ifdef PT_REFL_WATER_FAST
+#if defined PT_REFL_WATER_FAST || !defined PT_REFL_SECOND_BOUNCE
         break;
 #else
         bool hit_has_pbr = (hit_pbr & (1u << 9u)) != 0u;

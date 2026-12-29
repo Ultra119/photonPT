@@ -50,20 +50,18 @@ Current live `ultra` top passes (`1920×1006`, RX 6800 XT RADV @ `2400 MHz`, `22
 
 ## P2 — Lossless Quality & Visual Coherence Upgrades
 
-### Q1. Complete `U1` for Vanilla Hardcoded Glossy Blocks (When `!SPECULAR_MAPPING` or No `_s` Texture)
-- **Files:** [voxel_face_reinject.csh](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/voxel_face_reinject.csh), [pt_reflections.glsl](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/pt_reflections.glsl)
-- **What's missing:** Today `U1` captures LabPBR/OldPBR metadata from `colortex2` when `SPECULAR_MAPPING` is enabled. When playing vanilla textures (or packs without `_s` maps), polished stone, glazed terracotta, amethyst, quartz, and copper variants rely only on the 5 hardcoded `block_id`s in `pt_reflections.glsl`.
-- **Upgrade:** In `voxel_face_reinject.csh`, also derive fallback roughness/metal bits from `colortex1` `material_mask` when `!SPECULAR_MAPPING` (or when `spec == default`), giving vanilla builds rich 2nd-bounce reflections automatically at `0.00 ms`.
+### Q1. Complete `U1` for Vanilla Hardcoded Glossy Blocks (When `!SPECULAR_MAPPING` or No `_s` Texture) — **DONE**
+- **Files:** [voxel_face_reinject.csh](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/program/rtgi/voxel_face_reinject.csh), [material.glsl](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/include/surface/material.glsl), [pt_reflections.glsl](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/pt_reflections.glsl)
+- **Completed:** `voxel_face_reinject.csh` now populates `bufferObject.7` `w1.z` bits `22..31` from LabPBR/OldPBR (`colortex2`) with automatic fallback to `material_vanilla_pbr_summary()` (`colortex1`) at `32 VGPR / 16W / 0.035 ms`, and `pt_reflections.glsl` drives 2nd-bounce roughness weighting & metallic diffuse attenuation from it.
 
 ### Q2. `colortex2` Multi-Layer Translucent Conflict (Stained Glass Over Water)
 - **Files:** [gbuffers_all_translucent.fsh](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/program/gbuffers_all_translucent.fsh#L760), [c1_blend_layers.fsh](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/program/c1_blend_layers.fsh#L345)
 - **Oddity:** Both stained glass (`alpha = 1.0`) and water (`alpha = 0.0` or `0.25` for waterfall curtains) write into `colortex2` (`glass_filter_data`) without multiplicative blending, so viewing water through stained glass (or glass underwater) overwrites the rear layer's optical filter.
 - **Upgrade:** Audit Iris per-target blend mode (`blend.gbuffers_water.colortex2`) or preserve water transmittance when stained glass draws on top (`DST_COLOR ZERO` for RGB).
 
-### Q3. `d4_deferred_shading.fsh` PT Reflections ↔ SSR Boundary Seam (`48–56 m`)
-- **File:** [d4_deferred_shading.fsh](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/program/d4_deferred_shading.fsh#L645-L685)
-- **Oddity:** Between `pt_refl_max_distance - 8.0` and `pt_refl_max_distance`, **both** PT Reflections and full multi-ray SSR execute and blend; and if `pt_refl_load` returns `hit_dist <= 0` on a valid rough pixel, it drops abruptly into SSR.
-- **Upgrade:** Skip SSR raymarching whenever `ssr_weight < 0.02` (already guarded at `1e-3`), verify why `hit_dist <= 0` can ever occur on eligible pixels, and align rough-reflection mip/energy across the `48–56 m` handoff.
+### Q3. `d4_deferred_shading.fsh` PT Reflections ↔ SSR Boundary Seam — **DONE**
+- **Files:** [d4_deferred_shading.fsh](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/program/d4_deferred_shading.fsh#L643-L668), [pt_refl_storage.glsl](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/include/lighting/rt/pt_refl_storage.glsl)
+- **Completed:** Extended opaque PT reflection distance up to `96` blocks (`PT_REFL_DISTANCE`, up to `256` / full clipmap, decoupled from `PT_REFL_RAY_DISTANCE = 64`), completely disabled near-field SSR inside PT range (`0..84 m`), and restricted distant opaque SSR strictly to smooth mirrors (`roughness < 0.22`) so rough surfaces never crossfade into sharp mirror SSR.
 
 ### Q4. Water Surface Shadows & Remaining `UNIFIED_PT` Tracks (`U3`, `U4`, `U6`)
 - **Water shadows (`gbuffers_all_translucent.fsh`):** `get_water_surface_shadow()` uses a single hard `shadowtex1` tap (no stained-glass tint, no smooth penumbra). Adding optional `SHADOW_COLOR` stained-glass tint + soft tap makes sunlit pools under stained glass match solid terrain.
@@ -76,15 +74,20 @@ Current live `ultra` top passes (`1920×1006`, RX 6800 XT RADV @ `2400 MHz`, `22
 - **Gap:** Sunlight already casts entity/player shadows via `shadowtex0/1`, and static blocks cast exact voxel shadows from local block lights in RTGI / ReSTIR DI via `voxel_img`. However, **players, mobs, and dynamic entities** do not cast crisp shadows from local blocklight emitters (torches, lanterns, lava, etc.)—`RTGI_VOXELIZE_ENTITIES=0` skips them by default, while `=1` only writes coarse 1×1×1 blocks.
 - **Future direction:** Add crisp dynamic player & entity shadows under local block lights—e.g. extending `rtgi_blocklight_contact_shadow` (`depthtex2` / entity-inclusive depth) with longer reach and silhouette-aware stepping, and/or lightweight per-frame dynamic entity proxies / sub-voxel AABB capture in `voxel_shape_img` without 1-block shadow artifacts.
 
+### Q6. Restore Non-Water Translucent Refraction (`REFRACTION_ALL`: Ice, Glass, Honey, Slime, Nether Portal)
+- **Files:** [gbuffers_all_translucent.fsh](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/program/gbuffers_all_translucent.fsh#L794-L802), [c1_blend_layers.fsh](file:///home/ultra119/Desktop/minecraft/mods_src/shaders/photon/shaders/program/c1_blend_layers.fsh#L526-L570)
+- **Gap:** Currently only water writes `normal_tangent.xy` to `colortex3` (`refraction_data`), and `c1_blend_layers.fsh` skips glass (`&& !is_glass_filter`), so `REFRACTION_ALL` behaves identically to `REFRACTION_WATER_ONLY`.
+- **Upgrade:** Re-enable fast, zero-extra-pass screen-space refraction (`colortex3`) under `REFRACTION == REFRACTION_ALL` for ice, normal-mapped clear/stained glass (keeping colored `glass_filter_data` transmittance intact!), honey/slime blocks, and nether portals (`~0.00 ms` extra cost since `c1_blend_layers.fsh` already performs the depth-validated UV offset).
+
 ---
 
 ## Recommended Execution Order (Next Session)
 1. **Live OpenGL Backend Verification (Option A Regression Check):** Boot Iris OpenGL (`1.8+` or `26.4` GL), verify `0` errors / `0` NaN/Inf across dimensions and confirm `shadow.culling = reversed` + single-exit DDA speedup on OpenGL as well.
 2. **Quality Polish (`P2`):**
-   - **Q1:** Vanilla hardcoded glossy metadata in `bufferObject.7` (`voxel_face_reinject.csh`, `0.00 ms`).
    - **Q2:** `colortex2` multi-layer translucent blending (stained glass over water).
-   - **Q3:** `d4_deferred_shading.fsh` PT Reflections ↔ SSR handoff (`48–56 m`).
-   - **U3 / U4 / U6:** `colortex4` 1:1 sky/cloud/celestial parity, bidirectional Water ↔ PT Reflections, reflected volumetric godrays/emitter halos.
+   - **Q6:** Restore fast screen-space `REFRACTION_ALL` for ice, normal-mapped glass/stained glass, honey/slime, and nether portals.
+   - **PT Reflections Roadmap** (see [PT_REFLECTIONS_ARCHITECTURE.md](PT_REFLECTIONS_ARCHITECTURE.md)): stairs/slabs material preservation, missing 1.20–1.21 vanilla blocks, procedural vanilla micro-bump, rain wetness film, stained/clear glass PT reflections.
+   - **U3 / U4-B / U6:** `colortex4` 1:1 sky/cloud/celestial parity, water/clear glass visible inside mirrors, reflected volumetric godrays/emitter halos.
    - **Q5:** Dynamic player & entity shadows from local blocklight emitters.
 3. **Optional Cleanup (`B4` remainder):** Audit whether legacy `!SHADOW_PCF` fallback (`resolve_cave_shadow()` in `pcss.glsl`) can be trimmed.
 *(Completed on 2026-12-27 in `b6ccb06` & `2729828`: `deferred1_a` 192→160 VGPR, `deferred4_a` 128→112 VGPR, `Shadow Terrain solid` 1.97→1.29 ms via `SafeZoneCullingFrustum`, `radv_stats --gfx` fragment audit, `check.py --vulkan`, `ao_dispatch_test.py` & `shadow_trace_temporal.csh` B4 fixes, 5-preset Vulkan benchmark + README update.)*

@@ -193,6 +193,8 @@ void main() {
     }
 #endif
 
+    material.roughness = clamp(material.roughness * PT_REFL_ROUGHNESS_SCALE, 0.002, 1.0);
+
     // Matte early-out: 0 rays on stone, dirt, grass, wood, concrete.
     if (material.ssr_multiplier <= eps || material.roughness > pt_refl_max_roughness) {
         pt_refl_store(0, texel, full_size, pt_refl_pack(
@@ -286,7 +288,7 @@ void main() {
 
     float final_hit_dist = pt_refl_sky_distance;
     vec3 final_rad = pt_refl_trace(
-        origin_voxel, ray_dir, pt_refl_max_distance,
+        origin_voxel, ray_dir, pt_refl_ray_distance,
         unpackUnorm4x8(packed_nr).z,
         light_dir, unpackHalf2x16(gw_sl_p).y, texel_p, final_hit_dist
     );
