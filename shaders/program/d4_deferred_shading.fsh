@@ -294,7 +294,7 @@ void main() {
 #if defined WORLD_OVERWORLD
         float clouds_apparent_distance;
         vec4 clouds_and_aurora
-            = read_clouds_and_aurora(uv, clouds_apparent_distance, is_sky);
+            = read_clouds_and_aurora(uv, clouds_apparent_distance);
 
         vec3 sky_dir = direction_world;
 #ifdef TAA
@@ -694,7 +694,7 @@ void main() {
         // live across AO, shadows, RTGI upsample, and specular reflection loops.
         float clouds_apparent_distance;
         vec4 clouds_and_aurora
-            = read_clouds_and_aurora(uv, clouds_apparent_distance, is_sky);
+            = read_clouds_and_aurora(uv, clouds_apparent_distance);
 
         // Apply clouds in front of terrain
 
