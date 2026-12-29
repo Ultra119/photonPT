@@ -133,8 +133,7 @@ CloudNdf sample_cloud_ndf_from_w(vec2 world_xz, vec2 w, vec4 hzd_shape) {
         return sample_cloud_ndf_with_zone(world_xz, w, hzd_shape, base_hft);
     }
     float size = max(CLOUDS_VOLUMETRIC_SIZE, 0.25);
-    vec2 adv_m = world_xz - 0.5 * clouds_wind * world_age;
-    vec3 zone_hft = sample_cloud_spatial_shape(adv_m, size, base_hft, clamp01(clouds_params.convection.z));
+    vec3 zone_hft = sample_cloud_spatial_shape(world_xz, size, base_hft, clamp01(clouds_params.convection.z));
     return sample_cloud_ndf_with_zone(world_xz, w, hzd_shape, zone_hft);
 }
 
@@ -709,8 +708,7 @@ vec3 sample_cloud_zone_hft_world(vec2 world_xz) {
     vec3 base_hft = vec3(hzd_shape.x, hzd_shape.z, hzd_shape.w);
     float spatial_mix = clamp01(clouds_params.convection.z);
     if (spatial_mix <= 0.005) return base_hft;
-    vec2 adv_m = world_xz - 0.5 * clouds_wind * world_age;
-    return sample_cloud_spatial_shape(adv_m, max(CLOUDS_VOLUMETRIC_SIZE, 0.25), base_hft, spatial_mix);
+    return sample_cloud_spatial_shape(world_xz, max(CLOUDS_VOLUMETRIC_SIZE, 0.25), base_hft, spatial_mix);
 }
 
 float sample_cloud_density_profile_world_cached(vec2 world_xz, float h, vec3 zone_hft, vec4 cb_cache) {
@@ -729,8 +727,7 @@ vec3 sample_cloud_zone_hft(vec3 pos) {
     vec3 base_hft = vec3(hzd_shape.x, hzd_shape.z, hzd_shape.w);
     float spatial_mix = clamp01(clouds_params.convection.z);
     if (spatial_mix <= 0.005) return base_hft;
-    vec2 adv_m = troposphere_world_xz(pos) - 0.5 * clouds_wind * world_age;
-    return sample_cloud_spatial_shape(adv_m, max(CLOUDS_VOLUMETRIC_SIZE, 0.25), base_hft, spatial_mix);
+    return sample_cloud_spatial_shape(troposphere_world_xz(pos), max(CLOUDS_VOLUMETRIC_SIZE, 0.25), base_hft, spatial_mix);
 }
 
 // Macro density (detail_mode = 0) for bounce steps and sun marches.
