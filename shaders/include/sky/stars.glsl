@@ -11,8 +11,8 @@ vec3 eval_pinpoint_star_layer(
     float density,
     float px_rad,
     float brightness_scale,
-    float min_r,
-    float max_r,
+    float min_sigma,
+    float max_sigma,
     float horizon_scint,
     float seed_offset
 ) {
@@ -27,26 +27,29 @@ vec3 eval_pinpoint_star_layer(
         return vec3(0.0);
     }
 
-    // Safe jitter inside [0.28, 0.72] guarantees pinpoint disc never clips cell walls
-    vec2 center = mix(vec2(0.28), vec2(0.72), h0.yz);
+    // Safe jitter inside [0.36, 0.64] guarantees Gaussian PSF cutoff (<= 0.35) never clips cell walls
+    vec2 center = mix(vec2(0.36), vec2(0.64), h0.yz);
     float dist = length(f - center);
 
     // Power-law stellar magnitude distribution: few bright stars, many crisp pinpoints
     float mag_u = clamp01(1.0 - h0.x / max(density, 1e-4));
     float lum = mix(0.05, 1.0, pow(mag_u, 4.5)) * brightness_scale * STARS_INTENSITY;
-    float star_r = mix(min_r, max_r, pow(mag_u, 2.2));
+    float star_sigma = mix(min_sigma, max_sigma, pow(mag_u, 2.2));
 
-    // Seam-free anti-aliased angular footprint from continuous sphere derivative
+    // Nyquist-stable Gaussian PSF (sigma >= 0.54 px -> < 2% flux variation across pixel
+    // centers/corners, eliminating sub-pixel strobe/shimmer during smooth camera pans).
     float px_cells = px_rad * grid_scale * (4.0 / pi);
-    float r_eff = max(star_r, 0.55 * px_cells);
-    if (dist >= r_eff) {
+    float sigma_eff = max(star_sigma, 0.54 * px_cells);
+    float cutoff = min(2.4 * sigma_eff, 0.35);
+    if (dist >= cutoff) {
         return vec3(0.0);
     }
 
-    float disc = 1.0 - smoothstep(0.0, r_eff, dist);
-    disc = disc * disc;
-    // Conserve visual star energy when sub-pixel AA widens the disc
-    float aa_norm = clamp(sqr(star_r / max(r_eff, 1e-4)), 0.20, 1.0);
+    float r_norm = dist / max(sigma_eff, 1e-4);
+    float edge_fade = 1.0 - smoothstep(0.70 * cutoff, cutoff, dist);
+    float psf = exp(-0.5 * r_norm * r_norm) * edge_fade;
+    // Conserve visual star energy when Nyquist floor widens a sub-pixel star
+    float aa_norm = clamp(sqr(star_sigma / max(sigma_eff, 1e-4)), 0.25, 1.0);
 
     vec4 h1 = hash4(key + vec3(31.7, 19.3, 7.1));
     // Realistic stellar temperature spectrum (3600 K warm K/M -> 11000 K blue-white B/A)
@@ -55,10 +58,10 @@ vec3 eval_pinpoint_star_layer(
 
     // Subtle atmospheric scintillation (gentler at zenith, livelier near horizon)
     float twinkle_speed = mix(1.4, 3.4, h1.y);
-    float twinkle_amp = mix(0.10, 0.28, h1.z) * (0.55 + 0.75 * horizon_scint);
+    float twinkle_amp = mix(0.08, 0.24, h1.z) * (0.55 + 0.75 * horizon_scint);
     float twinkle = 1.0 - twinkle_amp * sin(frameTimeCounter * twinkle_speed + tau * h1.w);
 
-    return color * (lum * disc * aa_norm * twinkle);
+    return color * (lum * psf * aa_norm * twinkle);
 }
 
 vec3 draw_stars(vec3 ray_dir, float galaxy_luminance) {
@@ -98,25 +101,25 @@ vec3 draw_stars(vec3 ray_dir, float galaxy_luminance) {
 
 #if defined WORLD_OVERWORLD
     float cov = clamp(STARS_COVERAGE, 0.0, 2.0);
-    float d0 = clamp(0.11 * cov, 0.0, 0.45);
-    float d1 = clamp((0.18 * cov + 0.35 * sqr(clamp01(galaxy_luminance * 3.0))), 0.0, 0.65);
+    float d0 = clamp(0.14 * cov, 0.0, 0.50);
+    float d1 = clamp((0.24 * cov + 0.38 * sqr(clamp01(galaxy_luminance * 3.0))), 0.0, 0.68);
 
     vec3 stars = eval_pinpoint_star_layer(
-        star_uv, face_id, 210.0, d0, px_rad, 1.35, 0.11, 0.23, horizon_scint, 1.0
+        star_uv, face_id, 180.0, d0, px_rad, 1.25, 0.055, 0.115, horizon_scint, 1.0
     );
     stars += eval_pinpoint_star_layer(
-        star_uv, face_id, 380.0, d1, px_rad, 0.42, 0.12, 0.20, horizon_scint, 53.0
+        star_uv, face_id, 270.0, d1, px_rad, 0.38, 0.065, 0.105, horizon_scint, 53.0
     );
     return stars * night_stars;
 #else
     float cov = clamp(STARS_COVERAGE, 0.0, 2.0);
     vec3 stars = eval_pinpoint_star_layer(
-        star_uv, face_id, 230.0, clamp(0.06 * cov, 0.0, 0.35), px_rad,
-        1.10, 0.11, 0.21, horizon_scint, 1.0
+        star_uv, face_id, 195.0, clamp(0.08 * cov, 0.0, 0.40), px_rad,
+        1.05, 0.055, 0.105, horizon_scint, 1.0
     );
     stars += eval_pinpoint_star_layer(
-        star_uv, face_id, 400.0, clamp(0.10 * cov, 0.0, 0.45), px_rad,
-        0.35, 0.12, 0.19, horizon_scint, 53.0
+        star_uv, face_id, 285.0, clamp(0.14 * cov, 0.0, 0.50), px_rad,
+        0.32, 0.065, 0.095, horizon_scint, 53.0
     );
     return stars;
 #endif
