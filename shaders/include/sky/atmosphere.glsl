@@ -496,9 +496,32 @@ vec3 atmosphere_scattering_scaled(
     vec3 mie_phase_sun = atmosphere_mie_phase_sun(nu_sun);
     vec3 mie_phase_moon = atmosphere_mie_phase_moon(nu_moon);
 
+    // Physical Chappuis ozone rose-gold twilight (active only in low-sun window
+    // mu_sun in [-0.10, +0.14], fading out in rain so storms remain cool/grey).
+    float sunset_w = smoothstep(-0.10, -0.02, mu_sun)
+        * (1.0 - smoothstep(0.02, 0.14, mu_sun))
+        * (1.0 - 0.85 * rainStrength);
+    vec3 sunset_ozone_tint = mix(vec3(1.0), vec3(1.14, 0.90, 1.07), sunset_w);
+    vec3 sunset_mie_tint = mix(vec3(1.0), vec3(1.16, 1.00, 0.80), sunset_w);
+
+    // Deep dark night sky dome scaled by lunar phase (near-black indigo zenith
+    // on moonless nights, soft moonlit blue on full moon) while direct terrain
+    // moonlight (get_moon_exposure) stays playable.
+    float phase_illum = 0.5 + 0.5 * cos(float(moonPhase) * (0.25 * pi));
+    float night_dome_scale = mix(0.18, 0.44, phase_illum);
+    float zenith_deepen = mix(1.0, 0.62, smoothstep(0.05, 0.65, max0(mu)));
+    float moon_halo_scale = mix(0.24, 0.52, phase_illum);
+
     vec3 atmosphere
-        = (scattering_sc * molecular_scale + scattering_sm * mie_phase_sun * mie_scale) * sun_color
-        + (scattering_mc * molecular_scale + scattering_mm * mie_phase_moon * mie_scale) * moon_color;
+        = (scattering_sc * (molecular_scale * sunset_ozone_tint)
+           + scattering_sm * mie_phase_sun * (mie_scale * sunset_mie_tint)) * sun_color
+        + (scattering_mc * (molecular_scale * night_dome_scale * zenith_deepen)
+           + scattering_mm * mie_phase_moon * (mie_scale * moon_halo_scale)) * moon_color;
+
+    if (sunset_w > 1e-4) {
+        float luma = dot(atmosphere, luminance_weights_rec2020);
+        atmosphere = max0(mix(vec3(luma), atmosphere, 1.0 + 0.20 * sunset_w));
+    }
 
     return atmosphere_post_processing(atmosphere);
 }

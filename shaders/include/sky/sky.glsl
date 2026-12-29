@@ -113,9 +113,12 @@ vec4 draw_moon(vec3 ray_dir) {
 
 #ifdef GALAXY
 vec3 draw_galaxy(vec3 ray_dir, out float galaxy_luminance) {
-    const vec3 galaxy_tint = vec3(0.75, 0.66, 1.0) * GALAXY_INTENSITY;
+    const vec3 galaxy_tint = vec3(0.84, 0.78, 1.0) * GALAXY_INTENSITY;
 
-    float galaxy_intensity = 0.05 + 1.0 * linear_step(-0.1, 0.25, -sun_dir.y);
+    // Bright & natural on moonless/crescent nights; softly washed out by a bright full moon
+    float phase_illum = 0.5 + 0.5 * cos(float(moonPhase) * (0.25 * pi));
+    float moon_wash = mix(1.0, 0.38, phase_illum * smoothstep(-0.06, 0.25, moon_dir.y));
+    float galaxy_intensity = (0.04 + 0.68 * linear_step(-0.08, 0.22, -sun_dir.y)) * moon_wash;
 
     float lon = atan(ray_dir.x, ray_dir.z);
     float lat = fast_acos(-ray_dir.y);
@@ -130,7 +133,7 @@ vec3 draw_galaxy(vec3 ray_dir, out float galaxy_luminance) {
 
     galaxy_luminance = dot(galaxy, luminance_weights_rec709);
 
-    galaxy = mix(vec3(galaxy_luminance), galaxy, 2.0);
+    galaxy = mix(vec3(galaxy_luminance), galaxy, 1.32);
 
     return max0(galaxy);
 }
