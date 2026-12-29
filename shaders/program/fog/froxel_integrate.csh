@@ -80,9 +80,10 @@ vec3 froxel_filtered_local_scatter(
         return sc_c;
     }
 
-    vec3 sum = sc_c * 4.0;
-    float w_sum = 4.0;
+    vec3 sum = sc_c * 2.0;
+    float w_sum = 2.0;
     bool near_surface = (z_next > surf_c - 0.5);
+    float edge_tol = max(1.5, 0.08 * surf_c);
 
     const ivec2 offs[8] = ivec2[8](
         ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1),
@@ -99,11 +100,11 @@ vec3 froxel_filtered_local_scatter(
         if (nxy.x >= 0 && nxy.x < FROXEL_X && nxy.y >= 0 && nxy.y < FROXEL_Y) {
             float sn = surf_nb[i];
             bool nb_hidden = (z_prev > sn + 0.15);
-            bool cross_edge = near_surface && (abs(sn - surf_c) > 1.5);
+            bool cross_edge = near_surface && (abs(sn - surf_c) > edge_tol);
             if (!nb_hidden && !cross_edge) {
                 vec3 sc_n, ext_n;
                 froxel_load_local(curr_bank, ivec3(nxy, z), sc_n, ext_n);
-                float w = (i < 4) ? 2.0 : 1.0;
+                float w = (i < 4) ? 1.5 : 1.0;
                 sum += sc_n * w;
                 w_sum += w;
             }
@@ -155,10 +156,26 @@ void main() {
             local_ext
         );
 
-        // Mild Z smoothing between consecutive open-air slices (never across surface)
+        // Symmetric 3-tap Z smoothing in open air (eliminates Z-slice speckle
+        // both up close and on thick distant slices without crossing surfaces).
         vec3 integ_scatter = local_scatter;
-        if (have_prev && z_next < surf_c - 0.5) {
-            integ_scatter = mix(local_scatter, prev_scat, 0.25);
+        if (z_next < surf_c - 0.5) {
+            float z_w = 0.60;
+            vec3 z_acc = local_scatter * 0.60;
+            if (have_prev) {
+                z_acc += prev_scat * 0.20;
+                z_w += 0.20;
+            }
+            if (z + 1 < FROXEL_Z) {
+                float z_after = froxel_u_to_z(float(z + 2) * inv_z_count, z_scale);
+                if (z_after < surf_c - 0.5) {
+                    vec3 next_sc, next_ex;
+                    froxel_load_local(curr_bank, ivec3(xy, z + 1), next_sc, next_ex);
+                    z_acc += next_sc * 0.20;
+                    z_w += 0.20;
+                }
+            }
+            integ_scatter = z_acc * rcp(z_w);
         }
         prev_scat = local_scatter;
         have_prev = (z_next < surf_c - 0.5);

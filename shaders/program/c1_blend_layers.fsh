@@ -468,11 +468,10 @@ void main() {
         ivec3(texel & 63, frameCounter & 63),
         0
     ).r;
-#ifdef TAA
-    bool froxel_use_trilinear = still_sky || (RTGI_ADAPT_STRENGTH <= 0.0);
-#else
+    // Always use exact 8-tap trilinear Z-interpolation in the integrated froxel
+    // volume: Z-slice blue-noise dithering causes harsh grain on thick (>50 m)
+    // slices in motion and dotty patterns up close.
     const bool froxel_use_trilinear = true;
-#endif
 
     vec3 fog_transmittance, fog_scattering;
     sample_froxel_fog_with_far(

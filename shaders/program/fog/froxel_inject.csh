@@ -182,6 +182,8 @@ bool froxel_is_opaque_terrain_voxel(ivec3 vc) {
     uint shape = (payload >> 19u) & 0xFu;
     uint block_id = (payload >> 24u) & 0x7Fu;
     bool opaque_shape = (shape == VOXEL_SHAPE_CUBE)
+        || (shape == VOXEL_SHAPE_SLAB_BOTTOM)
+        || (shape == VOXEL_SHAPE_SLAB_TOP)
         || (shape == VOXEL_SHAPE_STAIRS_B_N)
         || (shape >= VOXEL_SHAPE_STAIRS_B_E);
     return !is_translucent && opaque_shape && block_id != 5u;
@@ -226,16 +228,21 @@ float froxel_voxel_sky_visibility(vec3 scene_pos, vec4 stbn, float opaque_shadow
         return mix(0.05, 0.35, opaque_shadow) * (1.0 - biome_cave);
     }
 
-    // 1. Zenith roof probe (7 stratified jittered taps spanning full clipmap height up to +62 blocks)
+    // 1. Zenith roof probe: dense near-roof checks (1..9 blocks) catch 1-block and
+    //    slab roofs on 100% of frames with zero flicker, plus stratified tall-cave taps up to +62.
     float zenith_open = 1.0;
     float jz = stbn.w;
-    if (froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(1.5 + 2.0 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(4.5 + 3.5 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(9.0 + 5.5 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(16.0 + 8.0 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(26.0 + 10.0 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(38.0 + 11.0 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(51.0 + 11.0 * jz), 0))) {
+    if (froxel_is_opaque_terrain_voxel(vc + ivec3(0, 1, 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, 2, 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, 3, 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, 4, 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, 5, 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(6.0 + 2.0 * jz), 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(8.5 + 3.5 * jz), 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(13.0 + 6.0 * jz), 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(21.0 + 9.0 * jz), 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(33.0 + 12.0 * jz), 0))
+        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(48.0 + 14.0 * jz), 0))) {
         zenith_open = 0.0;
     }
 
@@ -618,9 +625,9 @@ vec3 froxel_local_emitter_scattering(
     vec3 total_contrib = vec3(0.0);
     int samples_taken = 0;
 
-    // 2 antithetic-stratified samples (< 64 m) each with its own roof-tight
-    // voxel visibility ray: dramatic village/torch fog illumination with low noise.
-    int max_samples = (d_sample < 64.0 ? 2 : 1) + int(frameCounter < -1);
+    // 2 antithetic-stratified samples across all distances (no hard 64 m noise cliff;
+    // froxels without nearby emitters already early-out before entering this loop).
+    int max_samples = 2 + int(frameCounter < -1);
     for (int s = 0; s < max_samples; ++s) {
         vec4 stbn_e = (s == 0)
             ? stbn_base
@@ -1169,6 +1176,18 @@ void main() {
                 ? 0.0
                 : (in_shadow_map ? texture(shadowtex1, shadow_screen_pos) : outdoor_cave_mask);
 
+            // Antithetic 2nd shadow tap on thick distant froxels (dz > 3.5 m, i.e. z > ~42 m)
+            // cuts shadow-edge variance in half across large distant slices.
+            if (!inside_solid && in_shadow_map && (d1 - d0) > 3.5) {
+                float d_alt = mix(d0, d1, fract(dither_z + 0.5));
+                vec3 sp_alt = distort_shadow_space(
+                    project_ortho(shadowProjection, transform(shadowModelView, eye_scene + world_dir * d_alt))
+                ) * 0.5 + 0.5;
+                if (clamp01(sp_alt) == sp_alt) {
+                    opaque_shadow = 0.5 * (opaque_shadow + texture(shadowtex1, sp_alt));
+                }
+            }
+
 #if defined AIR_FOG_COLORED_LIGHT_SHAFTS && defined SHADOW_COLOR
             vec3 shadow = vec3(opaque_shadow);
             if (!inside_solid && in_shadow_map && opaque_shadow > eps) {
@@ -1229,7 +1248,7 @@ void main() {
 
             float sky_vis = inside_solid ? 0.0 : voxel_sky_vis;
             float enclosed_atten = clamp01(max(voxel_sky_vis, opaque_shadow));
-            float air_ext_scale = mix(0.10, 1.0, enclosed_atten);
+            float air_ext_scale = mix(0.02, 1.0, enclosed_atten);
 
             // Morning evaporation mist hovering over open rivers, lakes, and oceans
             // (skips small puddles; clings to water surface y = SEA_LEVEL..+20 m).
@@ -1461,22 +1480,26 @@ void main() {
                     prev_ext
                 );
 
-                // Adaptive blend: smooth stationary convergence, snappy on fast turns/motion
+                // Adaptive blend: strong convergence both up close (prevents near
+                // froxel dots during walking) and on thick distant slices (>50 m)
+                // without resetting temporal history on 1-tap shadow jitter.
                 vec2 uv_motion = abs(prev_uv - uv_center) * FROXEL_DIM_F.xy;
-                float motion_boost = clamp01(max(uv_motion.x, uv_motion.y) * 0.12);
+                float motion_boost = clamp01(max(uv_motion.x, uv_motion.y) * 0.065);
                 float base_alpha = (RTGI_ADAPT_STRENGTH <= 0.0)
-                    ? 0.04
-                    : (has_nearby_emitters ? 0.035 : 0.08);
-                float alpha = mix(base_alpha, 0.28, motion_boost);
-                // Faster adaptation on sudden large shadow transitions (skip when
-                // local emitters are stochastically sampled to avoid flicker)
+                    ? 0.035
+                    : (has_nearby_emitters ? 0.035 : 0.06);
+                float max_motion_alpha = has_nearby_emitters ? 0.11 : 0.18;
+                float alpha = mix(base_alpha, max_motion_alpha, motion_boost);
+                // Only accelerate on true large moving-camera shadow shifts (never
+                // trip on stationary/slow stochastic shadow jitter in far slices).
                 vec3 diff = abs(scatter_per_m - prev_scatter);
                 float lum_curr = max_of(scatter_per_m);
                 float lum_prev = max_of(prev_scatter);
                 if (!has_nearby_emitters
-                    && max(lum_curr, lum_prev) > 1e-5
-                    && max_of(diff) > 0.6 * max(lum_curr, lum_prev)) {
-                    alpha = max(alpha, 0.22);
+                    && motion_boost > 0.20
+                    && max(lum_curr, lum_prev) > 1e-4
+                    && max_of(diff) > 1.25 * max(lum_curr, lum_prev)) {
+                    alpha = max(alpha, 0.16);
                 }
 
                 scatter_per_m = mix(prev_scatter, scatter_per_m, alpha);
@@ -1487,3 +1510,4 @@ void main() {
 
     froxel_store_local(curr_bank, cell, max0(scatter_per_m), max0(ext_per_m));
 }
+
