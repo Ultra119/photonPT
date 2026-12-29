@@ -189,11 +189,20 @@ float clouds_storm_mask(vec2 world_xz) {
 
 // Mesoscale ~52 km spatial weather cell grid (rotated 33 deg + organic smooth Perlin warp)
 // calibrated for the 100 km cloud draw radius (2-3 broad weather masses across the sky).
+// Drifts at 5/3 * clouds_wind (~50 km per Minecraft day at 25 m/s wind) independently of
+// individual cloud puff advection, so weather regimes evolve dynamically within a single day
+// instead of parking overhead for 3+ days.
 // Shared identically between coverage_map.glsl (2D weather field) and density.glsl (3D heights).
 // Uses 1 hardware-bilinear noisetex.rg fetch instead of 2 analytic cf_perlin2 (8 hashes) -> -0.7 ms!
-vec4 cloud_zone_cell_weights(vec2 adv, float size, out ivec2 c00) {
+const float cloud_zone_drift_scale = 5.0 / 3.0;
+
+vec2 cloud_zone_adv(vec2 world_xz) {
+    return world_xz - cloud_zone_drift_scale * clouds_wind * world_age;
+}
+
+vec4 cloud_zone_cell_weights(vec2 zone_adv, float size, out ivec2 c00) {
     const mat2 zone_rot = mat2(0.84, -0.54, 0.54, 0.84);
-    vec2 zp = (zone_rot * adv) / (52000.0 * size);
+    vec2 zp = (zone_rot * zone_adv) / (52000.0 * size);
     vec2 zw = (textureLod(noisetex, zp * 0.065 + vec2(0.17, 0.43), 0.0).rg - 0.5) * 1.45;
     vec2 zc = zp + 0.34 * zw;
     c00 = ivec2(floor(zc));
@@ -208,9 +217,9 @@ vec4 cloud_zone_cell_weights(vec2 adv, float size, out ivec2 c00) {
 }
 
 // Corner archetype selector for mesoscale ~52 km spatial weather cells:
-// Only clean, approved regimes + clear windows (no towering slabs or narrow streets):
-//   0 = clear-sky window, 1 = day's dominant regime, 2 = gathered cumulus banks,
-//   3 = B2/B3 stratocumulus undulatus.
+// Only clean, approved regimes + dry/clear-corridor sectors (no towering slabs or narrow streets):
+//   0 = dry mesoscale sector (widens meandering clear corridors), 1 = day's dominant regime,
+//   2 = gathered cumulus banks, 3 = B2/B3 stratocumulus undulatus.
 int cloud_zone_corner_id(ivec2 cell) {
     float r = float(cf_hash_u(cell, 1543u)) * (1.0 / 4294967295.0);
     if (r < 0.22) return 0;
@@ -227,11 +236,11 @@ vec3 cloud_zone_corner_shape(ivec2 cell, vec3 base_hft) {
     return vec3(0.46, 0.40, 0.40);              // B2/B3 stratocumulus undulatus
 }
 
-// Lightweight 4-corner mesoscale vertical shape lookup for density.glsl (0 texture fetches).
-vec3 sample_cloud_spatial_shape(vec2 adv, float size, vec3 base_hft, float spatial_mix) {
+// Lightweight 4-corner mesoscale vertical shape lookup for density.glsl (0 extra hashes).
+vec3 sample_cloud_spatial_shape(vec2 world_xz, float size, vec3 base_hft, float spatial_mix) {
     if (spatial_mix <= 0.005) return base_hft;
     ivec2 c00;
-    vec4 w = cloud_zone_cell_weights(adv, size, c00);
+    vec4 w = cloud_zone_cell_weights(cloud_zone_adv(world_xz), size, c00);
     vec3 s = w.x * cloud_zone_corner_shape(c00, base_hft)
            + w.y * cloud_zone_corner_shape(c00 + ivec2(1, 0), base_hft)
            + w.z * cloud_zone_corner_shape(c00 + ivec2(0, 1), base_hft)
@@ -447,36 +456,76 @@ vec2 clouds_world_weather_field(vec2 pos) {
 #endif
 
     // Accumulate mesoscale ~52 km spatial archetype weights (blend OUTPUTS, never coordinate scales!)
-    float w_clear = 0.0;
+    float w_dry   = 0.0;
     float w_base  = 1.0;
     float w_cu    = 0.0;
     float w_a3    = 0.0;
     float w_b2    = 0.0;
+    float max_zone_w = 1.0;
+
+    vec2 zone_adv = cloud_zone_adv(pos);
 
     if (spatial_mix > 0.005) {
         ivec2 c00;
-        vec4 cw = cloud_zone_cell_weights(adv, size, c00);
+        vec4 cw = cloud_zone_cell_weights(zone_adv, size, c00);
         w_base = 1.0 - spatial_mix;
+        float c_base = 0.0;
+        float c_cu = 0.0;
+        float c_b2 = 0.0;
 
         for (int ci = 0; ci < 4; ++ci) {
             ivec2 cc = c00 + ivec2(ci & 1, ci >> 1);
             int id = cloud_zone_corner_id(cc);
             float w = cw[ci] * spatial_mix;
-            if (id == 0) w_clear += w;
-            else if (id == 1) w_base += w;
-            else if (id == 2) w_cu += w;
-            else w_b2 += w;
+            if (id == 0) {
+                w_dry += w;
+                c_base += cw[ci];
+                w_base += w; // keep day's regime coherent on surviving banks inside dry sectors
+            } else if (id == 1) {
+                c_base += cw[ci];
+                w_base += w;
+            } else if (id == 2) {
+                c_cu += cw[ci];
+                w_cu += w;
+            } else {
+                c_b2 += cw[ci];
+                w_b2 += w;
+            }
         }
-    }
-
-    // Early-out inside pure clear-sky mesoscale windows
-    float clear_cut = 1.0 - smoothstep(0.28, 0.68, w_clear);
-    if (clear_cut <= 1e-4 && anvil <= 0.02) {
-        return vec2(0.0, 0.0);
+        max_zone_w = max(c_base, max(c_cu, c_b2));
     }
 
     vec2 wd = clouds_wind_dir;
     vec2 side = vec2(wd.y, -wd.x);
+
+    // Organic meandering clear-sky corridors & inter-cell dry slots (constant scale, zero phase shear).
+    // Moves coherently with the 52 km mesoscale cells (zone_adv, ~50 km/day) while individual cloud
+    // formations underneath drift at their unchanged wind speed (adv), letting clouds organically
+    // grow, reshape, and dissolve as weather fronts pass overhead.
+    float clear_cut = 1.0;
+    if (spatial_mix > 0.005) {
+        vec2 c_dir = normalize(wd * 0.88 - side * 0.47);
+        vec2 c_perp = vec2(c_dir.y, -c_dir.x);
+        float ca = dot(zone_adv, c_dir);
+        float cp = dot(zone_adv, c_perp);
+        float c_warp = 7500.0 * size * cf_pfbm(
+            vec2(ca / (38000.0 * size), cp / (28000.0 * size)) + vec2(3.1, 8.7), 2, 1901u
+        );
+        float corr_n = cf_pfbm(
+            vec2(ca / (72000.0 * size), (cp + c_warp) / (24000.0 * size)) + vec2(11.4, 5.2), 3, 1913u
+        );
+        float bay_n = cf_pfbm(zone_adv / (13500.0 * size) + vec2(6.3, 14.9), 2, 1931u);
+        float seam = smoothstep(0.88, 0.50, max_zone_w);
+        float dry_field = corr_n + 0.34 * bay_n
+            + 0.30 * (w_dry - 0.30)
+            + 0.16 * seam;
+        float corr_cut = 1.0 - smoothstep(0.06, 0.26, dry_field);
+        clear_cut = mix(1.0, corr_cut, spatial_mix);
+        if (clear_cut <= 1e-4 && anvil <= 0.02) {
+            return vec2(0.0, 0.0);
+        }
+    }
+
     float cell_n = cf_pfbm(adv / (8000.0 * size) + vec2(19.3, 7.1), 2, 607u);
 
     // Strictly constant-scale archetype evaluation (blend OUTPUTS, never divide world_xz / world_age
