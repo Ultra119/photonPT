@@ -339,21 +339,15 @@ value.TEXTURE_FORMAT.TEXTURE_FORMAT_LAB = labPBR
 value.TEXTURE_FORMAT.TEXTURE_FORMAT_OLD = Old PBR
 
 option.ENVIRONMENT_REFLECTIONS         = Environment Reflections
-option.ENVIRONMENT_REFLECTIONS.comment = Screen-space reflections. Makes water and shiny blocks reflect their environment. Big performance impact
+option.ENVIRONMENT_REFLECTIONS.comment = Distant screen-space reflection fallback beyond the path-traced horizon (and smooth reflections when PT Reflections are disabled)
 option.PT_REFLECTIONS                  = Path-Traced Reflections
-option.PT_REFLECTIONS.comment          = Full-resolution textured 2-bounce path-traced specular reflections with emitter octree NEE, persistent ceilings, and Dual-History SVGF denoising
+option.PT_REFLECTIONS.comment          = Full-resolution textured path-traced specular reflections for opaque surfaces, rain puddles, held items, and water (with cutout foliage/bamboo/vines and Dual-History SVGF denoising)
 option.SKY_REFLECTIONS                 = Sky Reflections
 option.SKY_REFLECTIONS.comment         = Makes water and shiny blocks reflect the sky
-option.SSR_ROUGHNESS_SUPPORT           = Roughness Support
-option.SSR_ROUGHNESS_SUPPORT.comment   = Makes reflections on rough surfaces actually appear rough. Big performance impact
-option.SSR_RAY_COUNT                   = Ray Count
-option.SSR_RAY_COUNT.comment           = Number of rays traced for rough reflections. More rays mean less noise but worse performance
-option.SSR_INTERSECTION_STEPS_SMOOTH   = Intersection Steps - Smooth
-option.SSR_INTERSECTION_STEPS_SMOOTH.comment = Adjusts the accuracy of smooth reflections, at the expense of performance
-option.SSR_INTERSECTION_STEPS_ROUGH    = Intersection Steps - Rough
-option.SSR_INTERSECTION_STEPS_ROUGH.comment = Adjusts the accuracy of rough reflections, at the expense of performance
-option.SSR_REFINEMENT_STEPS            = Refinement Steps
-option.SSR_REFINEMENT_STEPS.comment    = Adjusts the accuracy of all reflections, at the expense of performance
+option.SSR_INTERSECTION_STEPS_SMOOTH   = SSR Intersection Steps
+option.SSR_INTERSECTION_STEPS_SMOOTH.comment = Adjusts the accuracy of distant/fallback smooth screen-space reflections
+option.SSR_REFINEMENT_STEPS            = SSR Refinement Steps
+option.SSR_REFINEMENT_STEPS.comment    = Adjusts the hit precision of distant/fallback screen-space reflections
 
 
 # Water settings

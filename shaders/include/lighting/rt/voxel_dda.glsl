@@ -18,6 +18,7 @@ const int voxel_invalid_ray = 6;
 const int voxel_ray_path = 0;
 const int voxel_ray_visibility = 1;
 const int voxel_ray_ao = 2;
+const int voxel_ray_specular = 3;
 
 // All ray distances are in blocks along a unit direction in voxel space.
 struct VoxelRay {
@@ -170,6 +171,53 @@ EmitterBox voxel_custom_box_decode(uint sw) {
     return EmitterBox(vec3(qlo) * (1.0 / 16.0), vec3(qhi) * (1.0 / 16.0));
 }
 
+vec4 voxel_plant_cross_hit_nd(
+    VoxelRay ray, ivec3 cell, float start, float end
+) {
+    float y_lo = 0.0;
+    float y_hi = 1.0;
+    uint sw = texelFetch(voxel_shape_sampler, cell, 0).r;
+    if (voxel_has_custom_box(sw)) {
+        EmitterBox b = voxel_custom_box_decode(sw);
+        y_lo = b.lo.y;
+        y_hi = b.hi.y;
+    }
+    vec3 o = ray.origin - vec3(cell);
+    vec4 best = vec4(0.0, 0.0, 0.0, -1.0);
+
+    // Diagonal plane 1: x - z = 0
+    float d1 = ray.direction.x - ray.direction.z;
+    if (abs(d1) > 1e-5) {
+        float t1 = (o.z - o.x) / d1;
+        if (t1 > start && t1 < end) {
+            vec3 p1 = o + ray.direction * t1;
+            if (p1.x >= 0.12 && p1.x <= 0.88 && p1.y >= y_lo && p1.y <= y_hi) {
+                vec3 n1 = (d1 < 0.0)
+                    ? vec3(0.7071068, 0.0, -0.7071068)
+                    : vec3(-0.7071068, 0.0, 0.7071068);
+                best = vec4(n1, t1);
+            }
+        }
+    }
+
+    // Diagonal plane 2: x + z = 1
+    float d2 = ray.direction.x + ray.direction.z;
+    if (abs(d2) > 1e-5) {
+        float t2 = (1.0 - o.x - o.z) / d2;
+        if (t2 > start && t2 < end && (best.w < 0.0 || t2 < best.w)) {
+            vec3 p2 = o + ray.direction * t2;
+            if (p2.x >= 0.12 && p2.x <= 0.88 && p2.y >= y_lo && p2.y <= y_hi) {
+                vec3 n2 = (d2 < 0.0)
+                    ? vec3(0.7071068, 0.0, 0.7071068)
+                    : vec3(-0.7071068, 0.0, -0.7071068);
+                best = vec4(n2, t2);
+            }
+        }
+    }
+
+    return best;
+}
+
 vec4 voxel_shape_hit_nd(
     VoxelRay ray, ivec3 cell, uint payload, uint block_id, uint shape, float start, float end,
     vec3 entry_normal
@@ -181,6 +229,9 @@ vec4 voxel_shape_hit_nd(
             return vec4(entry_normal, start);
         }
         return voxel_box_hit_nd(ray, base + box.lo, base + box.hi, start, end, entry_normal);
+    }
+    if (shape == VOXEL_SHAPE_PLANT) {
+        return voxel_plant_cross_hit_nd(ray, cell, start, end);
     }
     EmitterBox box = EmitterBox(vec3(0.0), vec3(1.0));
     if (shape == VOXEL_SHAPE_CUBE) {
@@ -220,6 +271,16 @@ bool voxel_empty_for_transport(uint block_id) {
     return block_id <= 4u || block_id == 14u || block_id == 15u
         || block_id == 58u || block_id == 80u
         || block_id == 102u || block_id == 127u;
+}
+
+bool voxel_prefetch_empty(uint payload, int mode) {
+    if (payload == 0u) {
+        return true;
+    }
+    if (mode == voxel_ray_specular) {
+        return false;
+    }
+    return voxel_empty_for_transport(voxel_block_id(payload));
 }
 
 // Paper-thin wall/floor/ceiling decals (glow lichen) have zero physical edge
@@ -315,7 +376,10 @@ VoxelHit trace_voxel_segment(
 
     // A segment crosses at most ceil(length * |direction|_1) + 3 grid
     // planes, including the initial fractional cell on each axis.
-    int budget = min(voxel_dda_max_steps,
+    int max_steps = (mode == voxel_ray_specular)
+        ? min(RT_CLIPMAP_SIZE + 16, 224)
+        : voxel_dda_max_steps;
+    int budget = min(max_steps,
                      int(ceil((end - start) * dot(abs(direction), vec3(1.0)))) + 4);
     float t = start;
     bool leaf_tinted = false;
@@ -410,7 +474,10 @@ VoxelHit trace_voxel_segment(
                                 float cell_end3 = min(crossing3, end);
                                 float t3 = max(t2, crossing2);
                                 uint payload3 = (cell_end3 > t3) ? texelFetch(voxel_grid, cell3, 0).r : 0u;
-                                if ((payload | payload1 | payload2 | payload3) == 0u) {
+                                if (voxel_prefetch_empty(payload, mode)
+                                    && voxel_prefetch_empty(payload1, mode)
+                                    && voxel_prefetch_empty(payload2, mode)
+                                    && voxel_prefetch_empty(payload3, mode)) {
                                     if (crossing3 >= end) {
                                         finished = true;
                                         break;
@@ -434,7 +501,8 @@ VoxelHit trace_voxel_segment(
                     }
                 }
 #endif
-                if ((payload | payload1) == 0u) {
+                if (voxel_prefetch_empty(payload, mode)
+                    && voxel_prefetch_empty(payload1, mode)) {
                     if (crossing1 >= end) {
                         finished = true;
                         break;
@@ -459,12 +527,15 @@ VoxelHit trace_voxel_segment(
         if (cell_end > t) {
             if (payload != 0u) {
                 uint block_id = voxel_block_id(payload);
-                if (!voxel_empty_for_transport(block_id)) {
+                bool empty = (mode == voxel_ray_specular)
+                    ? (block_id == 0u || block_id == 1u || block_id == 63u || block_id == 80u)
+                    : voxel_empty_for_transport(block_id);
+                if (!empty) {
                     bool glass = 81u <= block_id && block_id <= 96u;
-                    bool leaf = block_id == 5u && mode != voxel_ray_ao
+                    bool leaf = block_id == 5u && mode != voxel_ray_ao && mode != voxel_ray_specular
                         && max_of(vec3(tr)) > 0.20;
                     bool porous = (block_id == 31u || block_id == 126u)
-                        && mode != voxel_ray_ao
+                        && mode != voxel_ray_ao && mode != voxel_ray_specular
                         && max_of(vec3(tr)) > 0.15;
                     if (glass) {
                         if (mode != voxel_ray_ao) {
@@ -506,7 +577,7 @@ VoxelHit trace_voxel_segment(
                             : emitter_box_is_full_cube(voxel_emitter_box_from_payload(payload)))) {
                         uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
                         bool thin = voxel_thin_plant_emitter(block_id);
-                        if (thin && mode != voxel_ray_ao) {
+                        if (thin && mode != voxel_ray_ao && mode != voxel_ray_specular) {
                             if (mode == voxel_ray_path) {
                                 em += f16vec3(min(vec3(tr) * get_voxel_emission(payload), vec3(65000.0)));
                             }
@@ -533,7 +604,7 @@ VoxelHit trace_voxel_segment(
                                     // Receivers can start inside a coarse 1x1x1 voxel AABB (e.g.
                                     // lava/cauldrons, waving leaves, dirt path, farmland, or roundoff).
                                     if (block_id == 39u || block_id == voxel_lava_cauldron_id) {
-                                        if (mode == voxel_ray_path) {
+                                        if (mode == voxel_ray_path || mode == voxel_ray_specular) {
                                             if (ray.direction.y < 0.0) {
                                                 float lava_drop = min(max(ray.origin.y - float(cell.y), 1e-4), 0.01);
                                                 float t_lava = lava_drop / (-ray.direction.y);

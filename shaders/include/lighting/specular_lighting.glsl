@@ -135,68 +135,6 @@ vec3 get_specular_highlight(
 //   Specular Reflections
 // ------------------------
 
-vec3 sample_ggx_vndf(vec3 viewer_dir, vec2 alpha, vec2 hash) {
-    /*
-        // from https://jcgt.org/published/0007/04/01/paper.pdf: "Sampling the
-    GGX distribution of visible normals"
-
-        // Section 3.2: transforming the view direction to the hemisphere
-    configuration viewer_dir = normalize(vec3(alpha * viewer_dir.xy,
-    viewer_dir.z));
-
-        // Section 4.1: orthonormal basis (with special case if cross product is
-    in the z direction) float lensq = dot(viewer_dir.xy, viewer_dir.xy); vec3 T1
-    = lensq > 0.0 ? vec3(-viewer_dir.y, viewer_dir.x, 0.0) * inversesqrt(lensq)
-    : vec3(1.0, 0.0, 0.0); vec3 T2 = cross(viewer_dir, T1);
-
-        // Section 4.2: parameterization of the projected area
-        float r = sqrt(hash.x);
-        float phi = 2.0 * pi * hash.y;
-        float t1 = r * cos(phi);
-        float t2 = r * sin(phi);
-        float s = 0.5 * (1.0 + viewer_dir.z);
-        t2 = (1.0 - s) * sqrt(1.0 - t1 * t1) + s * t2;
-
-        // Section 4.3: reprojection onto hemisphere
-        vec3 Nh = t1 * T1 + t2 * T2 + sqrt(max0(1.0 - t1 * t1 - t2 * t2)) *
-    viewer_dir;
-
-        // Section 3.4: transforming the normal back to the ellipsoid
-    configuration return normalize(vec3(alpha * Nh.xy, max0(Nh.z)));
-    */
-
-    ///*
-    // -- A Simpler and Exact Sampling Routine for the GGX Distribution of
-    // Visible Normals --
-    // Eric Heitz, Unity Technologies
-    // https://hal.science/hal-01509746/document
-
-    // Section 2: transforming the view direction to the hemisphere
-    // configuration
-    viewer_dir.z = max(viewer_dir.z, 1e-4);
-    vec3 v = normalize(vec3(alpha * viewer_dir.xy, viewer_dir.z));
-
-    // Section 3.2: computing the orthonormal basis
-    vec3 t1 = (v.z < 0.9999)
-        ? normalize(cross(v, vec3(0.0, 0.0, 1.0)))
-        : vec3(1.0, 0.0, 0.0);
-    vec3 t2 = cross(t1, v);
-
-    // Section 3.3: parameterizing the projected area
-    float a = 1.0 / (1.0 + v.z);
-    float rd = sqrt(hash.x);
-    float phi = (hash.y < a) ? hash.y / a * pi : pi + (hash.y - a) / (1.0 - a) * pi;
-    float p1 = rd * cos(phi);
-    float p2 = rd * sin(phi) * ((hash.y < a) ? 1.0 : v.z);
-
-    // Section 3.4: reconstructing the normal
-    vec3 h = p1 * t1 + p2 * t2 + sqrt(max0(1.0 - p1 * p1 - p2 * p2)) * v;
-
-    // Section 3.5: transforming the normal back to the ellipsoid configuration
-    return normalize(vec3(alpha * h.xy, max0(h.z)));
-    //*/
-}
-
 vec3 get_sky_reflection(vec3 ray_dir, float skylight) {
 #if defined WORLD_OVERWORLD
     float skylight_falloff = pow12(linear_step(0.0, 0.75, skylight));
@@ -255,7 +193,6 @@ vec3 trace_specular_ray(
     float cloud_shadows,
     uint intersection_step_count,
     uint refinement_step_count,
-    float mip_level,
     bool underwater_tir
 ) {
     vec3 view_dir = mat3(gbufferModelView) * ray_dir;
@@ -297,7 +234,7 @@ vec3 trace_specular_ray(
         bool valid_hit = (clamp01(hit_uv_prev) == hit_uv_prev);
         vec3 reflection = vec3(0.0);
         if (valid_hit) {
-            reflection = textureLod(colortex5, hit_uv_prev, mip_level).rgb;
+            reflection = textureLod(colortex5, hit_uv_prev, 0.0).rgb;
             if (any(isnan(reflection)) || any(isinf(reflection))) {
                 valid_hit = false;
             } else {
@@ -399,7 +336,6 @@ vec3 get_specular_reflections(
     vec3 albedo_tint
         = material.is_hardcoded_metal ? material.albedo : vec3(1.0);
 
-    float alpha_squared = material.roughness * material.roughness;
     float dither = r1(
         frameCounter,
         texelFetch(noisetex, ivec2(gl_FragCoord.xy) & 511, 0).b
@@ -410,103 +346,50 @@ vec3 get_specular_reflections(
     screen_pos = view_to_screen_space(SSRT_PROJECTION_MATRIX, view_pos, true);
 #endif
 
-#if defined SSR_ROUGHNESS_SUPPORT && defined SPECULAR_MAPPING
-    bool use_rough = !is_water;
-#else
-    const bool use_rough = false;
-    // Fade reflection when rough reflections are disabled
-    if (material.roughness > 0.05) {
+    // Smooth single-ray SSR + sky fallback (rough glossy reflections are
+    // handled at native full-res by PT_REFLECTIONS in deferred4_a..d).
+    if (!is_water && material.roughness > 0.05) {
         material.f0 *= 1.0 - sqr(material.roughness);
-        material.ssr_multiplier = sqr(1.0 - material.roughness);
+        material.ssr_multiplier *= sqr(1.0 - material.roughness);
     }
-#endif
-
-    // Single trace_specular_ray() call site shared by rough and mirror paths.
-    float mip_level = use_rough
-        ? min(8.0 * (1.0 - pow8(1.0 - material.roughness)), 5.0)
-        : (is_water ? clamp(material.roughness * 10.0, 0.0, 2.5) : 0.0);
-    uint inter_steps = use_rough
-        ? uint(SSR_INTERSECTION_STEPS_ROUGH)
-        : uint(SSR_INTERSECTION_STEPS_SMOOTH);
-    int ray_count = use_rough ? SSR_RAY_COUNT : 1;
-    int ssr_rays = ray_count + int(frameCounter < -1);
-
-    vec3 reflection = vec3(0.0);
-    for (int i = 0; i < ssr_rays; ++i) {
-        vec3 ray_dir;
-        vec3 sample_weight;
-
-        if (use_rough) {
-            vec2 hash;
-            hash.x = interleaved_gradient_noise(
-                gl_FragCoord.xy,
-                frameCounter * SSR_RAY_COUNT + i
-            );
-            hash.y = interleaved_gradient_noise(
-                gl_FragCoord.xy + vec2(97.0, 23.0),
-                frameCounter * SSR_RAY_COUNT + i
-            );
-
-            vec3 microfacet_normal = tbn_matrix
-                * sample_ggx_vndf(-tangent_dir, vec2(material.roughness), hash);
-            ray_dir = reflect(world_dir, microfacet_normal);
-
-            float NoL = dot(normal, ray_dir);
-            if (NoL < eps || dot(flat_normal, ray_dir) <= 0.0) {
-                continue;
-            }
-
-            float NoV = max(1e-2, dot(normal, -world_dir));
-            float MoV = max(1e-2, dot(microfacet_normal, -world_dir));
-
-            vec3 fresnel;
-            if (material.is_hardcoded_metal) {
-                fresnel = fresnel_lazanyi_2019(MoV, material.f0, material.f82);
-            } else if (material.is_metal) {
-                fresnel = fresnel_schlick(MoV, material.albedo);
-            } else {
-                fresnel = fresnel_dielectric(MoV, material.f0.x);
-            }
-
-            float v1 = v1_smith_ggx(NoV, alpha_squared);
-            float v2 = v2_smith_ggx(NoL, NoV, alpha_squared);
-            sample_weight = fresnel * (2.0 * NoL * v2 / v1);
-        } else {
-            ray_dir = reflect(world_dir, normal);
-            float NoL = dot(normal, ray_dir);
-            if (NoL < eps) {
-                continue;
-            }
-            float NoV = clamp01(dot(normal, -world_dir));
-            if (underwater_tir) {
-                sample_weight = fresnel_dielectric_n(NoV, air_n / water_n);
-            } else if (material.is_hardcoded_metal) {
-                sample_weight = fresnel_lazanyi_2019(NoV, material.f0, material.f82);
-            } else if (material.is_metal) {
-                sample_weight = fresnel_schlick(NoV, material.albedo);
-            } else {
-                sample_weight = fresnel_dielectric(NoV, material.f0.x);
-            }
-        }
-
-        vec3 radiance = trace_specular_ray(
-            screen_pos,
-            view_pos,
-            world_pos,
-            ray_dir,
-            dither,
-            skylight,
-            cloud_shadows,
-            inter_steps,
-            SSR_REFINEMENT_STEPS,
-            mip_level,
-            use_rough ? false : underwater_tir
-        );
-
-        reflection += radiance * sample_weight;
+    if (material.ssr_multiplier <= eps) {
+        return vec3(0.0);
     }
 
-    reflection *= albedo_tint * rcp(float(ray_count));
+    vec3 ray_dir = reflect(world_dir, normal);
+    if (!underwater_tir && dot(flat_normal, ray_dir) <= 0.0) {
+        ray_dir = reflect(world_dir, flat_normal);
+    }
+    if (dot(normal, ray_dir) < eps) {
+        return vec3(0.0);
+    }
+
+    float NoV = clamp01(dot(normal, -world_dir));
+    vec3 sample_weight;
+    if (underwater_tir) {
+        sample_weight = fresnel_dielectric_n(NoV, air_n / water_n);
+    } else if (material.is_hardcoded_metal) {
+        sample_weight = fresnel_lazanyi_2019(NoV, material.f0, material.f82);
+    } else if (material.is_metal) {
+        sample_weight = fresnel_schlick(NoV, material.albedo);
+    } else {
+        sample_weight = fresnel_dielectric(NoV, material.f0.x);
+    }
+
+    vec3 radiance = trace_specular_ray(
+        screen_pos,
+        view_pos,
+        world_pos,
+        ray_dir,
+        dither,
+        skylight,
+        cloud_shadows,
+        uint(SSR_INTERSECTION_STEPS_SMOOTH),
+        uint(SSR_REFINEMENT_STEPS),
+        underwater_tir
+    );
+
+    vec3 reflection = radiance * sample_weight * albedo_tint;
     if (any(isnan(reflection)) || any(isinf(reflection))) {
         reflection = vec3(0.0); // don't reflect NaNs or Infs
     }

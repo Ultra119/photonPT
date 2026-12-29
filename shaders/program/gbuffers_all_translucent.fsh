@@ -16,8 +16,13 @@
 layout(location = 0) out vec4 refraction_data;
 layout(location = 1) out vec4 fragment_color;
 layout(location = 2) out vec4 glass_filter_data;
+#ifdef PT_REFLECTIONS
+layout(location = 3) out vec4 water_refl_data;
 
+/* RENDERTARGETS: 3,13,2,7 */
+#else
 /* RENDERTARGETS: 3,13,2 */
+#endif
 #else
 layout(location = 0) out vec4 fragment_color;
 
@@ -91,8 +96,7 @@ uniform mat4 shadowModelViewInverse;
 uniform mat4 shadowProjection;
 uniform mat4 shadowProjectionInverse;
 
-uniform vec3 cameraPosition;
-uniform vec3 previousCameraPosition;
+#include "/include/utility/camera_motion.glsl"
 
 uniform float near;
 uniform float far;
@@ -315,11 +319,14 @@ vec4 draw_nether_portal(vec3 direction_world, float layer_dist) {
 
 void main() {
 #ifdef PROGRAM_GBUFFERS_WATER
-    // Initialize both control buffers. Water uses refraction_data for its
-    // packed normal; stained glass uses glass_filter_data for its tint. Keeping
-    // them separate avoids the alpha-channel collision in colortex3.
+    // Initialize control buffers. Water uses refraction_data for its packed
+    // normal (and water_refl_data in colortex7 for composite1_a PT reflections);
+    // stained glass uses glass_filter_data for its tint.
     refraction_data = vec4(0.0);
     glass_filter_data = vec4(1.0, 1.0, 1.0, 0.0);
+#ifdef PT_REFLECTIONS
+    water_refl_data = vec4(0.0);
+#endif
 #endif
 
     vec2 coord = gl_FragCoord.xy * view_pixel_size * rcp(taau_render_scale);
@@ -675,10 +682,17 @@ void main() {
 #endif
 
     // Specular reflections
+    // When PT_REFLECTIONS is active, above-water reflections are deferred to
+    // composite1_a.csh via colortex7 with distant SSR fallback.
 
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS || defined SNELLS_WINDOW
+#if defined PROGRAM_GBUFFERS_WATER && defined PT_REFLECTIONS
+    bool defer_water_pt_refl = is_water && !underwater_tir;
+#else
+    const bool defer_water_pt_refl = false;
+#endif
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
-    if (material.ssr_multiplier > eps) {
+    if (!defer_water_pt_refl && material.ssr_multiplier > eps) {
 #else
     if (underwater_tir && material.ssr_multiplier > eps) {
 #endif
@@ -778,6 +792,24 @@ void main() {
         refraction_data.zw = split_2x8(normal_tangent.y * 0.5 + 0.5);
         // RGB transmittance (alpha: 0.0 water volume, 0.25 thin waterfall, >0.5 glass).
         glass_filter_data = vec4(water_transmittance, water_filter_alpha);
+#ifdef PT_REFLECTIONS
+        if (!underwater_tir && material.ssr_multiplier > eps) {
+            float refl_weight = fresnel_dielectric(NoV, material.f0.x).x
+                * material.ssr_multiplier * fog.a;
+            vec3 fn_abs = abs(tbn[2]);
+            uint face = (fn_abs.x >= fn_abs.y && fn_abs.x >= fn_abs.z)
+                ? (tbn[2].x >= 0.0 ? 1u : 0u)
+                : ((fn_abs.y >= fn_abs.z)
+                    ? (tbn[2].y >= 0.0 ? 3u : 2u)
+                    : (tbn[2].z >= 0.0 ? 5u : 4u));
+            uint sl_q = uint(clamp(round(light_levels.y * 15.0), 0.0, 15.0));
+            water_refl_data = vec4(
+                encode_unit_vector(normal),
+                refl_weight,
+                float((face << 4u) | sl_q)
+            );
+        }
+#endif
     }
 #endif
 }

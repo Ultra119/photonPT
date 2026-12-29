@@ -5,7 +5,7 @@
 
 #if defined RTGI_WORLD_CACHE || defined PT_REFLECTIONS
 
-const ivec3 workGroups = ivec3(4096, 1, 1);
+const ivec3 workGroups = ivec3(8192, 1, 1);
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 uniform sampler2D depthtex1;

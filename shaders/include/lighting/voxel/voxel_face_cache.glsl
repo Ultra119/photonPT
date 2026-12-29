@@ -37,11 +37,22 @@
 #define VOXEL_FACE_CACHE_ACTIVE
 #endif
 
-const uint voxel_face_cache_size = 131072u;
+const uint voxel_face_cache_size = 262144u;
 const uint voxel_face_cache_mask = voxel_face_cache_size - 1u;
 const int voxel_face_cache_max_probes = 4;
 const uint voxel_face_cache_seen_bit = 1u << 31u;
-const int voxel_face_cache_radius = max(56, int(rt_primary_max_distance));
+const int voxel_face_cache_radius = max(80, int(rt_primary_max_distance));
+
+// Cutout foliage, plants, and grates share one texture across faces; collapse to 0u.
+bool voxel_face_is_isotropic_cutout(uint block_id, uint shape_class) {
+    return shape_class == VOXEL_SHAPE_PLANT
+        || block_id == 5u
+        || block_id == 14u
+        || block_id == 15u
+        || (block_id >= 2u && block_id <= 4u)
+        || block_id == 31u
+        || block_id == 126u;
+}
 
 struct VoxelFaceSlot {
     uvec4 w0;
