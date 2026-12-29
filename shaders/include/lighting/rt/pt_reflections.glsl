@@ -24,7 +24,7 @@
 #include "/include/lighting/rt/rtgi_world_cache.glsl"
 #endif
 
-#ifdef RTGI_EMITTER_SAMPLING
+#if defined RTGI_EMITTER_SAMPLING && !defined PT_REFL_WATER_FAST
 #include "/include/lighting/rt/rtgi_emitters.glsl"
 #endif
 
@@ -34,10 +34,25 @@
 
 const float pt_refl_sky_distance = 256.0;
 
-// Sample textured linear Rec.2020 albedo (and raw sRGB) for a voxel hit from
-// block_atlas using bufferObject.7's per-face UV rect, tint, and D4 orientation.
+bool pt_refl_is_cutout(uint block_id, uint shape_class) {
+    return shape_class == VOXEL_SHAPE_PLANT
+        || block_id == 5u
+        || block_id == 14u
+        || block_id == 15u
+        || (block_id >= 2u && block_id <= 4u)
+        || block_id == 31u
+        || block_id == 58u
+        || block_id == 102u
+        || block_id == 126u
+        || block_id == 127u;
+}
+
+// Sample textured linear Rec.2020 albedo (and raw sRGB + alpha) for a voxel hit
+// from block_atlas using bufferObject.7's per-face UV rect, tint, and D4 orient.
 vec3 pt_refl_sample_atlas_albedo(
     ivec3 voxel_cell,
+    uint block_id,
+    uint shape_class,
     vec3 hit_voxel,
     vec3 hit_normal,
     float ray_dist,
@@ -45,34 +60,59 @@ vec3 pt_refl_sample_atlas_albedo(
     vec3 fallback_albedo,
     out vec3 out_tex_srgb,
     out bool is_textured,
+    out float out_tex_alpha,
     out uint out_pbr_meta
 ) {
     is_textured = false;
     out_tex_srgb = vec3(1.0);
+    out_tex_alpha = 1.0;
     out_pbr_meta = 0u;
 #ifdef VOXEL_FACE_CACHE_ACTIVE
-    uint face = voxel_face_from_normal(hit_normal);
+    bool is_plant = (shape_class == VOXEL_SHAPE_PLANT);
+    uint face = is_plant ? 0u : voxel_face_from_normal(hit_normal);
     ivec3 world_cell = voxel_face_world_cell_from_voxel(voxel_cell);
     VoxelFaceEntry entry;
-    if (voxel_face_cache_query(world_cell, face, entry)) {
+    bool found = voxel_face_cache_query(world_cell, face, entry);
+    if (!found && !is_plant && (block_id == 14u || (block_id >= 2u && block_id <= 4u)
+        || block_id == 15u || block_id == 102u)) {
+        found = voxel_face_cache_query(world_cell, face ^ 1u, entry);
+    }
+    if (found) {
         out_pbr_meta = entry.pbr_meta;
         if (entry.has_atlas_uv) {
             vec3 hit_local = clamp(hit_voxel - vec3(voxel_cell), vec3(0.0), vec3(1.0));
-            vec2 atlas_uv = voxel_face_map_uv(
-                hit_local, face, entry.uv_orient, entry.tile_min_uv, entry.tile_extent_uv
-            );
+            vec2 atlas_uv;
+            if (is_plant) {
+                float u = clamp01((hit_local.x - 0.146447) * 1.4142136);
+                float v = clamp01(1.0 - hit_local.y);
+                vec2 inset = entry.tile_extent_uv * 0.015625;
+                atlas_uv = entry.tile_min_uv
+                    + clamp(vec2(u, v) * entry.tile_extent_uv, inset, max(entry.tile_extent_uv - inset, vec2(0.0)));
+            } else {
+                atlas_uv = voxel_face_map_uv(
+                    hit_local, face, entry.uv_orient, entry.tile_min_uv, entry.tile_extent_uv
+                );
+            }
             vec2 atlas_dim = vec2(textureSize(block_atlas, 0));
             float tile_px = max(min_of(entry.tile_extent_uv * atlas_dim), 8.0);
             float rough_cone = max(roughness - 0.09, 0.0);
             float block_footprint = max(ray_dist * 0.0025, ray_dist * rough_cone * 0.25);
-            float mip = clamp(log2(max(block_footprint * tile_px, 1.0)), 0.0, 4.0);
+            float raw_mip = clamp(log2(max(block_footprint * tile_px, 1.0)), 0.0, 4.0);
+            bool cutout = pt_refl_is_cutout(block_id, shape_class);
+            float mip = cutout ? min(raw_mip, 0.5) : raw_mip;
             vec4 tex_s = textureLod(block_atlas, atlas_uv, mip);
-            if (tex_s.a > 0.08 && !any(isnan(tex_s.rgb)) && !any(isinf(tex_s.rgb))) {
-                vec3 srgb_tinted = clamp01(tex_s.rgb * entry.tint_srgb);
-                vec3 lin709 = srgb_eotf_inv(srgb_tinted);
-                out_tex_srgb = srgb_tinted;
+            if (!any(isnan(tex_s)) && !any(isinf(tex_s))) {
                 is_textured = true;
-                return max0(lin709 * rec709_to_working_color);
+                out_tex_alpha = tex_s.a;
+                if (tex_s.a > 0.08) {
+                    vec3 srgb_tinted = clamp01(tex_s.rgb * entry.tint_srgb);
+                    vec3 lin709 = srgb_eotf_inv(srgb_tinted);
+                    out_tex_srgb = srgb_tinted;
+                    return max0(lin709 * rec709_to_working_color);
+                }
+                if (block_id == 5u) {
+                    return fallback_albedo * 0.55;
+                }
             }
         }
     }
@@ -196,12 +236,14 @@ vec3 pt_refl_apply_hit_fog(vec3 rad, float dist, float receiver_skylight) {
         vec3 uw_in = amb * (s_alb * max(receiver_skylight, 0.15) * isotropic_phase);
         return rad * trans + uw_in * (vec3(1.0) - trans);
     }
+#ifndef PT_REFL_EXTERNAL_OVERWORLD_FOG
     float fog_dens = (0.00045 + 0.0045 * rainStrength * biome_may_rain) * OVERWORLD_FOG_INTENSITY;
     float trans = exp(-fog_dens * dist);
     if (trans < 0.998 && receiver_skylight > 0.15) {
         vec3 fog_amb = max0(texelFetch(colortex4, ivec2(191, 2), 0).rgb) * receiver_skylight;
         return mix(fog_amb, rad, trans);
     }
+#endif
     return rad;
 #elif defined WORLD_NETHER
     float trans = exp(-0.0055 * NETHER_FOG_INTENSITY * dist);
@@ -220,38 +262,22 @@ vec3 pt_refl_apply_hit_fog(vec3 rad, float dist, float receiver_skylight) {
 // AFTER the 2-bounce loop exits (eliminating live-range overlap with DDA).
 vec3 pt_refl_shade_surface(
     VoxelHit hit,
-    vec3 origin_voxel,
-    vec3 ray_dir,
-    float roughness,
+    VoxelSample sample_data,
+    vec3 hit_voxel,
+    vec3 hit_normal,
+    vec3 albedo,
+    vec3 tex_srgb,
+    bool is_textured,
+    uint pbr_meta,
     vec3 sun_light_dir,
     bool allow_nee,
-    out vec3 out_albedo,
-    out uint out_block_id,
-    out uint out_pbr_meta,
     out uint out_nee_normal_p,
     out uvec2 out_nee_weight_p
 ) {
     out_nee_normal_p = 0u;
     out_nee_weight_p = uvec2(0u);
-    out_pbr_meta = 0u;
 
-    vec3 hit_voxel = origin_voxel + ray_dir * hit.distance;
-    vec3 hit_normal = dot(hit.normal, hit.normal) > 0.5 ? hit.normal : -ray_dir;
-    VoxelSample sample_data = unpack_voxel_data(hit.payload);
-    out_block_id = sample_data.block_id;
-    VoxelMaterial vmat = get_voxel_material(
-        sample_data.block_id, sample_data.color, sample_data.emitter_box
-    );
-
-    vec3 tex_srgb = vec3(1.0);
-    bool is_textured = false;
-    vec3 albedo = pt_refl_sample_atlas_albedo(
-        hit.cell, hit_voxel, hit_normal, hit.distance, roughness, vmat.albedo,
-        tex_srgb, is_textured, out_pbr_meta
-    );
-    out_albedo = albedo;
-
-    bool has_pbr = (out_pbr_meta & (1u << 9u)) != 0u;
+    bool has_pbr = (pbr_meta & (1u << 9u)) != 0u;
 
     // Texture-masked specular emitter radiance (plus U1 exact LabPBR/OldPBR emission).
     vec3 emission = pt_refl_emitter_radiance(sample_data.block_id);
@@ -274,7 +300,7 @@ vec3 pt_refl_shade_surface(
             emission *= em_mask * mix(vec3(1.0), tex_tint, 0.55);
         }
     } else if (has_pbr) {
-        uint pbr_e4 = (out_pbr_meta >> 5u) & 0xFu;
+        uint pbr_e4 = (pbr_meta >> 5u) & 0xFu;
         if (pbr_e4 > 0u) {
             emission = albedo * (float(pbr_e4) * (1.0 / 15.0) * voxel_emission_anchor * 0.42 * EMISSION_STRENGTH);
         }
@@ -284,7 +310,7 @@ vec3 pt_refl_shade_surface(
     // darker diffuse (specular energy comes from the 2nd mirror-in-mirror bounce).
     bool is_hit_metal = (sample_data.block_id == 12u || sample_data.block_id == 13u
         || sample_data.block_id == 28u)
-        || (has_pbr && ((out_pbr_meta >> 4u) & 1u) != 0u);
+        || (has_pbr && ((pbr_meta >> 4u) & 1u) != 0u);
     float diff_scale = is_hit_metal ? 0.35 : 1.0;
 
     // Indirect GI from persistent WorldCache (converged, noise-free D_block + D_indirect).
@@ -292,12 +318,18 @@ vec3 pt_refl_shade_surface(
     bool wc_hit = false;
     float wc_age = 0.0;
 #ifdef RTGI_WORLD_CACHE
+#ifdef PT_REFL_WATER_FAST
+    wc_hit = world_cache_query_with_age(
+        world_cache_cell_from_voxel(hit.cell), hit_normal, indirect_irrad, wc_age
+    );
+#else
     wc_hit = world_cache_query_bilinear(hit_voxel, hit_normal, indirect_irrad, wc_age);
     if (!wc_hit) {
         wc_hit = world_cache_query_with_age(
             world_cache_cell_from_voxel(hit.cell), hit_normal, indirect_irrad, wc_age
         );
     }
+#endif
     if (wc_hit) {
         indirect_irrad *= RTGI_INTENSITY;
     }
@@ -309,8 +341,8 @@ vec3 pt_refl_shade_surface(
         fallback_amb = (!any(isnan(fallback_amb)) && !any(isinf(fallback_amb)))
             ? max0(fallback_amb) : vec3(0.0);
         vec3 fallback_gi = fallback_amb * 0.18;
+#if defined RTGI_EMITTER_SAMPLING && !defined PT_REFL_WATER_FAST
         float nee_blend = wc_hit ? (1.0 - clamp01(wc_age * 0.5)) : 1.0;
-#ifdef RTGI_EMITTER_SAMPLING
         if (allow_nee && nee_blend > 1e-3 && has_voxel_emitters()) {
             out_nee_normal_p = packUnorm2x16(clamp01(encode_unit_vector(hit_normal)));
             vec3 nee_w = albedo * hit.transmittance * (diff_scale * nee_blend);
@@ -334,7 +366,10 @@ vec3 pt_refl_shade_surface(
     vec3 safe_sun = (!any(isnan(direct_sun_color)) && !any(isinf(direct_sun_color)))
         ? max0(direct_sun_color) : vec3(0.0);
     float NoL = dot(hit_normal, sun_light_dir);
-    bool hit_foliage = sample_data.block_id == 5u;
+    bool hit_foliage = sample_data.block_id == 5u
+        || sample_data.block_id == 14u
+        || (sample_data.block_id >= 2u && sample_data.block_id <= 4u)
+        || sample_data.block_id == 15u;
     if ((NoL > 1e-3 || (hit_foliage && NoL < -1e-3)) && max_of(safe_sun) > 1e-4) {
         float eff_cos = NoL > 0.0 ? NoL : (0.38 * (-NoL));
         vec3 hit_scene = voxel_to_scene_space(hit_voxel) + hit_normal * 0.08;
@@ -353,9 +388,11 @@ vec3 pt_refl_shade_surface(
     return total_rad;
 }
 
-// Trace one Path-Traced specular reflection ray with unified 2nd mirror-in-mirror
-// bounce loop (single DDA & shading call site for minimal I-cache footprint)
-// and lockstep post-loop cold-wall emitter NEE.
+// Trace one Path-Traced specular reflection ray with a single flat loop
+// handling alpha-cutout continuation (leaves, vines, X-cross grass/flowers,
+// grates, roots) and 2nd mirror-in-mirror specular bounce (single DDA, single
+// atlas fetch, and single shading call site for minimal VGPR & I-cache cost),
+// plus lockstep post-loop cold-wall emitter NEE.
 vec3 pt_refl_trace(
     vec3 origin_voxel,
     vec3 ray_dir,
@@ -374,11 +411,15 @@ vec3 pt_refl_trace(
     uint defer_nee_normal_p = 0u;
     uvec2 defer_nee_weight_p = uvec2(0u);
 
-    int max_bounces = 2 + int(frameCounter < -1);
-    for (int b = 0; b < max_bounces; ++b) {
-        float cur_max_dist = (b == 0) ? max_dist : 24.0;
+    int bounce = 0;
+    int cutout_skips = 0;
+    float rem_dist = max_dist;
+    float seg_dist = 0.0;
+
+    int max_iters = 4 + int(frameCounter < -1);
+    for (int iter = 0; iter < max_iters; ++iter) {
         VoxelHit hit = trace_voxel_segment(
-            voxel_sampler, cur_origin, cur_dir, cur_max_dist, voxel_ray_path
+            voxel_sampler, cur_origin, cur_dir, rem_dist, voxel_ray_specular
         );
         vec3 accum = vec3(unpackHalf2x16(accum_hd_p.x), unpackHalf2x16(accum_hd_p.y).x);
         float hd = unpackHalf2x16(accum_hd_p.y).y;
@@ -393,27 +434,68 @@ vec3 pt_refl_trace(
             break;
         }
 
-        if (b == 0) {
-            hd = max(hit.distance, 0.05);
-        }
-
         vec3 hit_voxel = cur_origin + cur_dir * hit.distance;
         vec3 hit_normal = dot(hit.normal, hit.normal) > 0.5 ? hit.normal : -cur_dir;
+        VoxelSample sample_data = unpack_voxel_data(hit.payload);
+        VoxelMaterial vmat = get_voxel_material(
+            sample_data.block_id, sample_data.color, sample_data.emitter_box
+        );
 
-        vec3 hit_albedo;
-        uint hit_bid;
-        uint hit_pbr;
+        float total_seg_dist = seg_dist + hit.distance;
+        float cur_rough = (bounce == 0) ? roughness : max(roughness, 0.08);
+        vec3 tex_srgb = vec3(1.0);
+        bool is_textured = false;
+        float tex_alpha = 1.0;
+        uint hit_pbr = 0u;
+        vec3 hit_albedo = pt_refl_sample_atlas_albedo(
+            hit.cell, sample_data.block_id, sample_data.shape_class,
+            hit_voxel, hit_normal, total_seg_dist, cur_rough, vmat.albedo,
+            tex_srgb, is_textured, tex_alpha, hit_pbr
+        );
+
+        // Alpha-cutout pass-through: transparent gaps in leaves, vines, X-cross
+        // grass/flowers, grates, and roots let the reflection ray continue.
+        if (pt_refl_is_cutout(sample_data.block_id, sample_data.shape_class)
+            && is_textured && tex_alpha < 0.45 && cutout_skips < 2) {
+            float step_eps = (sample_data.shape_class == VOXEL_SHAPE_PLANT) ? 0.015 : 0.025;
+            float adv = hit.distance + step_eps;
+            accum += throughput * hit.passed_emission;
+            throughput *= hit.transmittance;
+            rem_dist -= adv;
+            seg_dist += adv;
+            cur_origin = hit_voxel + cur_dir * step_eps;
+            if (rem_dist <= 0.05
+                || any(lessThan(cur_origin, vec3(0.0)))
+                || any(greaterThanEqual(cur_origin, rt_voxel_size_f))) {
+                vec3 env = pt_refl_sky_fallback(cur_dir, hit_voxel, receiver_skylight);
+                accum += throughput * env;
+                accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
+                                   packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
+                break;
+            }
+            accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
+                               packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
+            tp_p = uvec2(packHalf2x16(throughput.rg), packHalf2x16(vec2(throughput.b, 0.0)));
+            ++cutout_skips;
+            continue;
+        }
+
+        if (bounce == 0) {
+            hd = max(total_seg_dist, 0.05);
+        }
+
+        uint hit_bid = sample_data.block_id;
         uint b_nee_norm_p;
         uvec2 b_nee_w_p;
-        float cur_rough = (b == 0) ? roughness : max(roughness, 0.08);
         vec3 surf_rad = pt_refl_shade_surface(
-            hit, cur_origin, cur_dir, cur_rough,
-            sun_light_dir, b == 0,
-            hit_albedo, hit_bid, hit_pbr, b_nee_norm_p, b_nee_w_p
+            hit, sample_data, hit_voxel, hit_normal,
+            hit_albedo, tex_srgb, is_textured, hit_pbr,
+            sun_light_dir, bounce == 0 && total_seg_dist <= rt_primary_max_distance,
+            b_nee_norm_p, b_nee_w_p
         );
-        if (b == 0) {
+        if (bounce == 0) {
             // Reuse cur_origin for both 2nd bounce and post-loop cold-wall NEE
-            // (cur_origin is never modified on b == 1 -> saves 3 live VGPRs).
+            // (cur_origin is never modified on bounce == 1 -> saves 3 live VGPRs).
             cur_origin = hit_voxel + hit_normal * 0.04;
             if (b_nee_w_p.y != 0u) {
                 defer_nee_normal_p = b_nee_norm_p;
@@ -422,7 +504,7 @@ vec3 pt_refl_trace(
         }
         vec3 bounce_rad = pt_refl_apply_hit_fog(
             surf_rad * hit.transmittance + hit.passed_emission,
-            hit.distance,
+            total_seg_dist,
             receiver_skylight
         );
         accum += throughput * max0(bounce_rad);
@@ -432,13 +514,16 @@ vec3 pt_refl_trace(
         // Continue to 2nd specular bounce (mirror-in-mirror) when primary ray
         // hits a reflective block (vanilla metals/gems/obsidian/ice OR any U1
         // LabPBR/OldPBR smooth/metallic block) within 24 blocks.
+#ifdef PT_REFL_WATER_FAST
+        break;
+#else
         bool hit_has_pbr = (hit_pbr & (1u << 9u)) != 0u;
         bool b2_metal = (hit_bid == 12u || hit_bid == 13u || hit_bid == 28u)
             || (hit_has_pbr && ((hit_pbr >> 4u) & 1u) != 0u);
         bool hit_pbr_smooth = hit_has_pbr && ((hit_pbr & 0xFu) <= 5u);
-        bool glossy_hit = (b == 0)
+        bool glossy_hit = (bounce == 0)
             && (b2_metal || hit_bid == 11u || hit_bid == 8u || hit_pbr_smooth)
-            && hit.distance < 24.0
+            && total_seg_dist < 24.0
             && roughness < 0.35;
         if (!glossy_hit) {
             break;
@@ -456,12 +541,17 @@ vec3 pt_refl_trace(
         throughput *= hit.transmittance * f2 * (b2_metal ? 0.85 : 0.70);
         tp_p = uvec2(packHalf2x16(throughput.rg), packHalf2x16(vec2(throughput.b, 0.0)));
         cur_dir = reflect(cur_dir, hit_normal);
+        bounce = 1;
+        cutout_skips = 0;
+        rem_dist = 24.0;
+        seg_dist = 0.0;
+#endif
     }
 
     vec3 accum_out = vec3(unpackHalf2x16(accum_hd_p.x), unpackHalf2x16(accum_hd_p.y).x);
     hit_dist = unpackHalf2x16(accum_hd_p.y).y;
 
-#ifdef RTGI_EMITTER_SAMPLING
+#if defined RTGI_EMITTER_SAMPLING && !defined PT_REFL_WATER_FAST
     if (defer_nee_weight_p.y != 0u) {
         vec3 nee_n = decode_unit_vector(unpackUnorm2x16(defer_nee_normal_p));
         vec3 nee_w = vec3(

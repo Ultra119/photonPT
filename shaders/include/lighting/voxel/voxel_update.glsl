@@ -69,16 +69,12 @@ uint get_voxel_fixed_shape(uint block_id, out bool is_fixed_shape) {
 }
 
 bool should_voxelize(uint block_id) {
-    bool is_transparent_block = (block_id == 1u || block_id == 63u || block_id == 80u);
-    bool is_emitter = voxel_emitter_id(block_id);
-    bool is_non_solid = (block_id == 2u || block_id == 3u || block_id == 4u
-        || block_id == 14u || block_id == 15u || block_id == 58u
-        || block_id == 102u || block_id == 127u);
-    bool is_stained_glass = (block_id >= 81u && block_id <= 96u);
-
-    return (!is_non_solid || is_emitter || is_stained_glass)
-        && !is_transparent_block
-        && is_voxel_terrain_stage();
+    // Only skip air/water/end-portal/clear-glass; non-solid plants/decor
+    // (2u..4u, 14u, 15u, 58u, 102u, 127u) are voxelized with sub-voxel AABBs
+    // for PT reflections while voxel_empty_for_transport() keeps RTGI/AO/shadows
+    // unchanged.
+    bool is_transparent_block = (block_id == 0u || block_id == 1u || block_id == 63u || block_id == 80u);
+    return !is_transparent_block && is_voxel_terrain_stage();
 }
 
 void update_rt_voxel_grid(
@@ -286,8 +282,13 @@ void update_rt_voxel_grid(
     // Detect partial non-cube blocks automatically: a full 1x1x1 cube only has
     // vertices at {0, 1}^3 even after Sodium face culling, whereas any partial
     // block (door, trapdoor, anvil, candle, chain, glass pane, bars, sign, slab,
-    // fence, carpet, chest, modded decor) has at least one interior coordinate.
-    bool has_interior = !is_fixed_shape && any(greaterThan(min(local_v, 1.0 - local_v), vec3(0.02)));
+    // fence, carpet, chest, bamboo, vine, modded decor) has at least one interior
+    // coordinate. Diagonal cross-quads (grass, flowers, sugar cane, ferns,
+    // dripstone) get VOXEL_SHAPE_PLANT for exact X-plane intersection while still
+    // recording exact Y-height bounds in voxel_shape_img.
+    bool is_cross_quad = !is_fixed_shape && n_len > 1e-4 && max_of(abs(world_normal)) < 0.85;
+    bool has_interior = !is_fixed_shape
+        && (is_cross_quad || any(greaterThan(min(local_v, 1.0 - local_v), vec3(0.02))));
     uint final_shape = corner_stair_shape;
     if (corner_stair_shape != 0u) {
         if (imageLoad(voxel_shape_img, cell).r != corner_stair_shape) {
@@ -296,9 +297,11 @@ void update_rt_voxel_grid(
     } else if (!is_fixed_shape) {
         // Nudge 0.5/16 inward along the face normal so single-sided faces whose
         // neighbors were culled by Sodium (e.g. dirt_path/farmland top at 15/16,
-        // carpets at 1/16) quantize into the solid side of the face instead of
-        // extruding a phantom 1/16th-block lip above the surface.
-        vec3 inner_v = clamp(local_v - world_normal * (0.5 / 16.0), vec3(0.0), vec3(1.0));
+        // carpets/vines at 1/16) quantize into the solid side of the face instead
+        // of extruding a phantom 1/16th-block lip above the surface.
+        vec3 inner_v = is_cross_quad
+            ? local_v
+            : clamp(local_v - world_normal * (0.5 / 16.0), vec3(0.0), vec3(1.0));
         vec3 scaled = inner_v * 16.0;
         uvec3 v_lo = uvec3(clamp(floor(scaled + 0.02), vec3(0.0), vec3(15.0)));
         uvec3 v_hi_m1 = uvec3(clamp(ceil(scaled - 0.02) - 1.0, vec3(0.0), vec3(15.0)));
@@ -337,14 +340,17 @@ void update_rt_voxel_grid(
     }
 
     bool is_translucent = (block_id == 5u || block_id == 14u || block_id == 15u
+        || block_id == 2u || block_id == 3u || block_id == 4u
         || block_id == 31u || block_id == 126u
         || (80u <= block_id && block_id <= 96u));
 
     uint shape_class = is_fixed_shape
         ? fixed_shape
-        : (has_interior
-            ? VOXEL_SHAPE_OTHER
-            : ((81u <= block_id && block_id <= 96u) ? VOXEL_SHAPE_GLASS : VOXEL_SHAPE_CUBE));
+        : (is_cross_quad
+            ? VOXEL_SHAPE_PLANT
+            : (has_interior
+                ? VOXEL_SHAPE_OTHER
+                : ((81u <= block_id && block_id <= 96u) ? VOXEL_SHAPE_GLASS : VOXEL_SHAPE_CUBE)));
     uint face_priority = (world_normal.y > 0.5)
         ? 2u
         : ((world_normal.y < -0.5) ? 0u : 1u);
@@ -361,6 +367,9 @@ void update_rt_voxel_grid(
     if (existing_voxel < header_bits) {
         vec2 sample_uv = (mid_tex_coord != vec2(0.0)) ? mid_tex_coord : tex_coord;
         vec4 tex_sample = textureLod(tex, sample_uv, 0.0);
+        if (tex_sample.a < 0.1) {
+            tex_sample = textureLod(tex, sample_uv, 2.0);
+        }
         if (tex_sample.a < 0.1 && sample_uv != tex_coord) {
             tex_sample = textureLod(tex, tex_coord, 0.0);
         }
@@ -399,7 +408,7 @@ void update_rt_voxel_grid(
         && (((cell.x + cell.y + cell.z + frameCounter) & 3) == 0)
 #endif
         && max_of(abs(cell - (rt_voxel_size >> 1))) <= voxel_face_cache_radius) {
-        uint face = voxel_face_from_normal(world_normal);
+        uint face = is_cross_quad ? 0u : voxel_face_from_normal(world_normal);
         vec2 uv_half = abs(tex_coord - mid_tex_coord);
         bool has_uv = mid_tex_coord != vec2(0.0) && all(greaterThan(uv_half, vec2(1e-6)));
         vec2 tile_min = has_uv ? (mid_tex_coord - uv_half) : vec2(0.0);
