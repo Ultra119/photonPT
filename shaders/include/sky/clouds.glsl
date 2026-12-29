@@ -32,7 +32,10 @@ CloudsResult draw_clouds(
     );
     // Fade only the virtual extension, including its deferred forward light.
     if (ray_dir.y < 0.0 && r < troposphere_bottom()) {
-        float extent = min(0.07, (troposphere_bottom() - r) * (4.0 / 35000.0));
+        float extent = min(
+            cloud_horizon_skirt,
+            (troposphere_bottom() - r) * (4.0 / cloud_horizon_target_dist)
+        );
         float coverage = 1.0 - smoothstep(0.5 * extent, extent, -ray_dir.y);
         result.scattering *= coverage;
         result.transmittance = mix(1.0, result.transmittance, coverage);
