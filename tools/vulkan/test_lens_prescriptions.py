@@ -25,17 +25,17 @@ def get_surfaces(design: int, f_stop: float = 2.8):
             (32.0, -52.0, 19.5, 1.000,  0.0, False, False),
         ]
     if design == 2:
-        # Anamorphic 2x: Front Afocal Cylindrical Pair + Double-Gauss Core (stop at 4)
-        return 64.0, [
-            (0.0, -135.0, 24.0, 1.620, 45.0, False, True),
-            (3.6,  175.0, 23.0, 1.000,  0.0, False, True),
-            (9.0,   38.0, 20.5, 1.720, 29.5, False, False),
-            (14.5,  30.5, 17.5, 1.000,  0.0, False, False),
+        # Anamorphic 2x: Large Front Cylindrical Pair + Double-Gauss Core (stop at 4)
+        return 62.0, [
+            (0.0, -110.0, 27.0, 1.620, 45.0, False, True),
+            (3.8,  145.0, 26.0, 1.000,  0.0, False, True),
+            (9.0,   38.0, 23.0, 1.720, 29.5, False, False),
+            (14.5,  30.5, 20.0, 1.000,  0.0, False, False),
             (19.5,   0.0, min(10.0, max(1.2, 12.0 / f_stop)), 1.0, 0.0, True, False),
-            (24.8, -31.5, 17.5, 1.650, 33.8, False, False),
-            (30.5, -42.0, 19.5, 1.000,  0.0, False, False),
-            (31.8,  94.0, 20.5, 1.690, 54.7, False, False),
-            (36.8, -50.0, 21.0, 1.000,  0.0, False, False),
+            (24.8, -31.5, 20.0, 1.650, 33.8, False, False),
+            (30.5, -42.0, 22.0, 1.000,  0.0, False, False),
+            (31.8,  94.0, 23.0, 1.690, 54.7, False, False),
+            (36.8, -50.0, 23.5, 1.000,  0.0, False, False),
         ]
     # Design 0: Double-Gauss 50mm f/1.4 (Zeiss Planar / Biotar / ARRI / Helios)
     return 58.0, [
@@ -104,7 +104,7 @@ def refract_vec(d, n, eta):
     return v / np.linalg.norm(v)
 
 
-def trace_pair(surfs, z_sens, b1, b2, ang_deg=18.0, f_stop=2.4):
+def trace_pair(surfs, z_sens, b1, b2, ang_deg=18.0, f_stop=2.4, z_aim=10.0):
     ang = math.radians(ang_deg)
     in_dir = np.array([math.sin(ang) * 0.7, math.sin(ang) * 0.7, math.cos(ang)])
     in_dir /= np.linalg.norm(in_dir)
@@ -115,7 +115,8 @@ def trace_pair(surfs, z_sens, b1, b2, ang_deg=18.0, f_stop=2.4):
         for ix in range(5):
             pn = np.array([(ix * 0.5 - 1.0) * 0.75, (iy * 0.5 - 1.0) * 0.75])
             pm = pn * ent_r
-            ro = np.array([pm[0] - in_dir[0] * (10.0 / in_dir[2]), pm[1] - in_dir[1] * (10.0 / in_dir[2]), -10.0])
+            shift = (10.0 + z_aim) / in_dir[2]
+            ro = np.array([pm[0] - in_dir[0] * shift, pm[1] - in_dir[1] * shift, -10.0])
             rd = in_dir.copy()
             cur_n = 1.0
             stop_uv = pn / 0.75
@@ -133,10 +134,10 @@ def trace_pair(surfs, z_sens, b1, b2, ang_deg=18.0, f_stop=2.4):
                 rh = math.hypot(hit[0], hit[1])
                 if s[5]:
                     stop_uv = hit[:2] / s[2]; hit_stop = True
-                    if rh > s[2] * 1.45: ok = False; break
+                    if rh > s[2] * 1.65: ok = False; break
                     ro = hit; continue
                 br = rh / s[2]; max_br = max(max_br, br)
-                if br > 1.45: ok = False; break
+                if br > 1.65: ok = False; break
                 if i == b1:
                     rd = rd - 2.0 * np.dot(rd, n) * n
                     rd /= np.linalg.norm(rd); ro = hit
@@ -157,10 +158,10 @@ def trace_pair(surfs, z_sens, b1, b2, ang_deg=18.0, f_stop=2.4):
                 rh = math.hypot(hit[0], hit[1])
                 if s[5]:
                     if not hit_stop: stop_uv = hit[:2] / s[2]; hit_stop = True
-                    if rh > s[2] * 1.45: ok = False; break
+                    if rh > s[2] * 1.65: ok = False; break
                     ro = hit; continue
                 br = rh / s[2]; max_br = max(max_br, br)
-                if br > 1.45: ok = False; break
+                if br > 1.65: ok = False; break
                 if i == b2:
                     rd = rd - 2.0 * np.dot(rd, n) * n
                     rd /= np.linalg.norm(rd); ro = hit
@@ -180,10 +181,10 @@ def trace_pair(surfs, z_sens, b1, b2, ang_deg=18.0, f_stop=2.4):
                 rh = math.hypot(hit[0], hit[1])
                 if s[5]:
                     if not hit_stop: stop_uv = hit[:2] / s[2]; hit_stop = True
-                    if rh > s[2] * 1.45: ok = False; break
+                    if rh > s[2] * 1.65: ok = False; break
                     ro = hit; continue
                 br = rh / s[2]; max_br = max(max_br, br)
-                if br > 1.45: ok = False; break
+                if br > 1.65: ok = False; break
                 rd2 = refract_vec(rd, n, cur_n / s[3])
                 if rd2 is None: ok = False; break
                 rd = rd2; ro = hit; cur_n = s[3]
@@ -208,19 +209,21 @@ def trace_pair(surfs, z_sens, b1, b2, ang_deg=18.0, f_stop=2.4):
     return len(pts_su), pass_cnt, (float(c[0]), float(c[1])), ext
 
 
-for design, name in [(0, "Double-Gauss"), (1, "Cooke Triplet"), (2, "Anamorphic")]:
+for design, name, z_aim in [(0, "Double-Gauss", 9.0), (1, "Vintage Asymmetric", 9.0), (2, "Anamorphic", 13.5)]:
     z_sens, surfs = get_surfaces(design, 2.4)
-    print(f"\n=== Design {design}: {name} (z_sens={z_sens}) ===")
+    print(f"\n=== Design {design}: {name} (z_sens={z_sens}, z_aim={z_aim}) ===")
     non_stop = [i for i, s in enumerate(surfs) if not s[5]]
-    good = 0
-    for idx_a in range(len(non_stop)):
-        for idx_b in range(idx_a):
-            b1, b2 = non_stop[idx_a], non_stop[idx_b]
-            vc, pc, c, ext = trace_pair(surfs, z_sens, b1, b2, ang_deg=18.0, f_stop=2.4)
-            on = (vc >= 6 and pc >= 3 and -0.2 < c[0] < 1.2 and -0.2 < c[1] < 1.2 and max(ext) < 0.46 and max(ext) > 0.008)
-            if on:
-                good += 1
-            if vc >= 4:
-                tag = "OK" if on else "  "
-                print(f"  {tag} ({b1},{b2}): vc={vc:2d} pc={pc:2d} c=({c[0]:+.2f},{c[1]:+.2f}) ext=({ext[0]:.3f},{ext[1]:.3f})")
-    print(f"  --> TOTAL GOOD ON-SCREEN GHOSTS: {good}")
+    for ang in [8.0, 18.0, 26.0, 34.0]:
+        good = 0
+        details = []
+        for idx_a in range(len(non_stop)):
+            for idx_b in range(idx_a):
+                b1, b2 = non_stop[idx_a], non_stop[idx_b]
+                vc, pc, c, ext = trace_pair(surfs, z_sens, b1, b2, ang_deg=ang, f_stop=2.4, z_aim=z_aim)
+                max_u = 0.65 if design == 2 else 0.54
+                max_v = 0.56
+                on = (vc >= 5 and pc >= 2 and -0.2 < c[0] < 1.2 and -0.2 < c[1] < 1.2 and ext[0] < max_u and ext[1] < max_v and max(ext) > 0.008)
+                if on:
+                    good += 1
+                    details.append(f"({b1},{b2}):vc={vc}/{pc},ext=({ext[0]:.2f}x{ext[1]:.2f})")
+        print(f"  ang={ang:4.1f} deg -> {good:2d} ghosts: " + " ".join(details[:6]))

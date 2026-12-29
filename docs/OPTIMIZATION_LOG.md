@@ -262,5 +262,11 @@ Every candidate below was compiled, audited in Mesa ACO, and measured in live Mi
 - **Fullscreen Fragment Audit (`radv_stats --gfx` + ABA ablations) & Vulkan GLSL Hygiene:**
   - Extended `tools/vulkan/radv_stats.c` and `vk_stats.py` to inspect graphics-pipeline fragment RADV ACO stats (`deferred4`: `W64 96 VGPR / 10W / 0 Scr`, `deferred3`: `W64 96 VGPR / 10W / 0 Scr`, `deferred2`/`composite1`/`composite4`: `W64 64 VGPR / 16W / 0 Scr`). Confirmed `RT_AO_STRENGTH` (`deferred3`) costs only `~0.08–0.15 ms` and `ENVIRONMENT_REFLECTIONS` (SSR in `deferred4`) costs `~0.00 ms` under `PT_REFLECTIONS`.
   - Added `--vulkan` (Vulkan 1.2 / SPIR-V 1.5 with `IRIS_VULKAN`, `HAS_F16`, `HAS_SUBGROUP`) offline compile validation to `tools/shadercheck/check.py`, fixed `ao_dispatch_test.py` `glslangValidator` fallback (B4), removed unused uniforms in `shadow_trace_temporal.csh` (B4), and renamed Vulkan-reserved `sampler` parameter names in `bicubic.glsl` and `final.fsh`.
-- **Session Total (`1920×1006`, `ultra`, locked `2400 MHz`, `223–225 W`, `0` errors, `0` NaN/Inf):** **`9.906 ms (101.0 FPS) → 9.017 ms (110.9 FPS)` (`-0.889 ms`, `+9.9 FPS`)**.
+- **Session Total (`b6ccb06`, `1920×1006`, `ultra`, locked `2400 MHz`, `223–225 W`, `0` errors, `0` NaN/Inf):** **`9.906 ms (101.0 FPS) → 9.017 ms (110.9 FPS)` (`-0.889 ms`, `+9.9 FPS`)**.
+- **All-Preset Live Vulkan Benchmark (`2729828`, `tools/vulkan/vk_bench_profiles.py`, RX 6800 XT RADV, `1920×1006`, `2395–2400 MHz`, `0` errors across all 5 presets):**
+  - `low`: **`4.479 ms` (`223.3 FPS`, `rec=1.774`, `unrec=2.705`, `206 W`)**
+  - `medium`: **`5.911 ms` (`169.2 FPS`, `rec=3.089`, `unrec=2.822`, `217 W`)**
+  - `high`: **`8.553 ms` (`116.9 FPS`, `rec=5.567`, `unrec=2.985`, `215 W`)**
+  - `ultra`: **`9.527 ms` (`105.0 FPS`, `rec=6.415`, `unrec=3.112`, `222 W`)**
+  - `screenshot`: **`91.655 ms` (`10.9 FPS`, `rec=75.445`, `unrec=16.210`, `187 W`)**
 - **Reverted experiment (do not repeat):** Packing bounce-loop scalars (`close_thru`, `fwd_escape`, `dm1`, `dm2`, `u_rand`) into `f16vec4` inside `troposphere.glsl` increased `deferred2_c` `PreV 127 → 129` (`128 → 144 VGPR / 7W`, `0.921 → 1.035 ms`, `+0.114 ms`) due to overlapping 4-component live ranges and `OpCompositeInsert` pressure — immediately reverted.

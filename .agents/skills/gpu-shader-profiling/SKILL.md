@@ -44,9 +44,11 @@ Red flags on RDNA2:
   - **Uninitialized `out` parameters inside loops (`spirv-opt --ssa-rewrite`):** `out` parameters not assigned on every path inside a loop get promoted into cyclic loop-carried `OpUndef OpPhi`s (`+48..+96` VGPRs on RADV). Return compact values (`vec4`/`vec2`) by value instead of `out` params, and avoid `for (i < 1 && cond)` 1-iteration wrapper loops.
   - **Live RADV telemetry & repo-local tools (`tools/vulkan/`):** Always store reusable profiling scripts and native helpers **locally in the repo (`tools/vulkan/`)**—never keep reusable scripts/binaries buried in `~/.gemini/antigravity/brain/.../scratch/` (use `/tmp` only for ephemeral `.spv`/build outputs). Use:
     - `python3 tools/vulkan/vk_diag.py profile --frames 50 --windows 2 --warmup 30 --nan` (live pass breakdown + TDP/sclk + `find_nan_source`)
-    - `python3 tools/vulkan/vk_stats.py [--raw] [pass ...]` (dumps SPIR-V, runs `spirv-opt -O`, compiles via `tools/vulkan/radv_stats` using `VK_KHR_pipeline_executable_properties`, and counts `OpVariable Function` arrays & `OpUndef OpPhi`s)
+    - `python3 tools/vulkan/vk_stats.py [--stage fragment] [--raw] [pass ...]` (dumps SPIR-V, runs `spirv-opt -O`, compiles via `tools/vulkan/radv_stats` using `VK_KHR_pipeline_executable_properties` for compute or `--gfx` fullscreen fragment passes, and counts `OpVariable Function` arrays & `OpUndef OpPhi`s)
     - `python3 tools/vulkan/vk_bisect_spv.py <pass>` (bisects which `spirv-opt` pass inflates VGPRs/Scratch)
     - `python3 tools/vulkan/vk_ablate.py KEY=VAL --restore KEY=VAL` (locked-clock A-B-A option ablation)
+    - `python3 tools/vulkan/vk_bench_profiles.py [low medium high ultra screenshot]` (locked-clock multi-preset Vulkan benchmark)
+    - `python3 tools/shadercheck/check.py --vulkan <wrapper> <stage>` (offline Vulkan 1.2 / SPIR-V 1.5 compile check with `IRIS_VULKAN`, `HAS_F16`, `HAS_SUBGROUP`)
 - **I-cache bloat (`Code Size` jump):** Duplicating heavy density/lighting helpers across branches inflates code size and hurts throughput. Keep one unified evaluator.
 - **Verify occupancy bucket changes:** Removing code only improves latency hiding if `VGPRs` actually cross a `Max Waves` threshold (e.g. `128 → 104 → 96 → 80` in W32). Measure both `Max Waves` and GPU ms before keeping a refactor (e.g. splitting a pass that stays at `Max Waves = 4` adds dispatch overhead for `0.00 ms` gain).
 
