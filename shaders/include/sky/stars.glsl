@@ -1,67 +1,124 @@
 #if !defined INCLUDE_SKY_STARS
 #define INCLUDE_SKY_STARS
 
-// Stars based on https://www.shadertoy.com/view/Md2SR3
+// Equal-angle cubemap pinpoint starfield anti-aliased against fwidth(ray_dir).
 
-vec3 unstable_star_field(vec2 coord, float star_threshold) {
-    const float min_temp = 4500.0;
-    const float max_temp = 8500.0;
+vec3 eval_pinpoint_star_layer(
+    vec2 star_uv,
+    float face_id,
+    float grid_scale,
+    float density,
+    float px_rad,
+    float brightness_scale,
+    float min_sigma,
+    float max_sigma,
+    float horizon_scint,
+    float seed_offset
+) {
+    vec2 g = star_uv * grid_scale;
+    vec2 cell = floor(g);
+    vec2 f = fract(g);
 
-    vec4 noise = hash4(coord);
+    vec3 key = vec3(cell, face_id * 17.3 + seed_offset);
+    vec4 h0 = hash4(key);
+    if (h0.x > density) {
+        return vec3(0.0);
+    }
 
-    float star = linear_step(star_threshold, 1.0, noise.x);
-    star = pow16(star) * STARS_INTENSITY;
+    // Keep jitter in [0.36, 0.64] so Gaussian cutoff (<= 0.35) stays inside the cell.
+    vec2 center = mix(vec2(0.36), vec2(0.64), h0.yz);
+    float dist = length(f - center);
 
-    float temp = mix(min_temp, max_temp, noise.y);
+    // Power-law magnitude distribution
+    float mag_u = clamp01(1.0 - h0.x / max(density, 1e-4));
+    float lum = mix(0.05, 1.0, pow(mag_u, 4.5)) * brightness_scale * STARS_INTENSITY;
+    float star_sigma = mix(min_sigma, max_sigma, pow(mag_u, 2.2));
+
+    // Nyquist-stable Gaussian PSF (sigma >= 0.54 px) prevents camera-pan shimmer.
+    float px_cells = px_rad * grid_scale * (4.0 / pi);
+    float sigma_eff = max(star_sigma, 0.54 * px_cells);
+    float cutoff = min(2.4 * sigma_eff, 0.35);
+    if (dist >= cutoff) {
+        return vec3(0.0);
+    }
+
+    float r_norm = dist / max(sigma_eff, 1e-4);
+    float edge_fade = 1.0 - smoothstep(0.70 * cutoff, cutoff, dist);
+    float psf = exp(-0.5 * r_norm * r_norm) * edge_fade;
+    // Preserve energy when sigma is clamped up to the Nyquist floor.
+    float aa_norm = clamp(sqr(star_sigma / max(sigma_eff, 1e-4)), 0.25, 1.0);
+
+    vec4 h1 = hash4(key + vec3(31.7, 19.3, 7.1));
+    // Stellar color temperature (3600..11000 K)
+    float temp = mix(3600.0, 11000.0, h1.x * h1.x * 0.75 + h1.x * 0.25);
     vec3 color = blackbody(temp);
 
-    const float twinkle_speed = 2.0;
-    float twinkle_amount = noise.z;
-    float twinkle_offset = tau * noise.w;
-    star *= 1.0
-        - twinkle_amount
-            * cos(frameTimeCounter * twinkle_speed + twinkle_offset);
+    // Atmospheric scintillation
+    float twinkle_speed = mix(1.4, 3.4, h1.y);
+    float twinkle_amp = mix(0.08, 0.24, h1.z) * (0.55 + 0.75 * horizon_scint);
+    float twinkle = 1.0 - twinkle_amp * sin(frameTimeCounter * twinkle_speed + tau * h1.w);
 
-    return star * color;
-}
-
-// Stabilizes the star field by sampling at the four neighboring integer
-// coordinates and interpolating
-vec3 stable_star_field(vec2 coord, float star_threshold) {
-    coord = abs(coord) + 33.3 * step(0.0, coord);
-    vec2 i, f = modf(coord, i);
-
-    f.x = cubic_smooth(f.x);
-    f.y = cubic_smooth(f.y);
-
-    return unstable_star_field(i + vec2(0.0, 0.0), star_threshold) * (1.0 - f.x)
-        * (1.0 - f.y)
-        + unstable_star_field(i + vec2(1.0, 0.0), star_threshold) * f.x
-        * (1.0 - f.y)
-        + unstable_star_field(i + vec2(0.0, 1.0), star_threshold) * f.y
-        * (1.0 - f.x)
-        + unstable_star_field(i + vec2(1.0, 1.0), star_threshold) * f.x * f.y;
+    return color * (lum * psf * aa_norm * twinkle);
 }
 
 vec3 draw_stars(vec3 ray_dir, float galaxy_luminance) {
-    // Reveal stars only after the sun dips below the horizon.
 #if defined WORLD_OVERWORLD
     float night_stars = smoothstep(0.01, 0.16, -sun_dir.y);
     if (night_stars <= 0.0) {
         return vec3(0.0);
     }
-    float star_threshold = 1.0
-        - (0.05 * STARS_COVERAGE + 0.5 * cube(galaxy_luminance)) * night_stars;
+    float horizon_scint = 1.0 - smoothstep(0.05, 0.55, max0(ray_dir.y));
 #else
-    float star_threshold = 1.0 - 0.008 * STARS_COVERAGE;
+    const float night_stars = 1.0;
+    const float horizon_scint = 0.3;
 #endif
 
-    // Project ray direction onto the plane
-    vec2 coord = ray_dir.xy * rcp(abs(ray_dir.z) + length(ray_dir.xy))
-        + 41.21 * sign(ray_dir.z);
-    coord *= 600.0;
+    // Equal-angle cubemap projection
+    vec3 ad = abs(ray_dir);
+    vec2 face_uv;
+    float face_id;
+    if (ad.x >= ad.y && ad.x >= ad.z) {
+        face_uv = ray_dir.yz / max(ad.x, 1e-5);
+        face_id = ray_dir.x > 0.0 ? 0.0 : 1.0;
+    } else if (ad.y >= ad.z) {
+        face_uv = ray_dir.xz / max(ad.y, 1e-5);
+        face_id = ray_dir.y > 0.0 ? 2.0 : 3.0;
+    } else {
+        face_uv = ray_dir.xy / max(ad.z, 1e-5);
+        face_id = ray_dir.z > 0.0 ? 4.0 : 5.0;
+    }
+    vec2 star_uv = atan(face_uv) * (4.0 / pi);
 
-    return stable_star_field(coord, star_threshold);
+    // Sphere-space pixel footprint avoids cube-seam derivative spikes.
+    float px_rad = max(
+        (length(dFdx(ray_dir)) + length(dFdy(ray_dir))) * 0.5,
+        0.0007
+    );
+
+#if defined WORLD_OVERWORLD
+    float cov = clamp(STARS_COVERAGE, 0.0, 2.0);
+    float d0 = clamp(0.14 * cov, 0.0, 0.50);
+    float d1 = clamp((0.24 * cov + 0.38 * sqr(clamp01(galaxy_luminance * 3.0))), 0.0, 0.68);
+
+    vec3 stars = eval_pinpoint_star_layer(
+        star_uv, face_id, 180.0, d0, px_rad, 1.25, 0.055, 0.115, horizon_scint, 1.0
+    );
+    stars += eval_pinpoint_star_layer(
+        star_uv, face_id, 270.0, d1, px_rad, 0.38, 0.065, 0.105, horizon_scint, 53.0
+    );
+    return stars * night_stars;
+#else
+    float cov = clamp(STARS_COVERAGE, 0.0, 2.0);
+    vec3 stars = eval_pinpoint_star_layer(
+        star_uv, face_id, 195.0, clamp(0.08 * cov, 0.0, 0.40), px_rad,
+        1.05, 0.055, 0.105, horizon_scint, 1.0
+    );
+    stars += eval_pinpoint_star_layer(
+        star_uv, face_id, 285.0, clamp(0.14 * cov, 0.0, 0.50), px_rad,
+        0.32, 0.065, 0.095, horizon_scint, 53.0
+    );
+    return stars;
+#endif
 }
 
 #endif // INCLUDE_SKY_STARS

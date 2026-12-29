@@ -298,9 +298,8 @@ void main() {
 
         vec3 sky_dir = direction_world;
 #ifdef TAA
-        // Match the stable cloud ray, retaining subpixel sampling at the
-        // sun and moon discs and for the underwater refraction boundary.
-        if (isEyeInWater == 0 && sky_is_stationary(colortex4)
+        // Use un-jittered ray for sky/clouds/stars so TAA-exempt stars stay steady during rotation.
+        if (isEyeInWater == 0
             && dot(sky_dir, sun_dir) < cos(sun_angular_radius + 0.01)
             && dot(sky_dir, moon_dir) < cos(moon_angular_radius + 0.01)) {
             vec3 ray = rtgi_unproject(gl_FragCoord.xy, 0.5, full_size,

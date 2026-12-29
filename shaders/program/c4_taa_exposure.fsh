@@ -164,7 +164,8 @@ vec3 neighborhood_clipping(
     out bool history_clipped,
     out vec3 out_min_color,
     out vec3 out_max_color,
-    out float pixel_outlier
+    out float pixel_outlier,
+    out float bright_pinpoint
 ) {
     vec3 min_color, max_color;
 
@@ -211,6 +212,7 @@ vec3 neighborhood_clipping(
     max_color *= 0.5;
 
     pixel_outlier = 0.0;
+    bright_pinpoint = 0.0;
 #ifdef TAA_VARIANCE_CLIPPING
     // Variance clipping ("An Excursion in Temporal Supersampling")
     mat2x3 moments;
@@ -231,6 +233,13 @@ vec3 neighborhood_clipping(
     // Detect isolated 1-px pinholes (edges <= 1.41, isolated gaps ~2.83).
     float center_z = abs(e.x - mu.x) / max(sigma.x, 0.02);
     pixel_outlier = smoothstep(1.55, 2.55, center_z);
+
+    // Detect pinpoint stars (1-2 px peak above dark sky mean).
+    float bright_z = max0(e.x - mu.x) / max(sigma.x, 0.004);
+    float dark_sky = 1.0 - smoothstep(0.10, 0.25, min_color.x);
+    bright_pinpoint = dark_sky
+        * smoothstep(1.05, 1.85, bright_z)
+        * smoothstep(0.002, 0.012, e.x - min_color.x);
 
     min_color = max(min_color, mu - gamma * sigma);
     max_color = min(max_color, mu + gamma * sigma);
@@ -323,7 +332,9 @@ void main() {
         float alpha = max(1.0 / (history.age + 1.0), min_alpha);
         current_color = reinhard(current_color);
         vec3 history_color = reinhard(history.color);
+        bool is_sky_pixel = (receiver.kind == taa_sky);
         float pixel_outlier = 0.0;
+        float star_exempt = 0.0;
 
 #ifndef TAAU
         bool history_clipped;
@@ -331,7 +342,8 @@ void main() {
         history_color = neighborhood_clipping(texel, last_texel, current_color,
                                               history_color, distance_factor,
                                               motion_pixels, history_clipped,
-                                              min_color, max_color, pixel_outlier);
+                                              min_color, max_color, pixel_outlier,
+                                              star_exempt);
         // Damp sub-pixel shimmer when stationary.
         float luma_span = max(max_color.x - min_color.x, 1e-4);
         float luma_margin = min(history_color.x - min_color.x,
@@ -347,8 +359,17 @@ void main() {
         float flicker_damp = max(edge_flicker, 0.50 * luma_flicker);
         float damped_alpha = max(alpha * (1.0 - 0.55 * flicker_damp), 0.020);
         alpha = mix(alpha, damped_alpha, stationary_w);
-        // Suppress isolated 1-px foliage pinhole flashes.
-        alpha = max(alpha * (1.0 - 0.65 * pixel_outlier), 0.020);
+        // Suppress isolated 1-px foliage pinhole flashes (preserve sky stars).
+        if (!is_sky_pixel) {
+            alpha = max(alpha * (1.0 - 0.65 * pixel_outlier), 0.020);
+        } else {
+            // Exempt pinpoint stars from TAA clamping in motion.
+            float dark_sky = 1.0 - smoothstep(0.10, 0.25, min_color.x);
+            float star_trail = dark_sky
+                * smoothstep(0.003, 0.015, hist_luma - curr_luma * 1.35);
+            float star_motion = smoothstep(0.02, 0.30, motion_pixels);
+            alpha = mix(alpha, 1.0, max(star_exempt * mix(0.55, 1.0, star_motion), star_trail * star_motion));
+        }
 #else
         vec3 min_color = texture(colortex1, pos).rgb * 2.0 - 1.0;
         vec3 max_color = texture(colortex2, pos).rgb * 2.0 - 1.0;
@@ -367,6 +388,17 @@ void main() {
         alpha *= 1.0 - TAAU_FLICKER_REDUCTION * flicker_reduction;
         alpha *= 1.0 - 0.35 * luma_flicker * stationary_w;
         alpha = max(alpha, mix(0.04, 0.025, stationary_w));
+
+        if (is_sky_pixel) {
+            float dark_sky = 1.0 - smoothstep(0.10, 0.25, min_color.x);
+            float taau_star = dark_sky
+                * smoothstep(0.003, 0.015, curr_luma - min_color.x)
+                * smoothstep(0.45, 0.80, (curr_luma - min_color.x) / max(max_color.x - min_color.x, 1e-4));
+            float star_trail = dark_sky
+                * smoothstep(0.003, 0.015, hist_luma - curr_luma * 1.35);
+            float star_motion = smoothstep(0.02, 0.30, motion_pixels);
+            alpha = mix(alpha, 1.0, max(taau_star * mix(0.55, 1.0, star_motion), star_trail * star_motion));
+        }
 #endif
 
         float offcenter = mix(1.0 - TAA_OFFCENTER_REJECTION * (1.0 - pixel_outlier), 1.0, center_align);
