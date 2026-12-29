@@ -100,34 +100,70 @@ vec3 max_of(vec3 a, vec3 b, vec3 c, vec3 d, vec3 f) {
     return max(a, max(b, max(c, max(d, f))));
 }
 
-// Normalized Brown-Conrady radial lens distortion (r in [0, 1] to corners):
-//   k < 0 : barrel distortion (straight lines bow gently outward)
-//   k > 0 : pincushion distortion (straight lines bow gently inward)
-// Mathematically guaranteed to map [0, 1]^2 strictly inside [0, 1]^2 (zero
-// clamped/smeared border edges at any aspect ratio or distortion strength).
-vec2 apply_lens_distortion(vec2 p_uv, float k) {
-    if (abs(k) < 1e-4) {
-        return p_uv;
-    }
-    vec2 d = (p_uv - 0.5) * 2.0;
-    float asp2 = aspectRatio * aspectRatio;
-    float r2 = (d.x * d.x * asp2 + d.y * d.y) * rcp(asp2 + 1.0); // [0 .. 1]
+// Unified single-resample physical camera geometric warp (strictly maps [0,1]^2 -> [0,1]^2):
+//   1. Normalized Brown-Conrady radial lens distortion (k < 0 barrel, k > 0 pincushion)
+//   2. Physical thin-lens Focus Breathing (subtle zoom-in at close focus distances)
+//   3. Anamorphic Mumps (peripheral horizontal scale broadening on front-anamorphic glass)
+//   4. Top-to-bottom CMOS Rolling Shutter scanline skew during rapid camera pans
+vec2 apply_optical_geometry(
+    vec2 p_uv,
+    float k,
+    float breath_scale,
+    float mumps_str,
+    float rs_dt,
+    vec2 rot_vel_uv
+) {
+    vec2 p = p_uv;
 
-    float scale;
-    if (k < 0.0) {
-        float a = -k;
-        scale = (1.0 + a * r2) * rcp(1.0 + a);
-    } else {
-        scale = 1.0 - k * r2;
+    if (abs(k) > 1e-4) {
+        vec2 d = (p - 0.5) * 2.0;
+        float asp2 = aspectRatio * aspectRatio;
+        float r2 = (d.x * d.x * asp2 + d.y * d.y) * rcp(asp2 + 1.0); // [0 .. 1]
+        float scale;
+        if (k < 0.0) {
+            float a = -k;
+            scale = (1.0 + a * r2) * rcp(1.0 + a);
+        } else {
+            scale = 1.0 - k * r2;
+        }
+        p = 0.5 + 0.5 * d * scale;
     }
-    return clamp01(0.5 + 0.5 * d * scale);
+
+    if (breath_scale < 0.9999) {
+        p = 0.5 + (p - 0.5) * clamp(breath_scale, 0.92, 1.0);
+    }
+
+    if (mumps_str > 1e-4) {
+        vec2 d = (p - 0.5) * 2.0;
+        float close_boost = 1.0 + 0.65 * clamp01(1.8 / max(camera_state.focus_distance_m, 0.5));
+        float m = clamp(mumps_str * close_boost * 0.032, 0.0, 0.075);
+        d.x *= (1.0 - m * d.x * d.x);
+        p = 0.5 + 0.5 * d;
+    }
+
+    if (rs_dt > 1e-4) {
+        float scan_t = (p.y - 0.5) * rs_dt;
+        vec2 rs_shift = clamp(rot_vel_uv * scan_t, vec2(-0.009), vec2(0.009));
+        // Pure scanline shear without dynamic screen-zoom pumping
+        p = p - rs_shift;
+    }
+
+    return clamp01(p);
 }
 
-// Sample linear scene color with optional optical lens distortion and radial
+// Sample linear scene color with unified optical geometry warp and radial
 // lateral chromatic aberration (zero at optical axis, cubic prism dispersion
 // toward corners).
-vec3 sample_optical_linear(vec2 sample_uv, float k1, float ca_str) {
-    vec2 base_uv = apply_lens_distortion(sample_uv, k1);
+vec3 sample_optical_linear(
+    vec2 sample_uv,
+    float k1,
+    float breath_scale,
+    float mumps_str,
+    float rs_dt,
+    vec2 rot_vel_uv,
+    float ca_str
+) {
+    vec2 base_uv = apply_optical_geometry(sample_uv, k1, breath_scale, mumps_str, rs_dt, rot_vel_uv);
     if (ca_str <= 1e-4) {
         return textureLod(colortex0, base_uv, 0.0).rgb;
     }
@@ -146,23 +182,32 @@ vec3 sample_optical_linear(vec2 sample_uv, float k1, float ca_str) {
 
 // FidelityFX contrast-adaptive sharpening filter
 // https://github.com/GPUOpen-Effects/FidelityFX-CAS
-vec3 cas_filter_uv(vec2 center_uv, float k1, float ca_str, const float sharpness) {
+vec3 cas_filter_uv(
+    vec2 center_uv,
+    float k1,
+    float breath_scale,
+    float mumps_str,
+    float rs_dt,
+    vec2 rot_vel_uv,
+    float ca_str,
+    float sharpness
+) {
     vec2 px = vec2(rcp(max(viewWidth, 1.0)), rcp(max(viewHeight, 1.0)));
 
 #ifndef CAS
-    return display_eotf(sample_optical_linear(center_uv, k1, ca_str));
+    return display_eotf(sample_optical_linear(center_uv, k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, ca_str));
 #endif
 
     // Fetch 3x3 neighborhood in display-encoded sRGB
-    vec3 a = display_eotf(sample_optical_linear(center_uv + vec2(-px.x, -px.y), k1, 0.0));
-    vec3 b = display_eotf(sample_optical_linear(center_uv + vec2( 0.0,  -px.y), k1, 0.0));
-    vec3 c = display_eotf(sample_optical_linear(center_uv + vec2( px.x, -px.y), k1, 0.0));
-    vec3 d = display_eotf(sample_optical_linear(center_uv + vec2(-px.x,  0.0 ), k1, 0.0));
-    vec3 e = display_eotf(sample_optical_linear(center_uv,                       k1, ca_str));
-    vec3 f = display_eotf(sample_optical_linear(center_uv + vec2( px.x,  0.0 ), k1, 0.0));
-    vec3 g = display_eotf(sample_optical_linear(center_uv + vec2(-px.x,  px.y), k1, 0.0));
-    vec3 h = display_eotf(sample_optical_linear(center_uv + vec2( 0.0,   px.y), k1, 0.0));
-    vec3 i = display_eotf(sample_optical_linear(center_uv + vec2( px.x,  px.y), k1, 0.0));
+    vec3 a = display_eotf(sample_optical_linear(center_uv + vec2(-px.x, -px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
+    vec3 b = display_eotf(sample_optical_linear(center_uv + vec2( 0.0,  -px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
+    vec3 c = display_eotf(sample_optical_linear(center_uv + vec2( px.x, -px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
+    vec3 d = display_eotf(sample_optical_linear(center_uv + vec2(-px.x,  0.0 ), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
+    vec3 e = display_eotf(sample_optical_linear(center_uv,                       k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, ca_str));
+    vec3 f = display_eotf(sample_optical_linear(center_uv + vec2( px.x,  0.0 ), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
+    vec3 g = display_eotf(sample_optical_linear(center_uv + vec2(-px.x,  px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
+    vec3 h = display_eotf(sample_optical_linear(center_uv + vec2( 0.0,   px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
+    vec3 i = display_eotf(sample_optical_linear(center_uv + vec2( px.x,  px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
 
     vec3 min_color = min_of(d, e, f, b, h);
     min_color += min_of(min_color, a, c, g, i);
@@ -230,7 +275,7 @@ vec3 apply_physical_film_grain(vec3 srgb, ivec2 texel) {
 #endif
 
 // Fast direct texelFetch CAS path for Gameplay mode (zero distortion/CA overhead)
-vec3 cas_filter_fast(sampler2D tex_sampler, ivec2 texel, const float sharpness) {
+vec3 cas_filter_fast(sampler2D tex_sampler, ivec2 texel, float sharpness) {
 #ifndef CAS
     return display_eotf(texelFetch(tex_sampler, texel, 0).rgb);
 #endif
@@ -265,16 +310,35 @@ void main() {
 #if POSTFX_MODE == POSTFX_MODE_MOVIE
     float k1 = clamp(camera_state.eff_distortion, -0.35, 0.35);
     float ca_str = clamp(camera_state.eff_lateral_ca, 0.0, 2.5);
-    bool optical_warp = (abs(k1) > 1e-4) || (ca_str > 1e-4);
+    float breath_scale = (camera_state.focus_breathing_scale > 0.5)
+        ? clamp(camera_state.focus_breathing_scale, 0.92, 1.0)
+        : 1.0;
+    float mumps_str = clamp01(camera_state.eff_anamorphic_mumps);
+    float rs_dt = clamp(camera_state.rolling_shutter_dt, 0.0, 0.45);
+    vec2 rot_vel = camera_state.cam_rot_vel_uv;
+    if (any(isnan(rot_vel)) || any(isinf(rot_vel))) {
+        rot_vel = vec2(0.0);
+    }
+
+    // Roll off CAS sharpness gently toward corners to respect wide-open optical MTF
+    float f_stop = clamp(camera_state.f_stop, 1.0, 22.0);
+    float wide_open = 1.0 - smoothstep(1.4, 5.6, f_stop);
+    float mtf_corner = clamp01(camera_state.eff_mtf_softness) * wide_open
+        * smoothstep(0.42, 1.32, length((uv - 0.5) * 2.0));
+    float cas_sharp = mix(CAS_INTENSITY * 2.0 - 1.0, -0.85, 0.55 * mtf_corner);
+
+    bool optical_warp = (abs(k1) > 1e-4) || (ca_str > 1e-4)
+        || (breath_scale < 0.9995) || (mumps_str > 1e-4)
+        || (rs_dt > 1e-4 && dot(rot_vel, rot_vel) > 1e-8);
 
     if (abs(MC_RENDER_QUALITY - 1.0) < 0.01) {
         if (optical_warp) {
-            fragment_color = cas_filter_uv(uv, k1, ca_str, CAS_INTENSITY * 2.0 - 1.0);
+            fragment_color = cas_filter_uv(uv, k1, breath_scale, mumps_str, rs_dt, rot_vel, ca_str, cas_sharp);
         } else {
-            fragment_color = cas_filter_fast(colortex0, texel, CAS_INTENSITY * 2.0 - 1.0);
+            fragment_color = cas_filter_fast(colortex0, texel, cas_sharp);
         }
     } else {
-        vec2 d_uv = apply_lens_distortion(uv, k1);
+        vec2 d_uv = apply_optical_geometry(uv, k1, breath_scale, mumps_str, rs_dt, rot_vel);
         fragment_color = display_eotf(catmull_rom_filter_fast_rgb(colortex0, d_uv, 0.6));
     }
 

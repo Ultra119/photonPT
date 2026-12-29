@@ -3,10 +3,13 @@
 
   Photon Shader — Physical 2-Layer Thin-Lens DoF (Pass B / composite2_b)
 
-  Half-resolution 2-layer (Near / Far) polygonal bokeh gather:
-    - 3x3 tile CoC dilation (covers +/- 48 full-res px near-field bleed!)
+  Half-resolution 2-layer (Near / Far) physical polygonal bokeh gather:
+    - 3x3 tile CoC dilation read from colortex13 TR quadrant (zero colortex6 touch!)
     - Exact zero-cost early-out for razor-sharp in-focus tiles
     - Polygonal N-bladed curved iris + anamorphic oval bokeh
+    - Petzval / Helios-44 Swirly Bokeh tangential corner rotation
+    - Physically sign-flipping Spherical Aberration bokeh profile (creamy core
+      vs soap-bubble ring with opposite sign near vs far)
     - Mechanical cat's-eye corner bokeh vignetting (f-stop coupled)
     - Subtle longitudinal chromatic aberration (LoCA: green far / magenta near)
     - Strict Far-layer foreground rejection + Near-layer foreground bleed alpha
@@ -19,9 +22,9 @@
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
 const vec2 workGroupsRender = vec2(0.5, 0.5);
 
-layout(rgba16f) uniform image2D colorimg13; // BL: input (rgb, CoC); BR: Far; TL: Near
+// BL: input (rgb, CoC); BR: Far; TL: Near; TR: 16x16 tile max (near, far)
+layout(rgba16f) uniform image2D colorimg13;
 
-uniform sampler2D colortex6;  // 16x16 tile max (near_coc_norm, far_coc_norm)
 uniform sampler2D noisetex;
 
 uniform float aspectRatio;
@@ -48,15 +51,15 @@ void main() {
     vec4 center_data = imageLoad(colorimg13, hpos);
     float center_coc = center_data.a;
 
-    // 3x3 tile CoC dilation (each tile = 16x16 half-res px -> covers full MAX_COC!)
+    // 3x3 tile CoC dilation from colortex13 TR quadrant (each tile = 16x16 half-res px)
     ivec2 tile = hpos >> 4;
-    ivec2 max_tile = max(((half_res + 15) >> 4) - 1, ivec2(0));
+    ivec2 max_tile = min(max(((half_res + 15) >> 4) - 1, ivec2(0)), max(full_res - half_max - 1, ivec2(0)));
     float dil_near = 0.0;
     float dil_far = 0.0;
     for (int ty = -1; ty <= 1; ++ty) {
         for (int tx = -1; tx <= 1; ++tx) {
             ivec2 tc = clamp(tile + ivec2(tx, ty), ivec2(0), max_tile);
-            vec2 tval = texelFetch(colortex6, tc, 0).rg;
+            vec2 tval = imageLoad(colorimg13, half_max + tc).rg;
             dil_near = max(dil_near, tval.x);
             dil_far = max(dil_far, tval.y);
         }
@@ -84,6 +87,8 @@ void main() {
     float anamorphic = clamp(camera_state.anamorphic_ratio, 1.0, 2.0);
     float catseye_str = (POSTFX_MODE == POSTFX_MODE_MOVIE) ? clamp01(camera_state.eff_catseye) : 0.25;
     float loca_str = (POSTFX_MODE == POSTFX_MODE_MOVIE) ? clamp01(camera_state.eff_loca) : 0.0;
+    float sa_profile = (POSTFX_MODE == POSTFX_MODE_MOVIE) ? clamp(camera_state.eff_sa_profile, -1.0, 1.0) : 0.0;
+    float swirl_str = (POSTFX_MODE == POSTFX_MODE_MOVIE) ? clamp01(camera_state.eff_swirly_bokeh) : 0.0;
 
     vec2 screen_uv = (vec2(hpos) + 0.5) / vec2(half_res);
     vec2 aspect_scale = vec2(rcp(max(aspectRatio, 0.25)), 1.0);
@@ -104,7 +109,7 @@ void main() {
 
     // Center tap anchors far-field stability on tiny CoCs
     if (center_coc >= 0.0) {
-        float w_c = 0.5 * inv_samples;
+        float w_c = 0.5 * inv_samples * dof_sa_weight(0.0, center_coc, sa_profile);
         far_sum += center_data.rgb * w_c;
         far_wsum += vec3(w_c);
     }
@@ -119,8 +124,9 @@ void main() {
             continue;
         }
 
-        // Polygonal N-bladed iris + anamorphic vertical oval bokeh warp
+        // Polygonal N-bladed iris + anamorphic vertical oval + Petzval Swirly Bokeh
         vec2 shaped = dof_warp_aperture(disc, blades, curvature, anamorphic);
+        shaped = dof_warp_swirly(shaped, screen_uv, f_stop, swirl_str);
         vec2 sample_uv = screen_uv + shaped * (gather_r * aspect_scale);
         ivec2 tap_coord = clamp(ivec2(sample_uv * vec2(half_res)), ivec2(0), max_hpos);
 
@@ -132,14 +138,13 @@ void main() {
         //    than the center pixel (eliminates sharp-foreground bleeding onto bokeh!)
         if (far_r > 0.25 * px_coc && s_coc > 0.0) {
             float far_reach = smoothstep(dist_coc - px_coc, dist_coc + px_coc, s_coc);
-            // Allow sample to contribute only if it is at or behind center depth
             float behind_gate = smoothstep(center_coc - 1.5 * px_coc, center_coc + 0.5 * px_coc, s_coc);
-            // Weight inversely by bokeh disc area so small sharp regions don't get
-            // drowned out while bright defocused highlights keep crisp bokeh edges
             float area_w = rcp(max(s_coc * s_coc, px_coc * px_coc));
-            float wf = w_cat * far_reach * behind_gate * min(area_w * (px_coc * px_coc) * 16.0, 1.0);
+            float r_in_disc = clamp01(dist_coc / max(s_coc, px_coc));
+            float w_sa = dof_sa_weight(r_in_disc, s_coc, sa_profile);
+            float wf = w_cat * w_sa * far_reach * behind_gate * min(area_w * (px_coc * px_coc) * 16.0, 1.0);
             if (wf > 1e-5) {
-                vec3 loca = dof_loca_tint(r_unit, s_coc, loca_str);
+                vec3 loca = dof_loca_tint(r_in_disc, s_coc, loca_str);
                 far_sum += tap.rgb * (loca * wf);
                 far_wsum += loca * wf;
             }
@@ -150,13 +155,14 @@ void main() {
         if (near_r > 0.25 * px_coc && s_coc < 0.0) {
             float s_near = -s_coc;
             float near_reach = smoothstep(dist_coc - px_coc, dist_coc + px_coc, s_near);
-            float wn = w_cat * near_reach;
+            float r_in_disc = clamp01(dist_coc / max(s_near, px_coc));
+            float w_sa = dof_sa_weight(r_in_disc, s_coc, sa_profile);
+            float wn = w_cat * w_sa * near_reach;
             if (wn > 1e-5) {
-                vec3 loca = dof_loca_tint(r_unit, s_coc, loca_str);
+                vec3 loca = dof_loca_tint(r_in_disc, s_coc, loca_str);
                 near_sum += tap.rgb * (loca * wn);
                 near_wsum += loca * wn;
-                // Coverage proportional to how much this near disc covers center
-                near_cov_sum += wn * smoothstep(0.35 * px_coc, 1.8 * px_coc, s_near);
+                near_cov_sum += (w_cat * near_reach) * smoothstep(0.35 * px_coc, 1.8 * px_coc, s_near);
             }
         }
     }

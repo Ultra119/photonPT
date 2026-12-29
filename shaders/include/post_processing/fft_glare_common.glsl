@@ -58,7 +58,10 @@ uint fft_compute_param_hash(
     float curvature,
     float anamorphic,
     float diff_strength,
-    float spread
+    float spread,
+    float pupil_dust,
+    float pupil_phase,
+    float sa_profile
 ) {
     uint h = 2166136261u;
     h = (h ^ uint(round(clamp(f_stop, 1.0, 22.0) * 20.0))) * 16777619u;
@@ -67,6 +70,9 @@ uint fft_compute_param_hash(
     h = (h ^ uint(round(clamp(anamorphic, 1.0, 2.0) * 100.0))) * 16777619u;
     h = (h ^ uint(round(clamp(diff_strength, 0.0, 2.5) * 100.0))) * 16777619u;
     h = (h ^ uint(round(clamp(spread, 0.0, 2.0) * 100.0))) * 16777619u;
+    h = (h ^ uint(round(clamp(pupil_dust, 0.0, 2.5) * 50.0))) * 16777619u;
+    h = (h ^ uint(round(clamp(pupil_phase, 0.0, 2.5) * 50.0))) * 16777619u;
+    h = (h ^ uint(round((clamp(sa_profile, -1.0, 1.0) + 1.0) * 50.0))) * 16777619u;
     // Never return 0 so fresh zero-initialized SSBO always triggers initial build
     return (h == 0u) ? 1u : h;
 }

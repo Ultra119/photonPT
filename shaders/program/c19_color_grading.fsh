@@ -29,7 +29,8 @@ uniform sampler2D colortex0; // bloom tiles
 uniform sampler2D colortex3; // fog transmittance
 uniform sampler2D colortex5; // scene color
 #if defined IRIS_VULKAN && POSTFX_MODE == POSTFX_MODE_MOVIE && defined BLOOM
-uniform sampler2D colortex13; // 512x512 FFT wave-optics glare + ghosts + lens dirt
+uniform sampler2D colortex7;  // Half-res 3D Snell Multi-Element Lens Flare + Off-Screen Glare
+uniform sampler2D colortex13; // 512x512 FFT wave-optics glare + lens dirt
 #endif
 
 uniform float aspectRatio;
@@ -113,30 +114,48 @@ vec3 sample_chromatic_ghost_smooth(
     return vec3(r, g, b) * coating_tint;
 }
 
-vec3 eval_smooth_lens_ghosts(vec2 base_uv, vec2 sub_scale, vec2 half_px, float exposure) {
+vec3 get_snell_lens_flare() {
+    ivec2 full_res = textureSize(colortex7, 0);
+    ivec2 half_res = max(full_res >> 1, ivec2(1));
+    vec2 sub_scale = vec2(half_res) / vec2(full_res);
+    vec2 half_px = 0.5 / vec2(full_res);
+    vec2 uv_c = clamp(uv * sub_scale, half_px, sub_scale - half_px);
+
+    // Subtle 5-tap solar-disc optical defocus (2.5..4.5 full-res px radius)
+    // softens caustic fold edges authentically like real finite-angular-size light!
+    float blur_r = mix(1.4, 2.8, clamp01(camera_state.eff_ghost_blur));
+    vec2 off = (blur_r / vec2(full_res));
+    vec3 c0 = max0(textureLod(colortex7, uv_c, 0.0).rgb);
+    vec3 c1 = max0(textureLod(colortex7, clamp(uv_c + vec2( off.x,  off.y), half_px, sub_scale - half_px), 0.0).rgb);
+    vec3 c2 = max0(textureLod(colortex7, clamp(uv_c + vec2(-off.x,  off.y), half_px, sub_scale - half_px), 0.0).rgb);
+    vec3 c3 = max0(textureLod(colortex7, clamp(uv_c + vec2( off.x, -off.y), half_px, sub_scale - half_px), 0.0).rgb);
+    vec3 c4 = max0(textureLod(colortex7, clamp(uv_c + vec2(-off.x, -off.y), half_px, sub_scale - half_px), 0.0).rgb);
+    return 0.32 * c0 + 0.17 * (c1 + c2 + c3 + c4);
+}
+
+// Soft wide internal diffuse halo (22% ambient supplement for extended area
+// sources like lava lakes & sunlit windows) + horizontal anamorphic streak.
+// Discrete multi-element ghosts are now 100% physically ray-traced via 3D Snell
+// glass prescriptions in composite5_h..j -> colortex7!
+vec3 eval_ambient_internal_halo(vec2 base_uv, vec2 sub_scale, vec2 half_px, float exposure) {
     float ghost_str = clamp(camera_state.eff_lens_ghosts, 0.0, 2.5);
     if (ghost_str <= 1e-4) {
         return vec3(0.0);
     }
 
     float ca_mul = clamp(camera_state.eff_ghost_ca, 0.5, 3.0);
-    float blur_amt = clamp01(camera_state.eff_ghost_blur);
+    float blur_amt = max(clamp01(camera_state.eff_ghost_blur), 0.55);
     float warmth = clamp(camera_state.eff_coating_warmth, -1.0, 1.0);
-    // Optical multi-coating palette shift: warm amber (Vintage) vs cool cyan-blue (Anamorphic)
     vec3 coat_shift = (warmth >= 0.0)
         ? mix(vec3(1.0), vec3(1.22, 0.98, 0.72), warmth)
         : mix(vec3(1.0), vec3(0.72, 0.96, 1.32), -warmth);
 
-    vec3 ghosts = vec3(0.0);
-    // 6 internal optical reflections with rich spectral dispersion
-    ghosts += 0.30 * sample_chromatic_ghost_smooth(base_uv, -0.36, 0.036 * ca_mul, vec3(0.74, 1.05, 1.18), sub_scale, half_px, exposure, blur_amt);
-    ghosts += 0.25 * sample_chromatic_ghost_smooth(base_uv, -0.72, 0.052 * ca_mul, vec3(1.16, 0.94, 0.76), sub_scale, half_px, exposure, blur_amt);
-    ghosts += 0.17 * sample_chromatic_ghost_smooth(base_uv, -1.24, 0.068 * ca_mul, vec3(0.92, 0.74, 1.24), sub_scale, half_px, exposure, blur_amt);
-    ghosts += 0.18 * sample_chromatic_ghost_smooth(base_uv,  0.44, 0.030 * ca_mul, vec3(0.78, 1.14, 0.98), sub_scale, half_px, exposure, blur_amt);
-    ghosts += 0.13 * sample_chromatic_ghost_smooth(base_uv,  0.86, 0.044 * ca_mul, vec3(1.12, 0.86, 1.02), sub_scale, half_px, exposure, blur_amt);
-    ghosts += 0.10 * sample_chromatic_ghost_smooth(base_uv, -1.72, 0.082 * ca_mul, vec3(0.70, 0.96, 1.22), sub_scale, half_px, exposure, blur_amt);
+    // Soft diffuse wide internal veil for extended area emitters
+    vec3 halo = 0.22 * sample_chromatic_ghost_smooth(
+        base_uv, -0.62, 0.045 * ca_mul, vec3(0.95, 1.00, 1.08), sub_scale, half_px, exposure, blur_amt
+    );
 
-    // Physically circular chromatic lens-barrel halo ring (aspect-corrected!)
+    // Physically circular chromatic lens-barrel halo ring (22% subtle ambient ring)
     vec2 aspect_vec = vec2(max(aspectRatio, 0.25), 1.0);
     vec2 axis_phys = (0.5 - base_uv) * aspect_vec;
     float axis_len = length(axis_phys);
@@ -152,7 +171,7 @@ vec3 eval_smooth_lens_ghosts(vec2 base_uv, vec2 sub_scale, vec2 half_px, float e
                 sample_smooth_ghost(halo_uv,                      sub_scale, half_px, exposure, blur_amt * 0.85).g,
                 sample_smooth_ghost(halo_uv - halo_dir_uv * h_ca, sub_scale, half_px, exposure, blur_amt * 0.85).b
             );
-            ghosts += 0.16 * ring_w * h_rgb * vec3(0.95, 1.00, 1.12);
+            halo += 0.14 * ring_w * h_rgb * vec3(0.95, 1.00, 1.12);
         }
     }
 
@@ -162,12 +181,12 @@ vec3 eval_smooth_lens_ghosts(vec2 base_uv, vec2 sub_scale, vec2 half_px, float e
         float anam_w = clamp01((anam - 1.0) * 1.25);
         vec3 streak = 0.35 * sample_smooth_ghost(vec2(1.0 - base_uv.x, base_uv.y), sub_scale, half_px, exposure, 0.25)
                     + 0.25 * sample_smooth_ghost(vec2(0.5 + (base_uv.x - 0.5) * 0.35, base_uv.y), sub_scale, half_px, exposure, 0.35);
-        ghosts += anam_w * streak * vec3(0.55, 0.90, 1.45);
+        halo += anam_w * streak * vec3(0.55, 0.90, 1.45);
     }
 
     float center_r = length(base_uv - 0.5) * 2.0;
     float radial_mod = smoothstep(0.05, 0.24, center_r) * (1.0 - 0.30 * smoothstep(0.85, 1.35, center_r));
-    return ghosts * coat_shift * (0.042 * ghost_str * radial_mod);
+    return halo * coat_shift * (0.042 * ghost_str * radial_mod);
 }
 #endif
 
@@ -375,8 +394,9 @@ void main() {
     vec4 fft_g = get_fft_glare(sub_scale, half_px);
     float veil_mix = clamp01(fft_g.a);
     wide_glare_rad = fft_g.rgb * rcp(max(veil_mix, 0.02));
-    vec3 lens_ghosts = eval_smooth_lens_ghosts(uv, sub_scale, half_px, exposure);
-    scene_color = scene_color * (1.0 - veil_mix) + fft_g.rgb + lens_ghosts;
+    vec3 snell_flare = get_snell_lens_flare();
+    vec3 ambient_halo = eval_ambient_internal_halo(uv, sub_scale, half_px, exposure);
+    scene_color = scene_color * (1.0 - veil_mix) + fft_g.rgb + snell_flare + ambient_halo;
 
 #ifdef BLOOMY_FOG
     float fog_transmittance = texture(colortex3, uv * taau_render_scale).x;

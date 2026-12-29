@@ -103,14 +103,15 @@ def test_shader_contracts() -> list[str]:
             if re.search(r"\buniform\s+sampler2D\s+shadowtex1\b", text):
                 failures.append(f"I13: non-shadow sampler2D shadowtex1 in {path.relative_to(ROOT)}")
 
-    # I7: exposure histogram uses Rec.2020 luminance and clamped bin1.
-    c4_vsh = read("program/c4_taa_exposure.vsh")
-    if "luminance_weights_ap1" in c4_vsh:
+    # I7: exposure histogram uses Rec.2020 luminance and clamped bin1 in compute pass.
+    c4_hist = read("program/post/c4_histogram_build.csh")
+    if "luminance_weights_ap1" in c4_hist:
         failures.append("I7: histogram exposure still uses AP1 weights on Rec.2020 HDR")
-    if "min(bin0 + 1u, uint(HISTOGRAM_BINS - 1))" not in c4_vsh:
+    if "min(bin0 + 1u, uint(HISTOGRAM_BINS - 1))" not in c4_hist:
         failures.append("I7: histogram bin1 upper-bound clamp missing")
-    if "return get_luminance_from_bin(HISTOGRAM_BINS - 1);" not in c4_vsh:
-        failures.append("I7: get_median_luminance missing max-bin fallback")
+    c4_solve = read("program/post/c4_camera_solve.csh")
+    if "camera_state.exposure = final_exp;" not in c4_solve:
+        failures.append("I7: c4_camera_solve missing camera_state.exposure write")
 
     # I8: refraction validates depth in scaled framebuffer domain; froxel inject uses comparison shadowtex1.
     c1 = read("program/c1_blend_layers.fsh")

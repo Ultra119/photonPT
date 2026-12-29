@@ -17,7 +17,10 @@
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 const ivec3 workGroups = ivec3(1, 1, 1);
 
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferPreviousModelView;
 uniform mat4 gbufferProjection;
+uniform mat4 gbufferPreviousProjection;
 uniform float frameTime;
 uniform float screenBrightness;
 
@@ -59,6 +62,7 @@ void main() {
     //   3 = Anamorphic 2x (Panavision C-Series)
     //   4 = Dirty Street (Uncoated / Neon)
     //   5 = Telephoto Prime (65mm Portrait)
+    //   6 = Helios-44 58mm f/2 (Soviet Swirly Biotar)
     int lens_preset = (POSTFX_MODE == POSTFX_MODE_MOVIE)
         ? int(CAMERA_LENS_PRESET)
         : 0;
@@ -82,8 +86,23 @@ void main() {
     float eff_loca = float(CAMERA_LOCA);
     float eff_coating_warmth = 0.0;
 
+    // Extended physical lens optics defaults (Custom preset 0)
+    float eff_sa_profile = float(CAMERA_BOKEH_SA);
+    float eff_swirly_bokeh = float(CAMERA_BOKEH_SWIRL);
+    float eff_field_curvature = float(CAMERA_FIELD_CURVATURE);
+    float eff_mtf_softness = float(CAMERA_MTF_SOFTNESS);
+    float eff_coma = float(CAMERA_COMA);
+    float eff_focus_breathing = float(CAMERA_FOCUS_BREATHING);
+    float eff_rolling_shutter = float(CAMERA_ROLLING_SHUTTER);
+    float eff_anamorphic_mumps = clamp01((anamorphic - 1.0) * 0.85);
+    float eff_pupil_dust = float(CAMERA_PUPIL_DEFECTS);
+    float eff_pupil_phase = float(CAMERA_PUPIL_DEFECTS) * 0.65;
+    float eff_offscreen_glare = float(CAMERA_OFFSCREEN_GLARE);
+    float eff_coating_nm = 110.0; // Modern MgF2 quarter-wave (~550nm anti-reflective)
+    uint  eff_lens_design = uint(clamp(int(CAMERA_LENS_DESIGN), 0, 2));
+
     if (lens_preset == 1) {
-        // Modern Cinema Prime (ARRI Signature / Zeiss Master Prime: crisp 8-blade iris)
+        // Modern Cinema Prime (ARRI Master Prime: clean multi-coated Double-Gauss)
         blades = 8.0;
         blade_curv = 0.04;
         anamorphic = 1.0;
@@ -95,17 +114,30 @@ void main() {
         eff_halation = 0.30;
         eff_film_grain = 0.25;
         eff_distortion = 0.00;
-        eff_lateral_ca = 0.25;
+        eff_lateral_ca = 0.22;
         eff_catseye = 0.35;
-        eff_loca = 0.25;
+        eff_loca = 0.22;
         eff_coating_warmth = 0.0;
+        eff_sa_profile = -0.20;
+        eff_swirly_bokeh = 0.05;
+        eff_field_curvature = 0.05;
+        eff_mtf_softness = 0.10;
+        eff_coma = 0.12;
+        eff_focus_breathing = 0.40;
+        eff_rolling_shutter = 0.0; // Global Shutter
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 0.32;
+        eff_pupil_phase = 0.25;
+        eff_offscreen_glare = 0.85;
+        eff_coating_nm = 99.0;  // 4*n*d = 546nm -> neutral emerald-magenta modern multi-coat
+        eff_lens_design = 0u;   // Double-Gauss
     } else if (lens_preset == 2) {
-        // Vintage 1970s (Cooke Panchro / Canon K35 / Helios character)
+        // Vintage 1970s (Cooke Speed Panchro: creamy triplet, warm single-coat)
         blades = 6.0;
         blade_curv = 0.00;
         anamorphic = 1.0;
         eff_glare_diff = 1.40;
-        eff_lens_ghosts = 1.60;
+        eff_lens_ghosts = 1.55;
         eff_ghost_ca = 2.00;
         eff_ghost_blur = 0.42;
         eff_lens_dirt = 0.85;
@@ -113,11 +145,24 @@ void main() {
         eff_film_grain = 0.60;
         eff_distortion = -0.05;
         eff_lateral_ca = 0.85;
-        eff_catseye = 0.85;
+        eff_catseye = 0.80;
         eff_loca = 0.75;
         eff_coating_warmth = 0.85;
+        eff_sa_profile = -0.55; // Creamy under-corrected portrait core
+        eff_swirly_bokeh = 0.28;
+        eff_field_curvature = 0.48;
+        eff_mtf_softness = 0.55;
+        eff_coma = 0.45;
+        eff_focus_breathing = 0.75;
+        eff_rolling_shutter = 6.0; // Subtle 6ms cinema readout
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 0.95;
+        eff_pupil_phase = 0.85;
+        eff_offscreen_glare = 1.35;
+        eff_coating_nm = 82.0;  // 4*n*d = 453nm (cancels blue) -> warm amber vintage MgF2
+        eff_lens_design = 1u;   // Cooke Triplet
     } else if (lens_preset == 3) {
-        // Anamorphic 2x (Panavision C-Series / Atlas Orion)
+        // Anamorphic 2x (Panavision C-Series: front cylinder + blue streaks & mumps)
         blades = 7.0;
         blade_curv = 0.04;
         anamorphic = 1.85;
@@ -133,8 +178,21 @@ void main() {
         eff_catseye = 0.75;
         eff_loca = 0.45;
         eff_coating_warmth = -0.80;
+        eff_sa_profile = -0.25;
+        eff_swirly_bokeh = 0.20;
+        eff_field_curvature = 0.35;
+        eff_mtf_softness = 0.48;
+        eff_coma = 0.38;
+        eff_focus_breathing = 0.65;
+        eff_rolling_shutter = 0.0;
+        eff_anamorphic_mumps = 0.85;
+        eff_pupil_dust = 0.65;
+        eff_pupil_phase = 0.70;
+        eff_offscreen_glare = 1.25;
+        eff_coating_nm = 118.0; // 4*n*d = 651nm (cancels red) -> cobalt-cyan anamorphic coating
+        eff_lens_design = 2u;   // Anamorphic Cylinder + Double-Gauss
     } else if (lens_preset == 4) {
-        // Dirty Street / Uncoated Neon Glass (vivid chromatic ghosts & dust)
+        // Dirty Street / Uncoated Neon Glass (vivid Fresnel ghosts & ciliary dust)
         blades = 7.0;
         blade_curv = 0.00;
         anamorphic = 1.0;
@@ -150,8 +208,21 @@ void main() {
         eff_catseye = 0.55;
         eff_loca = 0.55;
         eff_coating_warmth = 0.20;
+        eff_sa_profile = 0.35;
+        eff_swirly_bokeh = 0.22;
+        eff_field_curvature = 0.32;
+        eff_mtf_softness = 0.62;
+        eff_coma = 0.65;
+        eff_focus_breathing = 0.65;
+        eff_rolling_shutter = 8.0; // Street CMOS 8ms readout
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 1.75; // Strong micro-dust & scratches -> vivid ciliary corona
+        eff_pupil_phase = 1.15;
+        eff_offscreen_glare = 1.65;
+        eff_coating_nm = 0.0;   // True uncoated glass (high Fresnel reflectivity!)
+        eff_lens_design = 0u;   // Double-Gauss
     } else if (lens_preset == 5) {
-        // Telephoto Dream (65mm fast portrait prime)
+        // Telephoto Prime (65mm fast portrait prime: creamy SA, clean MTF, Global Shutter)
         blades = 8.0;
         blade_curv = 0.22;
         anamorphic = 1.0;
@@ -170,6 +241,52 @@ void main() {
         eff_catseye = 0.65;
         eff_loca = 0.45;
         eff_coating_warmth = 0.25;
+        eff_sa_profile = -0.45; // Portrait creamy under-corrected core
+        eff_swirly_bokeh = 0.08;
+        eff_field_curvature = 0.10;
+        eff_mtf_softness = 0.14;
+        eff_coma = 0.15;
+        eff_focus_breathing = 0.40;
+        eff_rolling_shutter = 0.0; // Global Shutter
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 0.28;
+        eff_pupil_phase = 0.28;
+        eff_offscreen_glare = 0.75;
+        eff_coating_nm = 100.0;
+        eff_lens_design = 0u;   // Double-Gauss
+    } else if (lens_preset == 6) {
+        // Helios-44 58mm f/2 (Soviet Biotar: iconic Swirly + Soap-Bubble SA + Curvature + Coma)
+        blades = 8.0;
+        blade_curv = 0.05;
+        anamorphic = 1.0;
+        if (float(CAMERA_FOCAL_OVERRIDE) <= 0.5) {
+            focal_mm = 58.0;
+        }
+        eff_glare_diff = 1.35;
+        eff_lens_ghosts = 1.65;
+        eff_ghost_ca = 1.85;
+        eff_ghost_blur = 0.32;
+        eff_lens_dirt = 0.65;
+        eff_halation = 0.65;
+        eff_film_grain = 0.45;
+        eff_distortion = -0.04;
+        eff_lateral_ca = 0.70;
+        eff_catseye = 0.92;
+        eff_loca = 0.80;
+        eff_coating_warmth = 0.65;
+        eff_sa_profile = 0.68;  // Iconic Soap-Bubble ring in far bokeh (creamy in near!)
+        eff_swirly_bokeh = 0.92; // Legendary Petzval/Biotar corner swirl
+        eff_field_curvature = 0.78;
+        eff_mtf_softness = 0.65;
+        eff_coma = 0.78;        // Pronounced corner coma on night stars & torches
+        eff_focus_breathing = 0.85;
+        eff_rolling_shutter = 6.0;
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 0.85;
+        eff_pupil_phase = 1.05;
+        eff_offscreen_glare = 1.45;
+        eff_coating_nm = 85.0;  // 4*n*d = 469nm -> warm golden-amber vintage Soviet MgF2
+        eff_lens_design = 0u;   // Biotar Double-Gauss
     }
 
     // Photometric calibration matched 1:1 to Photon midday radiance (~0.25)
@@ -396,6 +513,34 @@ void main() {
     // Shutter-coupled motion blur scale relative to 180-deg cinema shutter at frameTime
     float shutter_blur_scale = clamp(final_shutter / max(dt, 1.0 / 240.0), 0.08, 1.0);
 
+    // Physical thin-lens Focus Breathing: focusing closer increases image distance
+    // v = f * z_f / (z_f - f), gently zooming IN (~2-4.5% at 1m) strictly inside [0,1]^2.
+    float breath_amt = clamp(f_m / max(final_focus - f_m, 0.35), 0.0, 0.048) * clamp01(eff_focus_breathing);
+    float focus_breathing_scale = rcp(1.0 + breath_amt);
+
+    // Physical top-to-bottom CMOS Rolling Shutter readout fraction & instantaneous
+    // camera angular UV velocity (ZERO temporal lag so verticals snap upright the
+    // instant a pan stops — no jello catch-up tail!).
+    float rolling_shutter_dt = clamp((max0(eff_rolling_shutter) * 0.001) / max(dt, 1.0 / 240.0), 0.0, 0.35);
+    vec3 fwd_world = transpose(mat3(gbufferModelView)) * vec3(0.0, 0.0, -1.0);
+    vec3 fwd_prev = mat3(gbufferPreviousModelView) * fwd_world;
+    vec2 raw_rot_uv = vec2(0.0);
+    if (fwd_prev.z < -0.15) {
+        vec2 prev_ndc = vec2(
+            fwd_prev.x * gbufferPreviousProjection[0][0],
+            fwd_prev.y * gbufferPreviousProjection[1][1]
+        ) / (-fwd_prev.z);
+        // Soft-knee saturation keeps gentle cinema pans 1:1 physical while preventing
+        // extreme Minecraft mouse flicks from excessive jello distortion.
+        vec2 v = 0.5 * prev_ndc;
+        float vl = length(v);
+        if (vl > 1e-5) {
+            float v_soft = (vl * 0.032) / (vl + 0.032);
+            raw_rot_uv = v * (v_soft / vl);
+        }
+    }
+    vec2 smooth_rot_uv = raw_rot_uv;
+
     // Publish solved CameraState
     camera_state.exposure = final_exp;
     camera_state.ev100 = final_ev100;
@@ -428,4 +573,24 @@ void main() {
     camera_state.eff_catseye = eff_catseye;
     camera_state.eff_loca = eff_loca;
     camera_state.eff_coating_warmth = eff_coating_warmth;
+
+    camera_state.eff_sa_profile = eff_sa_profile;
+    camera_state.eff_swirly_bokeh = eff_swirly_bokeh;
+    camera_state.eff_field_curvature = eff_field_curvature;
+    camera_state.eff_mtf_softness = eff_mtf_softness;
+    camera_state.eff_coma = eff_coma;
+    camera_state.eff_focus_breathing = eff_focus_breathing;
+    camera_state.eff_rolling_shutter = eff_rolling_shutter;
+    camera_state.eff_anamorphic_mumps = eff_anamorphic_mumps;
+    camera_state.eff_pupil_dust = eff_pupil_dust;
+    camera_state.eff_pupil_phase = eff_pupil_phase;
+    camera_state.eff_offscreen_glare = eff_offscreen_glare;
+    camera_state.eff_coating_nm = eff_coating_nm;
+    camera_state.eff_lens_design = eff_lens_design;
+    camera_state.pad_ext_u0 = 0u;
+    camera_state.focus_breathing_scale = focus_breathing_scale;
+    camera_state.rolling_shutter_dt = rolling_shutter_dt;
+    camera_state.cam_rot_vel_uv = smooth_rot_uv;
+    camera_state.pad_ext_f0 = 0.0;
+    camera_state.pad_ext_f1 = 0.0;
 }

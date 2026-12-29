@@ -328,8 +328,8 @@ const float voxelDistance           = 256.0;
   #define POSTFX_MODE POSTFX_MODE_GAMEPLAY // [POSTFX_MODE_GAMEPLAY POSTFX_MODE_MOVIE]
 
   // Movie Lens Preset (realtime-swappable without shader reload on Iris 26.4!):
-  // 0 = Custom, 1 = Modern Cinema, 2 = Vintage 1970s, 3 = Anamorphic 2x, 4 = Dirty Street, 5 = Telephoto 65mm
-  #define CAMERA_LENS_PRESET 1 // [0 1 2 3 4 5]
+  // 0 = Custom, 1 = Modern Cinema, 2 = Vintage 1970s, 3 = Anamorphic 2x, 4 = Dirty Street, 5 = Telephoto 65mm, 6 = Helios-44 Swirly
+  #define CAMERA_LENS_PRESET 1 // [0 1 2 3 4 5 6]
 
   #define CAMERA_EXP_AUTO   0
   #define CAMERA_EXP_AV     1
@@ -359,6 +359,16 @@ const float voxelDistance           = 256.0;
   #define CAMERA_DOF
   #define CAMERA_BOKEH_CATSEYE 0.45 // [0.00 0.10 0.20 0.30 0.40 0.45 0.50 0.60 0.70 0.80 0.90 1.00]
   #define CAMERA_LOCA 0.30 // [0.00 0.10 0.20 0.30 0.40 0.50 0.60 0.70 0.80 0.90 1.00]
+  #define CAMERA_BOKEH_SA 0.00 // [-1.00 -0.80 -0.60 -0.40 -0.20 0.00 0.20 0.40 0.60 0.80 1.00]
+  #define CAMERA_BOKEH_SWIRL 0.00 // [0.00 0.10 0.20 0.30 0.40 0.50 0.60 0.70 0.80 0.90 1.00]
+  #define CAMERA_FIELD_CURVATURE 0.00 // [0.00 0.10 0.20 0.30 0.40 0.50 0.60 0.70 0.80 0.90 1.00]
+  #define CAMERA_MTF_SOFTNESS 0.15 // [0.00 0.10 0.15 0.25 0.35 0.50 0.65 0.80 1.00]
+  #define CAMERA_COMA 0.15 // [0.00 0.10 0.15 0.25 0.40 0.55 0.70 0.85 1.00]
+  #define CAMERA_FOCUS_BREATHING 0.35 // [0.00 0.15 0.35 0.50 0.75 1.00]
+  #define CAMERA_ROLLING_SHUTTER 0.0 // [0.0 2.0 4.0 6.0 8.0 10.0 12.0 16.0]
+  #define CAMERA_PUPIL_DEFECTS 0.40 // [0.00 0.20 0.40 0.60 0.80 1.00 1.30 1.60 2.00]
+  #define CAMERA_OFFSCREEN_GLARE 1.00 // [0.00 0.25 0.50 0.75 1.00 1.25 1.50 1.75 2.00]
+  #define CAMERA_LENS_DESIGN 0 // [0 1 2]
   #define CAMERA_MOTION_BLUR
   #define CAMERA_HALATION 0.35 // [0.00 0.10 0.20 0.30 0.35 0.40 0.50 0.60 0.75 0.90 1.00 1.25 1.50 1.75 2.00]
   #define CAMERA_FILM_GRAIN 0.30 // [0.00 0.10 0.20 0.30 0.40 0.50 0.60 0.75 0.90 1.00 1.25 1.50 1.75 2.00]

@@ -69,6 +69,32 @@ layout(std430, binding = 9) readonly buffer CameraStateBuffer {
     float eff_catseye;
     float eff_loca;
     float eff_coating_warmth; // -1 = cool anamorphic blue, 0 = neutral, +1 = warm vintage amber
+
+    // Extended physical lens optics (resolved per-frame by c4_camera_solve from
+    // CAMERA_LENS_PRESET or Custom realtime sliders; fits well inside 2048 B)
+    float eff_sa_profile;       // [-1..+1]: <0 creamy under-corrected, >0 soap-bubble over-corrected
+    float eff_swirly_bokeh;     // [0..1]: Petzval / Helios tangential corner swirl
+    float eff_field_curvature;  // [0..1]: Petzval spherical focal plane curvature
+    float eff_mtf_softness;     // [0..1]: radial wide-open corner MTF softness
+
+    float eff_coma;             // [0..1]: comatic aberration on corner point lights
+    float eff_focus_breathing;  // [0..1]: focus-pull FOV breathing intensity
+    float eff_rolling_shutter;  // [0..20]: CMOS readout duration in ms (0 = Global Shutter)
+    float eff_anamorphic_mumps; // [0..1]: anamorphic horizontal corner scale distortion
+
+    float eff_pupil_dust;       // [0..2]: complex FFT pupil micro-dust/scratches (ciliary corona)
+    float eff_pupil_phase;      // [0..2]: complex FFT pupil Zernike wavefront phase aberrations
+    float eff_offscreen_glare;  // [0..2]: off-screen Sun/Moon front-element veiling glare
+    float eff_coating_nm;       // [0..700]: MgF2 optical coating thickness in nm (0 = uncoated)
+
+    uint  eff_lens_design;      // 0 = Double-Gauss, 1 = Cooke Triplet, 2 = Anamorphic Cylinder + Double-Gauss
+    uint  pad_ext_u0;
+    float focus_breathing_scale;// Solved per-frame geometric UV zoom from focus pull (<= 1.0)
+    float rolling_shutter_dt;   // Solved frame readout fraction [0..0.45]
+
+    vec2  cam_rot_vel_uv;       // Smoothed center-screen UV delta per frame from camera rotation
+    float pad_ext_f0;
+    float pad_ext_f1;
 } camera_state;
 
 float camera_sensor_height_mm() {

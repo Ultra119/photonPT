@@ -65,8 +65,11 @@ void main() {
         float anamorphic = clamp(camera_state.anamorphic_ratio, 1.0, 2.0);
         float diff_str = clamp(camera_state.eff_glare_diff, 0.0, 2.5);
         float spread = max(float(BLOOM_SPREAD), 0.15);
+        float dust_str = clamp(camera_state.eff_pupil_dust, 0.0, 2.5);
+        float phase_str = clamp(camera_state.eff_pupil_phase, 0.0, 2.5);
+        float sa_profile = clamp(camera_state.eff_sa_profile, -1.0, 1.0);
         fft_glare.cached_hash = fft_compute_param_hash(
-            f_stop, blades, curvature, anamorphic, diff_str, spread
+            f_stop, blades, curvature, anamorphic, diff_str, spread, dust_str, phase_str, sa_profile
         );
         fft_glare.active_w = uint(act_w);
         fft_glare.active_h = uint(act_h);

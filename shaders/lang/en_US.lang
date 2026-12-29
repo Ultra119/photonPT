@@ -406,6 +406,7 @@ value.CAMERA_LENS_PRESET.2             = Vintage 1970s (Cooke)
 value.CAMERA_LENS_PRESET.3             = Anamorphic 2x (Panavision)
 value.CAMERA_LENS_PRESET.4             = Dirty Street (Uncoated)
 value.CAMERA_LENS_PRESET.5             = Telephoto Prime (65mm)
+value.CAMERA_LENS_PRESET.6             = Helios-44 58mm f/2 (Swirly)
 
 option.CAMERA_EXPOSURE_MODE            = Camera Exposure Mode
 option.CAMERA_EXPOSURE_MODE.comment    = How the physical exposure triangle (f-stop, shutter, ISO) is solved in Movie mode
@@ -469,6 +470,40 @@ option.CAMERA_BOKEH_CATSEYE.comment    = Mechanical lens-barrel clipping of off-
 
 option.CAMERA_LOCA                     = Bokeh Axial Chromatic (LoCA)
 option.CAMERA_LOCA.comment             = Subtle longitudinal chromatic aberration tinting far bokeh rims green-cyan and near bokeh rims magenta
+
+option.CAMERA_BOKEH_SA                 = Bokeh Spherical Aberration
+option.CAMERA_BOKEH_SA.comment         = Negative = creamy under-corrected portrait bokeh, Positive = soap-bubble ring bokeh (physically flips sign near vs far)
+
+option.CAMERA_BOKEH_SWIRL              = Swirly Bokeh (Petzval / Helios)
+option.CAMERA_BOKEH_SWIRL.comment      = Tangential astigmatism swirling off-axis bokeh discs around the frame center at wide apertures
+
+option.CAMERA_FIELD_CURVATURE          = Petzval Field Curvature
+option.CAMERA_FIELD_CURVATURE.comment  = Curves the optical focus surface toward the camera at frame corners (classic vintage lens falloff)
+
+option.CAMERA_MTF_SOFTNESS             = Corner MTF Softness
+option.CAMERA_MTF_SOFTNESS.comment     = Subtle wide-open optical resolution roll-off toward frame corners
+
+option.CAMERA_COMA                     = Comatic Aberration
+option.CAMERA_COMA.comment             = Asymmetric comet/seagull wings on bright point lights (stars, torches) toward frame corners at wide apertures
+
+option.CAMERA_FOCUS_BREATHING          = Focus Breathing
+option.CAMERA_FOCUS_BREATHING.comment  = Subtle effective FOV magnification shift when pulling focus between near and distant objects
+
+option.CAMERA_ROLLING_SHUTTER          = Rolling Shutter (Readout)
+option.CAMERA_ROLLING_SHUTTER.comment  = Top-to-bottom CMOS sensor scanline skew during rapid camera pans (0 = Global Shutter)
+suffix.CAMERA_ROLLING_SHUTTER          = ms
+
+option.CAMERA_PUPIL_DEFECTS            = FFT Pupil Micro-Defects (Vulkan)
+option.CAMERA_PUPIL_DEFECTS.comment    = Micro-dust, scratches, and Zernike wavefront phase inside the complex FFT aperture pupil (ciliary corona)
+
+option.CAMERA_OFFSCREEN_GLARE          = Off-Screen Sun/Moon Glare (Vulkan)
+option.CAMERA_OFFSCREEN_GLARE.comment  = Front-element backlight veiling haze & dust glow when the Sun or Moon sits just outside the frame
+
+option.CAMERA_LENS_DESIGN              = Optical Glass Design (Vulkan)
+option.CAMERA_LENS_DESIGN.comment      = Real multi-element optical prescription traced by 3D Snell lens flare in Custom mode
+value.CAMERA_LENS_DESIGN.0             = Double-Gauss (Planar)
+value.CAMERA_LENS_DESIGN.1             = Cooke Triplet (Panchro)
+value.CAMERA_LENS_DESIGN.2             = Anamorphic Cylinder
 
 option.CAMERA_MOTION_BLUR              = Shutter Motion Blur (Movie)
 option.CAMERA_MOTION_BLUR.comment      = Enables physical shutter-angle velocity motion blur automatically in Movie mode (coupled to camera shutter speed)
