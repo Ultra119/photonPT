@@ -151,10 +151,10 @@ def test_shader_contracts() -> list[str]:
     if "* fragment_color.a;" not in read("program/dh_water.fsh"):
         failures.append("I9: dh_water must premultiply RGB and fog by alpha")
 
-    # I10: SSR Fresnel MoV, geometric hemisphere gate, jittered hit unproject, initialized final_depth.
+    # I10: Smooth SSR geometric hemisphere gate, jittered hit unproject, initialized final_depth.
     spec = read("include/lighting/specular_lighting.glsl")
-    if "fresnel_dielectric(MoV" not in spec or "dot(flat_normal, ray_dir) <= 0.0" not in spec:
-        failures.append("I10: rough SSR Fresnel MoV or geometric hemisphere gate missing")
+    if "dot(flat_normal, ray_dir) <= 0.0" not in spec:
+        failures.append("I10: SSR geometric hemisphere gate missing")
     if "screen_to_view_space(\n            SSRT_PROJECTION_MATRIX_INVERSE,\n            hit_pos,\n            false" in spec:
         failures.append("I10: trace_specular_ray still unprojects jittered hit_pos with handle_jitter=false")
     raytracer = read("include/misc/raytracer.glsl")

@@ -69,13 +69,14 @@ vec3 pt_refl_sample_atlas_albedo(
     out_pbr_meta = 0u;
 #ifdef VOXEL_FACE_CACHE_ACTIVE
     bool is_plant = (shape_class == VOXEL_SHAPE_PLANT);
-    uint face = is_plant ? 0u : voxel_face_from_normal(hit_normal);
+    bool is_iso_cutout = voxel_face_is_isotropic_cutout(block_id, shape_class);
+    uint hit_face = voxel_face_from_normal(hit_normal);
+    uint cache_face = is_iso_cutout ? 0u : hit_face;
     ivec3 world_cell = voxel_face_world_cell_from_voxel(voxel_cell);
     VoxelFaceEntry entry;
-    bool found = voxel_face_cache_query(world_cell, face, entry);
-    if (!found && !is_plant && (block_id == 14u || (block_id >= 2u && block_id <= 4u)
-        || block_id == 15u || block_id == 102u)) {
-        found = voxel_face_cache_query(world_cell, face ^ 1u, entry);
+    bool found = voxel_face_cache_query(world_cell, cache_face, entry);
+    if (!found && !is_iso_cutout && block_id == 102u) {
+        found = voxel_face_cache_query(world_cell, hit_face ^ 1u, entry);
     }
     if (found) {
         out_pbr_meta = entry.pbr_meta;
@@ -89,8 +90,9 @@ vec3 pt_refl_sample_atlas_albedo(
                 atlas_uv = entry.tile_min_uv
                     + clamp(vec2(u, v) * entry.tile_extent_uv, inset, max(entry.tile_extent_uv - inset, vec2(0.0)));
             } else {
+                uint orient = is_iso_cutout ? 0u : entry.uv_orient;
                 atlas_uv = voxel_face_map_uv(
-                    hit_local, face, entry.uv_orient, entry.tile_min_uv, entry.tile_extent_uv
+                    hit_local, hit_face, orient, entry.tile_min_uv, entry.tile_extent_uv
                 );
             }
             vec2 atlas_dim = vec2(textureSize(block_atlas, 0));
@@ -416,7 +418,7 @@ vec3 pt_refl_trace(
     float rem_dist = max_dist;
     float seg_dist = 0.0;
 
-    int max_iters = 4 + int(frameCounter < -1);
+    int max_iters = 5 + int(frameCounter < -1);
     for (int iter = 0; iter < max_iters; ++iter) {
         VoxelHit hit = trace_voxel_segment(
             voxel_sampler, cur_origin, cur_dir, rem_dist, voxel_ray_specular
@@ -456,7 +458,7 @@ vec3 pt_refl_trace(
         // Alpha-cutout pass-through: transparent gaps in leaves, vines, X-cross
         // grass/flowers, grates, and roots let the reflection ray continue.
         if (pt_refl_is_cutout(sample_data.block_id, sample_data.shape_class)
-            && is_textured && tex_alpha < 0.45 && cutout_skips < 2) {
+            && is_textured && tex_alpha < 0.45 && cutout_skips < 3) {
             float step_eps = (sample_data.shape_class == VOXEL_SHAPE_PLANT) ? 0.015 : 0.025;
             float adv = hit.distance + step_eps;
             accum += throughput * hit.passed_emission;

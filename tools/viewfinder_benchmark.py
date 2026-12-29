@@ -37,7 +37,6 @@ BASE = {
     "shadowDistance": "128.0",
     "SHADOW_COLOR": True,
     "ENVIRONMENT_REFLECTIONS": True,
-    "SSR_RAY_COUNT": "2",
     "VL": True,
     "AIR_FOG_COLORED_LIGHT_SHAFTS": False,
     "CLOUDS_TEMPORAL_UPSCALING": "4",

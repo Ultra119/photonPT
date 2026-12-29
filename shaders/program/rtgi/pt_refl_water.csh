@@ -115,6 +115,9 @@ uniform float biome_may_rain;
 #include "/include/misc/lod_mod_support.glsl"
 #include "/include/misc/purkinje_shift.glsl"
 #include "/include/misc/raytracer.glsl"
+#ifdef VL
+#include "/include/fog/froxel_fog.glsl"
+#endif
 #ifdef WORLD_OVERWORLD
 #include "/include/fog/overworld/parameters.glsl"
 OverworldFogParameters fog_params;
@@ -126,11 +129,15 @@ vec3 light_color;
 #include "/include/lighting/rt/pt_reflections.glsl"
 
 // Lightweight 1-ray smooth distant SSR fallback for water PT rays that escape
-// the voxel clipmap without hitting a voxel (catches >128m mountains/islands/
+// the voxel clipmap without hitting a voxel (catches distant mountains/islands/
 // bamboo and DH/Voxy horizon, falling back cleanly to colortex4 sky).
+// Strips baked camera->hit Froxel fog from colortex5 and applies exact
+// reflected-segment analytic fog (water->hit) so PT and SSR match 1:1 with
+// zero double-fogged milky sheet.
 vec3 water_distant_ssr_fallback(
     vec3 screen_pos,
     vec3 view_pos,
+    vec3 scene_pos,
     vec3 ray_dir,
     float skylight,
     ivec2 texel
@@ -168,6 +175,47 @@ vec3 water_distant_ssr_fallback(
             vec3 ssr_col = textureLod(colortex5, hit_uv_prev, 0.0).rgb;
             if (!any(isnan(ssr_col)) && !any(isinf(ssr_col))) {
                 ssr_col = max0(ssr_col);
+#ifdef WORLD_OVERWORLD
+                if (isEyeInWater == 0) {
+#ifdef VL
+                    vec3 fog_sc, fog_tr;
+                    froxel_sample_integrated(
+                        hit_pos.xy,
+                        max0(-hit_view.z),
+                        froxel_current_max_dist(far, isEyeInWater),
+                        0.5,
+                        true,
+                        fog_sc,
+                        fog_tr
+                    );
+                    // Preserve shaded leaf/cutout texture contrast when coarse
+                    // froxels bleed bright sky fog onto dark silhouettes.
+                    float col_l = dot(ssr_col, luminance_weights);
+                    float fog_l = dot(fog_sc, luminance_weights);
+                    float sub_scale = (fog_l > 1e-5)
+                        ? min(1.0, (0.78 * col_l) / fog_l)
+                        : 1.0;
+                    ssr_col = max0(ssr_col - fog_sc * sub_scale)
+                        * rcp(max(fog_tr, vec3(0.45)));
+#endif
+                    fog_params = get_fog_parameters(get_weather());
+                    light_color = max0(texelFetch(colortex4, ivec2(191, 0), 0).rgb);
+                    float fog_shadow = 1.0 - sqr(max0(dot(light_dir, ray_dir)));
+#ifdef CLOUD_SHADOWS
+                    fog_shadow *= get_cloud_shadows_fast(colortex8, scene_pos);
+#endif
+                    vec3 world_origin = scene_pos + cameraPosition;
+                    vec3 world_hit = hit_scene + cameraPosition;
+                    mat2x3 refl_fog = air_fog_analytic(
+                        world_origin,
+                        world_hit,
+                        false,
+                        skylight,
+                        fog_shadow
+                    );
+                    ssr_col = ssr_col * refl_fog[1] + refl_fog[0];
+                }
+#endif
                 if (border >= 1.0 - eps) {
                     return ssr_col;
                 }
@@ -294,19 +342,12 @@ void main() {
     float post_depth = texelFetch(depthtex0, out_texel, 0).x;
     vec3 post_screen = vec3(post_uv, post_depth);
     vec3 post_view = screen_to_view_space(post_screen, true);
+    vec3 post_scene = view_to_scene_space(post_view);
+    float post_view_dist = length(post_scene - gbufferModelViewInverse[3].xyz);
 
-    if (!pt_hit_surface) {
-        refl_rad = water_distant_ssr_fallback(
-            post_screen,
-            post_view,
-            post_ray_dir,
-            ws.y,
-            out_texel
-        );
-    } else {
+    if (pt_hit_surface) {
 #ifdef WORLD_OVERWORLD
         if (isEyeInWater == 0 && pt_hit_dist > 0.25) {
-            vec3 post_scene = view_to_scene_space(post_view);
             fog_params = get_fog_parameters(get_weather());
             light_color = max0(texelFetch(colortex4, ivec2(191, 0), 0).rgb);
             float fog_shadow = 1.0 - sqr(max0(dot(light_dir, post_ray_dir)));
@@ -325,6 +366,33 @@ void main() {
             refl_rad = refl_rad * refl_fog[1] + refl_fog[0];
         }
 #endif
+        // Smooth 8-block crossfade into distant SSR at the edge of the water PT
+        // pixel horizon so there is never a hard horizontal seam across a bay.
+        float ssr_blend = smoothstep(
+            water_pt_pixel_dist - 8.0,
+            water_pt_pixel_dist,
+            post_view_dist
+        );
+        if (ssr_blend > 1e-3) {
+            vec3 ssr_rad = water_distant_ssr_fallback(
+                post_screen,
+                post_view,
+                post_scene,
+                post_ray_dir,
+                ws.y,
+                out_texel
+            );
+            refl_rad = mix(refl_rad, ssr_rad, ssr_blend);
+        }
+    } else {
+        refl_rad = water_distant_ssr_fallback(
+            post_screen,
+            post_view,
+            post_scene,
+            post_ray_dir,
+            ws.y,
+            out_texel
+        );
     }
 
     float pt_lum = dot(refl_rad, luminance_weights);

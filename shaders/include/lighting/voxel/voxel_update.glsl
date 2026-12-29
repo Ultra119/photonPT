@@ -408,7 +408,9 @@ void update_rt_voxel_grid(
         && (((cell.x + cell.y + cell.z + frameCounter) & 3) == 0)
 #endif
         && max_of(abs(cell - (rt_voxel_size >> 1))) <= voxel_face_cache_radius) {
-        uint face = is_cross_quad ? 0u : voxel_face_from_normal(world_normal);
+        uint face = voxel_face_is_isotropic_cutout(block_id, shape_class)
+            ? 0u
+            : voxel_face_from_normal(world_normal);
         vec2 uv_half = abs(tex_coord - mid_tex_coord);
         bool has_uv = mid_tex_coord != vec2(0.0) && all(greaterThan(uv_half, vec2(1e-6)));
         vec2 tile_min = has_uv ? (mid_tex_coord - uv_half) : vec2(0.0);
