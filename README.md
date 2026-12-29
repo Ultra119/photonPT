@@ -35,7 +35,7 @@
 ## Installation
 
 1. Install [Iris Shaders](https://irisshaders.dev/download) (**Iris 26.4+ with Vulkan** recommended for best FPS; **Iris 1.8+ OpenGL** also works).
-2. Download the latest archive from [GitHub](https://github.com/Ultra119/photon) and place it in `.minecraft/shaderpacks`.
+2. Download the latest archive from [GitHub](https://github.com/Ultra119/photonPT) and place it in `.minecraft/shaderpacks`.
 3. Select **Photon PT** in `Video Settings → Shader Packs`.
 
 ## Requirements
