@@ -93,18 +93,49 @@ layout(std430, binding = 9) readonly buffer CameraStateBuffer {
     float rolling_shutter_dt;   // Solved frame readout fraction [0..0.45]
 
     vec2  cam_rot_vel_uv;       // Smoothed center-screen UV delta per frame from camera rotation
-    float pad_ext_f0;
-    float pad_ext_f1;
+    float sensor_crop_w_mm;     // Inscribed viewport crop width (mm) inside physical sensor
+    float sensor_diag_mm;       // Native physical sensor image-circle diameter (mm: 43.3 / 69.7 / 87.9)
 } camera_state;
 
-float camera_sensor_height_mm() {
+// Native physical sensor rectangle (width, height) in mm:
+//   35mm Full-Frame (3:2) : 36.0 x 24.0 mm (image circle = 43.27 mm)
+//   Medium Format 645     : 56.0 x 41.5 mm (image circle = 69.70 mm)
+//   IMAX 65mm 15-perf     : 70.4 x 52.6 mm (image circle = 87.88 mm)
+vec2 camera_native_sensor_mm() {
 #if CAMERA_SENSOR_FORMAT == CAMERA_SENSOR_MF645
-    return 41.5; // Medium Format 645 (56 x 41.5 mm)
+    return vec2(56.0, 41.5);
 #elif CAMERA_SENSOR_FORMAT == CAMERA_SENSOR_IMAX65
-    return 52.6; // IMAX 65mm 15-perf (70.4 x 52.6 mm)
+    return vec2(70.4, 52.6);
 #else
-    return 24.0; // 35mm Full-Frame (36 x 24 mm)
+    return vec2(36.0, 24.0);
 #endif
+}
+
+// Inscribed viewport crop (width, height) in mm strictly INSIDE the physical
+// sensor rectangle (just like a cinema camera shooting 16:9 / 1.91:1 / 21:9
+// inside a 36x24mm Full-Frame or 56x41.5mm MF645 gate!).
+vec2 camera_crop_sensor_mm(float aspect) {
+    vec2 native = camera_native_sensor_mm();
+    float asp = max(aspect, 0.25);
+    float native_asp = native.x / native.y;
+    if (asp >= native_asp) {
+        return vec2(native.x, native.x / asp);
+    } else {
+        return vec2(native.y * asp, native.y);
+    }
+}
+
+// Physical radial coordinate normalized to the native lens image-circle radius [0..1]
+// (always circular on screen, never stretched by widescreen/ultrawide aspect ratio!)
+vec2 camera_sensor_norm_pos(vec2 screen_uv) {
+    float crop_w = max(camera_state.sensor_crop_w_mm, 12.0);
+    float crop_h = max(camera_state.sensor_height_mm, 8.0);
+    float half_diag = 0.5 * max(camera_state.sensor_diag_mm, 24.0);
+    return ((screen_uv - 0.5) * vec2(crop_w, crop_h)) / half_diag;
+}
+
+float camera_sensor_height_mm() {
+    return camera_native_sensor_mm().y;
 }
 
 float camera_focal_length_mm(float proj11, float sensor_h_mm) {

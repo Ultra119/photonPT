@@ -3,26 +3,27 @@
 
   Photon Shader — Physical Multi-Element Lens Flare (Pass I / composite5_i)
 
-  Vulkan Movie mode only (16 ghosts x 8 sources workgroups, 9x9 = 81 threads):
+  Vulkan Movie mode only (16 ghosts x 8 sources workgroups, 5x5 = 25 threads):
   True non-paraxial 3D Snell ray tracing through real multi-element optical
   glass prescriptions (Double-Gauss / Cooke Triplet / Anamorphic Front-Cylinder):
-    - Exact spherical & cylindrical 3D ray-surface intersection
-    - Exact 3D Snell refraction & reflection across all elements and 2-bounce
-      ghost pairs (b1 -> reflect back to b2 -> reflect forward to sensor)
-    - Exact MgF2 thin-film Airy interference reflectance R(lambda, theta_i, d)
-      across R (635nm), G (545nm), B (455nm) at both reflection interfaces
-    - Real Abbe Cauchy glass chromatic dispersion n(lambda) computing per-ghost
-      R-vs-B sensor dispersion shift disp_uv
-    - Records exact normalized iris-stop coordinates (stop_uv) and 3D barrel
-      clipping -> polygonal aperture shapes & cat's-eye emerge physically!
-    - Builds tight ghost AABB & 4x4 macro-block AABBs in LDS -> bufferObject.12
+    - Traces a 5x5 3D ray bundle through all spherical/cylindrical interfaces
+      for each 2-bounce ghost pair (b1 -> reflect to b2 -> reflect to sensor)
+    - Accumulates exact MgF2 thin-film Airy interference reflectance R(lambda,
+      theta_i, d) across R (635nm), G (545nm), B (455nm)
+    - Traces real Abbe Cauchy chromatic glass dispersion (635nm vs 455nm)
+    - Least-squares fits the traced non-paraxial ray bundle to an exact 2x2
+      optical Jacobian J = d(sensor_uv)/d(stop_uv), smooth cat's-eye barrel
+      clipping circle, non-paraxial spherical caustic rim strength, and true
+      area-conserving ghost energy -> evaluated at infinite smooth resolution
+      in composite5_j with ZERO mesh seams, ZERO TIR Pac-Man holes, and ZERO
+      jagged polygonal edges!
 
 --------------------------------------------------------------------------------
 */
 
 #include "/include/global.glsl"
 
-layout(local_size_x = 13, local_size_y = 13, local_size_z = 1) in;
+layout(local_size_x = 5, local_size_y = 5, local_size_z = 1) in;
 const ivec3 workGroups = ivec3(16, 8, 1);
 
 uniform mat4 gbufferProjection;
@@ -32,12 +33,10 @@ uniform float aspectRatio;
 #define LENS_FLARE_RW
 #include "/include/post_processing/lens_flare_common.glsl"
 
-shared vec4  s_grid[169];
-shared float s_barrel_r[169];
-shared float s_caustic_raw[169];
-shared float s_caustic_smooth[169];
-shared vec3  s_airy[169];
-shared float s_valid[169];
+shared vec4  s_ray_uv_stop[25];
+shared float s_ray_barrel[25];
+shared vec3  s_ray_airy[25];
+shared float s_ray_valid[25];
 shared vec2  s_disp_uv;
 
 struct OpticalRay {
@@ -50,7 +49,6 @@ struct OpticalRay {
 };
 
 // Intersect ray with spherical, cylindrical (cyl_x), or flat surface at vertex z.
-// Returns vec4(hit_pos, hit_ok > 0.0) by value (zero uninitialized out params!).
 vec4 intersect_surface(vec3 ro, vec3 rd, LensSurface s, out vec3 out_n) {
     out_n = vec3(0.0, 0.0, -1.0);
     if (abs(s.R) < 1e-3) {
@@ -112,7 +110,6 @@ vec4 intersect_surface(vec3 ro, vec3 rd, LensSurface s, out vec3 out_n) {
 }
 
 // Trace a single 3D ray through a 2-bounce ghost path (0..b1 -> b1-1..b2 -> b2+1..N-1 -> sensor)
-// at wavelength lambda_nm, accumulating thin-film Airy reflectance at b1 and b2.
 OpticalRay trace_ghost_ray(
     uint design,
     int b1,
@@ -134,15 +131,9 @@ OpticalRay trace_ghost_ray(
     r.hit_stop = false;
 
     int n_surf = lens_surface_count(design);
-
-    // Track current medium (n_d, abbe)
     float cur_nd = 1.0;
     float cur_abbe = 0.0;
-
-    // Soft barrel trace margin (1.38x): allows rays just outside the mechanical
-    // lens barrel to finish tracing so edge quads stay continuous and get clipped
-    // to a 100% razor-smooth circular/cat's-eye arc per pixel in composite5_j!
-    const float trace_margin = 1.38;
+    const float trace_margin = 1.45;
 
     // Phase 1: Forward 0 -> b1 (reflect at b1)
     for (int i = 0; i <= b1; ++i) {
@@ -151,8 +142,8 @@ OpticalRay trace_ghost_ray(
         vec4 hit_w = intersect_surface(r.o, r.d, s, n_surf);
         if (hit_w.w < 0.0) { r.valid = false; return r; }
         vec3 hit = hit_w.xyz;
-
         float r_hit = length(hit.xy);
+
         if (s.is_stop) {
             r.stop_uv = hit.xy / max(s.h, 0.5);
             r.hit_stop = true;
@@ -269,11 +260,17 @@ OpticalRay trace_ghost_ray(
     return r;
 }
 
+// Map 3D-traced sensor position (in 35mm-equivalent mm inside the 36x24mm image circle)
+// onto the inscribed cinema viewport crop (crop_w x crop_h strictly inside 36x24mm!).
+// Prevents widescreen/ultrawide windows from poking outside the circular lens barrel!
 vec2 sensor_mm_to_uv(vec2 pos_mm, float asp) {
-    // 35mm full-frame sensor: 24 mm height (semi-height = 12 mm), inverted by lens!
-    // Map sensor (-12*asp..+12*asp, -12..+12) to screen UV [0..1]^2
-    float half_h = 12.0;
-    float half_w = half_h * max(asp, 0.25);
+    float a = max(asp, 0.25);
+    // Inscribed crop inside 36x24mm (3:2) full-frame gate:
+    //   16:9  -> 36.0 x 20.25 mm (half = 18.0 x 10.125 mm)
+    //   1.91  -> 36.0 x 18.85 mm (half = 18.0 x  9.425 mm)
+    //   4:3   -> 32.0 x 24.00 mm (half = 16.0 x 12.000 mm)
+    float half_w = min(18.0, 12.0 * a);
+    float half_h = min(12.0, 18.0 / a);
     return vec2(0.5 - pos_mm.x / (2.0 * half_w), 0.5 - pos_mm.y / (2.0 * half_h));
 }
 
@@ -282,9 +279,9 @@ void main() {
     int src_idx = int(gl_WorkGroupID.y); // 0..7
     int ghost_id = src_idx * FLARE_GHOSTS_PER_SRC + g_local;
 
-    int ix = int(gl_LocalInvocationID.x); // 0..8
-    int iy = int(gl_LocalInvocationID.y); // 0..8
-    int lid = iy * FLARE_GRID + ix;       // 0..80
+    int ix = int(gl_LocalInvocationID.x); // 0..4
+    int iy = int(gl_LocalInvocationID.y); // 0..4
+    int lid = iy * FLARE_GRID + ix;       // 0..24
 
     float ghost_str = clamp(camera_state.eff_lens_ghosts, 0.0, 2.5);
     vec4 src_dv = lens_flare.src_dir_vis[src_idx];
@@ -300,14 +297,16 @@ void main() {
         return;
     }
 
-    // Reconstruct physical incoming 3D ray direction (optical +z points into lens!)
+    // Reconstruct physical incoming 3D ray direction mapped strictly inside the
+    // inscribed 36x24mm sensor crop (matches sensor_mm_to_uv 1:1 on any aspect ratio!)
     vec2 ndc = src_dv.xy * 2.0 - 1.0;
-    float fov_scale_x = rcp(max(gbufferProjection[0][0], 0.15));
-    float fov_scale_y = rcp(max(gbufferProjection[1][1], 0.15));
-    // Clamp extreme wide-angle projection slightly so off-screen rays stay inside lens acceptance cone
+    float a = max(aspectRatio, 0.25);
+    float crop_half_w = min(18.0, 12.0 * a);
+    float crop_half_h = min(12.0, 18.0 / a);
+    // 50mm lens effective half-FOV inside the inscribed gate
     vec3 in_dir = normalize(vec3(
-        clamp(ndc.x * fov_scale_x, -1.25, 1.25),
-        clamp(ndc.y * fov_scale_y, -1.25, 1.25),
+        clamp(ndc.x * (crop_half_w / 42.0), -0.95, 0.95),
+        clamp(ndc.y * (crop_half_h / 42.0), -0.95, 0.95),
         1.0
     ));
 
@@ -315,12 +314,10 @@ void main() {
     float coat_nm = clamp(camera_state.eff_coating_nm, 0.0, 650.0);
     float ent_r = lens_entrance_radius(design, f_stop);
 
-    // Entrance pupil 9x9 sample grid padded slightly to [-1.06, +1.06]^2 so the
-    // circular unit pupil boundary (|p_norm| == 1.0) lies strictly inside the mesh!
-    vec2 p_norm = ((vec2(float(ix), float(iy)) * (2.0 / float(FLARE_GRID - 1))) - 1.0) * 1.06;
+    // 5x5 entrance pupil bundle in [-0.75, +0.75]^2 (tight stable core for clean Jacobian fit!)
+    vec2 p_norm = ((vec2(float(ix), float(iy)) * (2.0 / float(FLARE_GRID - 1))) - 1.0) * 0.75;
     vec2 pupil_mm = p_norm * ent_r;
 
-    // Aim ray so it passes through pupil_mm at z = 0
     vec3 airy_rgb;
     OpticalRay ray_g = trace_ghost_ray(
         design, pair.x, pair.y, f_stop, coat_nm,
@@ -330,30 +327,27 @@ void main() {
 
     if (ray_g.valid) {
         vec2 s_uv = sensor_mm_to_uv(ray_g.o.xy, aspectRatio);
-        vec2 st_uv = ray_g.hit_stop ? ray_g.stop_uv : p_norm;
-        // Combine mechanical lens barrel clipping AND circular entrance pupil boundary!
-        // Guarantees 100% round/polygonal ghosts — NEVER a square 9x9 grid edge!
-        float br_out = max(ray_g.max_barrel_r, length(p_norm));
+        vec2 st_uv = ray_g.hit_stop ? ray_g.stop_uv : (p_norm / 0.75);
         if (any(isnan(s_uv)) || any(isinf(s_uv)) || any(isnan(st_uv))) {
-            s_grid[lid] = vec4(0.5, 0.5, 99.0, 99.0);
-            s_barrel_r[lid] = 99.0;
-            s_airy[lid] = vec3(0.0);
-            s_valid[lid] = 0.0;
+            s_ray_uv_stop[lid] = vec4(0.5, 0.5, 0.0, 0.0);
+            s_ray_barrel[lid] = 99.0;
+            s_ray_airy[lid] = vec3(0.0);
+            s_ray_valid[lid] = 0.0;
         } else {
-            s_grid[lid] = vec4(s_uv, st_uv);
-            s_barrel_r[lid] = br_out;
-            s_airy[lid] = airy_rgb;
-            s_valid[lid] = 1.0;
+            s_ray_uv_stop[lid] = vec4(s_uv, st_uv);
+            s_ray_barrel[lid] = ray_g.max_barrel_r;
+            s_ray_airy[lid] = airy_rgb;
+            s_ray_valid[lid] = 1.0;
         }
     } else {
-        s_grid[lid] = vec4(0.5, 0.5, 99.0, 99.0);
-        s_barrel_r[lid] = 99.0;
-        s_airy[lid] = vec3(0.0);
-        s_valid[lid] = 0.0;
+        s_ray_uv_stop[lid] = vec4(0.5, 0.5, 0.0, 0.0);
+        s_ray_barrel[lid] = 99.0;
+        s_ray_airy[lid] = vec3(0.0);
+        s_ray_valid[lid] = 0.0;
     }
 
-    // Center thread (6, 6 -> lid = 84) computes exact Abbe chromatic glass dispersion (R=635nm vs B=455nm)
-    if (lid == 84) {
+    // Center thread (2, 2 -> lid = 12) computes exact Abbe chromatic glass dispersion (R=635nm vs B=455nm)
+    if (lid == 12) {
         vec3 dummy;
         vec2 p0 = -in_dir.xy * (10.0 / max(in_dir.z, 0.1));
         OpticalRay rr = trace_ghost_ray(design, pair.x, pair.y, f_stop, coat_nm, p0, in_dir, 635.0, dummy);
@@ -362,157 +356,174 @@ void main() {
         if (rr.valid && rb.valid) {
             vec2 uv_r = sensor_mm_to_uv(rr.o.xy, aspectRatio);
             vec2 uv_b = sensor_mm_to_uv(rb.o.xy, aspectRatio);
-            disp = clamp(0.5 * (uv_r - uv_b), vec2(-0.045), vec2(0.045));
+            disp = clamp(0.5 * (uv_r - uv_b), vec2(-0.04), vec2(0.04));
         }
         float ca_mul = clamp(camera_state.eff_ghost_ca, 0.5, 3.0);
-        s_disp_uv = clamp(disp * (4.2 * ca_mul), vec2(-0.028), vec2(0.028));
+        s_disp_uv = clamp(disp * (3.2 * ca_mul), vec2(-0.024), vec2(0.024));
     }
 
     memoryBarrierShared();
     barrier();
 
-    // Compute smooth central-difference Jacobian intensity at EVERY vertex (ix, iy)
-    // -> eliminates flat-shaded per-triangle brightness jumps completely!
-    float cell_mm = (2.12 * ent_r) / float(FLARE_GRID - 1);
-    float pupil_cell_area_uv = (cell_mm * cell_mm) / (24.0 * 24.0 * max(aspectRatio, 0.25));
-
-    float v_caustic = 0.0;
-    if (s_valid[lid] > 0.5) {
-        int xm = max(ix - 1, 0);
-        int xp = min(ix + 1, FLARE_GRID - 1);
-        int ym = max(iy - 1, 0);
-        int yp = min(iy + 1, FLARE_GRID - 1);
-
-        int id_l = iy * FLARE_GRID + xm;
-        int id_r = iy * FLARE_GRID + xp;
-        int id_d = ym * FLARE_GRID + ix;
-        int id_u = yp * FLARE_GRID + ix;
-
-        vec2 p_c = s_grid[lid].xy;
-        vec2 p_l = (s_valid[id_l] > 0.5) ? s_grid[id_l].xy : p_c;
-        vec2 p_r = (s_valid[id_r] > 0.5) ? s_grid[id_r].xy : p_c;
-        vec2 p_d = (s_valid[id_d] > 0.5) ? s_grid[id_d].xy : p_c;
-        vec2 p_u = (s_valid[id_u] > 0.5) ? s_grid[id_u].xy : p_c;
-
-        float sx = (s_valid[id_l] > 0.5 && s_valid[id_r] > 0.5 && xp > xm) ? float(xp - xm) : 1.0;
-        float sy = (s_valid[id_d] > 0.5 && s_valid[id_u] > 0.5 && yp > ym) ? float(yp - ym) : 1.0;
-        vec2 du_dx = (p_r - p_l) / sx;
-        vec2 du_dy = (p_u - p_d) / sy;
-
-        float abs_det = abs(du_dx.x * du_dy.y - du_dx.y * du_dy.x);
-        // Smooth physical solar-disc-convolved caustic ceiling (prevents razor-sharp fold creases!)
-        float raw_c = pupil_cell_area_uv / max(abs_det, pupil_cell_area_uv * 0.25);
-        // Gently feather singular caustic folds where det collapses toward 0
-        float fold_feather = smoothstep(0.0, pupil_cell_area_uv * 0.08, abs_det);
-        v_caustic = ((raw_c * 2.4) / (raw_c + 2.4)) * mix(0.45, 1.0, fold_feather);
+    if (lid > 0) {
+        return;
     }
-    s_caustic_raw[lid] = v_caustic;
 
-    memoryBarrierShared();
-    barrier();
+    // Least-squares fit of exact 2x2 non-paraxial optical Jacobian J = d(sensor_uv) / d(stop_uv)
+    vec2 su_sum = vec2(0.0);
+    vec2 st_sum = vec2(0.0);
+    vec3 airy_sum = vec3(0.0);
+    float v_cnt = 0.0;
 
-    // 1-pass 3x3 binomial smoothing of vertex caustic intensity across the pupil grid
-    // guarantees silky C1-like optical transitions with zero piecewise-linear facets!
-    float c_sum = 0.0;
-    float w_sum = 0.0;
-    for (int dy = -1; dy <= 1; ++dy) {
-        int ny = iy + dy;
-        if (ny < 0 || ny >= FLARE_GRID) continue;
-        float wy = (dy == 0) ? 2.0 : 1.0;
-        for (int dx = -1; dx <= 1; ++dx) {
-            int nx = ix + dx;
-            if (nx < 0 || nx >= FLARE_GRID) continue;
-            int nid = ny * FLARE_GRID + nx;
-            if (s_valid[nid] > 0.5) {
-                float w = wy * ((dx == 0) ? 2.0 : 1.0);
-                c_sum += s_caustic_raw[nid] * w;
-                w_sum += w;
+    vec2 clip_st_sum = vec2(0.0);
+    float pass_cnt = 0.0;
+
+    for (int i = 0; i < FLARE_GRID_VERTS; ++i) {
+        if (s_ray_valid[i] > 0.5) {
+            vec4 rs = s_ray_uv_stop[i];
+            su_sum += rs.xy;
+            st_sum += rs.zw;
+            airy_sum += s_ray_airy[i];
+            v_cnt += 1.0;
+            if (s_ray_barrel[i] <= 1.02) {
+                clip_st_sum += rs.zw;
+                pass_cnt += 1.0;
             }
         }
     }
-    s_caustic_smooth[lid] = (w_sum > 1e-4) ? (c_sum / w_sum) : 0.0;
 
-    // Write vertex grid & smooth (barrel_r, caustic) to SSBO (1 thread per vertex)
-    int vert_dst = ghost_id * FLARE_GRID_VERTS + lid;
-    lens_flare.grid_uv_stop[vert_dst] = s_grid[lid];
-    lens_flare.grid_br_caustic[vert_dst] = vec2(s_barrel_r[lid], s_caustic_smooth[lid]);
+    // Require a well-conditioned ray bundle (rejects TIR-broken / grazing ghosts cleanly!)
+    if (v_cnt < 6.0 || pass_cnt < 3.0) {
+        lens_flare.ghost_aabb[ghost_id] = vec4(2.0, 2.0, -2.0, -2.0);
+        return;
+    }
 
-    // Threads 0..15 build the 4x4 = 16 macro-block AABBs (each covers 3x3 quads = 4x4 vertices)
-    if (lid < FLARE_MACRO_BLOCKS) {
-        int mx = lid & 3;
-        int my = lid >> 2;
-        vec2 bmin = vec2( 1e5);
-        vec2 bmax = vec2(-1e5);
-        int ok_cnt = 0;
-        for (int dy = 0; dy <= 3; ++dy) {
-            for (int dx = 0; dx <= 3; ++dx) {
-                int vidx = (my * 3 + dy) * FLARE_GRID + (mx * 3 + dx);
-                if (s_valid[vidx] > 0.5) {
-                    vec2 u = s_grid[vidx].xy;
-                    bmin = min(bmin, u);
-                    bmax = max(bmax, u);
-                    ok_cnt++;
-                }
-            }
-        }
-        vec2 pad = abs(s_disp_uv) + vec2(0.005);
-        if (ok_cnt >= 3) {
-            lens_flare.macro_aabb[ghost_id * FLARE_MACRO_BLOCKS + lid] = vec4(bmin - pad, bmax + pad);
-        } else {
-            lens_flare.macro_aabb[ghost_id * FLARE_MACRO_BLOCKS + lid] = vec4(2.0, 2.0, -2.0, -2.0);
+    vec2 su_mean = su_sum / v_cnt;
+    vec2 st_mean = st_sum / v_cnt;
+
+    float s_xx = 0.0, s_xy = 0.0, s_yy = 0.0;
+    float c_ux = 0.0, c_uy = 0.0, c_vx = 0.0, c_vy = 0.0;
+    for (int i = 0; i < FLARE_GRID_VERTS; ++i) {
+        if (s_ray_valid[i] > 0.5) {
+            vec2 du = s_ray_uv_stop[i].xy - su_mean;
+            vec2 ds = s_ray_uv_stop[i].zw - st_mean;
+            s_xx += ds.x * ds.x;
+            s_xy += ds.x * ds.y;
+            s_yy += ds.y * ds.y;
+            c_ux += du.x * ds.x;
+            c_uy += du.x * ds.y;
+            c_vx += du.y * ds.x;
+            c_vy += du.y * ds.y;
         }
     }
 
-    // Thread 0 reduces overall ghost AABB and average MgF2 thin-film Airy tint
-    if (lid == 0) {
-        vec2 gmin = vec2( 1e5);
-        vec2 gmax = vec2(-1e5);
-        vec3 airy_sum = vec3(0.0);
-        float v_cnt = 0.0;
-        for (int i = 0; i < FLARE_GRID_VERTS; ++i) {
-            if (s_valid[i] > 0.5) {
-                vec2 u = s_grid[i].xy;
-                gmin = min(gmin, u);
-                gmax = max(gmax, u);
-                airy_sum += s_airy[i];
-                v_cnt += 1.0;
-            }
-        }
+    float det_s = s_xx * s_yy - s_xy * s_xy;
+    if (abs(det_s) < 1e-6) {
+        lens_flare.ghost_aabb[ghost_id] = vec4(2.0, 2.0, -2.0, -2.0);
+        return;
+    }
 
-        vec2 pad = abs(s_disp_uv) + vec2(0.006);
-        gmin -= pad;
-        gmax += pad;
+    float inv_ds = rcp(det_s);
+    float j00 = (c_ux * s_yy - c_uy * s_xy) * inv_ds;
+    float j01 = (c_uy * s_xx - c_ux * s_xy) * inv_ds;
+    float j10 = (c_vx * s_yy - c_vy * s_xy) * inv_ds;
+    float j11 = (c_vy * s_xx - c_vx * s_xy) * inv_ds;
 
-        float max_span_x = (design == 2u) ? 1.45 : 0.92;
-        bool on_screen = (v_cnt >= 4.0)
-            && (gmax.x > 0.0 && gmin.x < 1.0 && gmax.y > 0.0 && gmin.y < 1.0)
-            && (gmax.x - gmin.x < max_span_x && gmax.y - gmin.y < 0.92);
+    // Exact sensor center of optical stop origin (stop_uv = 0,0)
+    vec2 center_uv = su_mean - vec2(j00 * st_mean.x + j01 * st_mean.y, j10 * st_mean.x + j11 * st_mean.y);
 
-        if (!on_screen) {
-            lens_flare.ghost_aabb[ghost_id] = vec4(2.0, 2.0, -2.0, -2.0);
-        } else {
-            vec3 avg_airy = airy_sum / max(v_cnt, 1.0);
-            float warmth = clamp(camera_state.eff_coating_warmth, -1.0, 1.0);
-            vec3 coat_bias = (warmth >= 0.0)
-                ? mix(vec3(1.0), vec3(1.22, 0.98, 0.74), warmth)
-                : mix(vec3(1.0), vec3(0.70, 0.96, 1.38), -warmth);
+    // Ghost semi-axes in UV (exact bounding extent of unit stop disc under Jacobian J)
+    float ext_u = sqrt(j00 * j00 + j01 * j01);
+    float ext_v = sqrt(j10 * j10 + j11 * j11);
+    float det_j = j00 * j11 - j01 * j10;
+    float max_ext = max(ext_u, ext_v);
+    float min_ext = min(ext_u, ext_v);
 
-            // Physically calibrated 2-bounce Airy energy: keeps polygonal ghosts crisp
-            // & jewel-like without washing out the scene!
-            vec3 ghost_col = src_ra.rgb * avg_airy * coat_bias * (src_dv.w * ghost_str * 1.15);
-            float max_c = max_of(ghost_col);
-            float exposure = camera_get_exposure();
-            if (max_c * exposure < 0.0012) {
-                lens_flare.ghost_aabb[ghost_id] = vec4(2.0, 2.0, -2.0, -2.0);
-            } else {
-                float cap_c = 1.8 / max(exposure, 0.05);
-                if (max_c > cap_c) {
-                    ghost_col *= (cap_c + 0.35 * cap_c * log2(max_c / cap_c)) / max_c;
-                }
-                lens_flare.ghost_aabb[ghost_id] = vec4(gmin, gmax);
-                lens_flare.ghost_meta[ghost_id] = vec4(s_disp_uv, pupil_cell_area_uv, float(src_idx));
-                lens_flare.ghost_tint[ghost_id] = vec4(ghost_col, 1.0);
-            }
+    // Cull near-singular or giant sky-filling unfocused washes
+    float max_allow_u = (design == 2u) ? 0.62 : 0.46;
+    if (abs(det_j) < 1e-6 || max_ext < 0.008 || ext_u > max_allow_u || ext_v > 0.46 || min_ext < 0.004) {
+        lens_flare.ghost_aabb[ghost_id] = vec4(2.0, 2.0, -2.0, -2.0);
+        return;
+    }
+
+    // Measure non-paraxial spherical caustic residual across the ray bundle ->
+    // real lenses with high spherical residual exhibit a glowing outer caustic ring!
+    float err2_sum = 0.0;
+    for (int i = 0; i < FLARE_GRID_VERTS; ++i) {
+        if (s_ray_valid[i] > 0.5) {
+            vec2 st = s_ray_uv_stop[i].zw;
+            vec2 pred = center_uv + vec2(j00 * st.x + j01 * st.y, j10 * st.x + j11 * st.y);
+            vec2 diff = s_ray_uv_stop[i].xy - pred;
+            err2_sum += dot(diff, diff);
         }
     }
+    float nonlin = sqrt(err2_sum / v_cnt) / max(max_ext, 1e-4);
+    float caustic_ring = clamp01(0.35 + nonlin * 2.4);
+
+    // Exact inverse Jacobian J^-1 mapping (screen_uv - center_uv) -> stop_uv
+    float inv_dj = rcp(det_j);
+    vec4 invJ = vec4(j11 * inv_dj, -j01 * inv_dj, -j10 * inv_dj, j00 * inv_dj);
+
+    // Smooth mechanical cat's-eye barrel clipping circle in stop-space:
+    // Gentle authentic corner cat's-eye without harsh mid-frame crescent slicing!
+    float pass_frac = pass_cnt / float(FLARE_GRID_VERTS);
+    vec2 clip_center = (clip_st_sum / pass_cnt) * clamp01((1.0 - pass_frac) * 1.15);
+    float clip_r = clamp(0.98 + 0.48 * sqrt(pass_frac), 0.78, 1.46);
+
+    // Screen-space AABB padded cleanly for polygonal corners + Abbe chromatic shift
+    vec2 half_box = vec2(ext_u, ext_v) * 1.18 + abs(s_disp_uv) + vec2(0.008);
+    vec2 gmin = center_uv - half_box;
+    vec2 gmax = center_uv + half_box;
+
+    bool on_screen = (gmax.x > 0.0 && gmin.x < 1.0 && gmax.y > 0.0 && gmin.y < 1.0);
+    if (!on_screen) {
+        lens_flare.ghost_aabb[ghost_id] = vec4(2.0, 2.0, -2.0, -2.0);
+        return;
+    }
+
+    // Physical MgF2 Airy thin-film tint + exact area-conserving energy scaling!
+    // Normalize by coated 2-bounce Airy baseline (~2.5e-4) while preserving 100%
+    // of the spectral R:G:B thin-film interference ratios & incidence-angle shifts!
+    // (Real sunlight is ~100,000x sky radiance; src_ra is normalized to ~30, so
+    //  baseline normalization puts crisp polygonal ghosts at ~0.12..0.60 display brightness!)
+    vec3 avg_airy = airy_sum / v_cnt;
+    vec3 airy_norm = (coat_nm < 10.0)
+        ? (avg_airy / 0.0022) * 1.45   // Uncoated glass: ~1.5-2x stronger neutral Fresnel
+        : (avg_airy / 0.00028);        // Coated glass: vivid emerald / magenta / amber / blue Airy
+
+    float warmth = clamp(camera_state.eff_coating_warmth, -1.0, 1.0);
+    vec3 coat_bias = (warmth >= 0.0)
+        ? mix(vec3(1.0), vec3(1.18, 0.98, 0.78), warmth)
+        : mix(vec3(1.0), vec3(0.72, 0.96, 1.35), -warmth);
+
+    // Area-conserving flux: small tight polygons sparkle crisply; large wide ghosts
+    // become delicate gossamer translucent rings (never opaque white clouds!).
+    float ghost_area_uv = max(pi * abs(det_j), 0.0005);
+    float area_scale = clamp(pow(0.010 / ghost_area_uv, 0.78), 0.08, 4.5);
+    // Smoothly attenuate oversized ghosts near the 0.46 cap -> gossamer translucent rings
+    float size_fade = 1.0 - smoothstep(0.22, 0.46, max_ext);
+
+    vec3 ghost_col = src_ra.rgb * airy_norm * coat_bias
+        * (src_dv.w * ghost_str * area_scale * size_fade * 0.022);
+
+    float exposure = camera_get_exposure();
+    float max_c = max_of(ghost_col);
+    if (max_c * exposure < 0.0012 || any(isnan(ghost_col)) || any(isinf(ghost_col))) {
+        lens_flare.ghost_aabb[ghost_id] = vec4(2.0, 2.0, -2.0, -2.0);
+        return;
+    }
+
+    float cap_c = 2.20 / max(exposure, 0.05);
+    if (max_c > cap_c) {
+        ghost_col *= (cap_c + 0.30 * cap_c * log2(max_c / cap_c)) / max_c;
+    }
+
+    // Crisp optical polygon edge on compact ghosts, silky feather on wide defocused rings
+    float edge_soft = clamp(0.035 + 0.09 * clamp01(camera_state.eff_ghost_blur) + 0.14 * smoothstep(0.06, 0.28, max_ext), 0.035, 0.26);
+
+    lens_flare.ghost_aabb[ghost_id] = vec4(gmin, gmax);
+    lens_flare.ghost_center_disp[ghost_id] = vec4(center_uv, s_disp_uv);
+    lens_flare.ghost_invJ[ghost_id] = invJ;
+    lens_flare.ghost_clip[ghost_id] = vec4(clip_center, clip_r, caustic_ring);
+    lens_flare.ghost_tint[ghost_id] = vec4(ghost_col, edge_soft);
 }

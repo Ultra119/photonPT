@@ -71,22 +71,22 @@ void main() {
     float f_t = clamp01((f_stop - 1.4) / (11.0 - 1.4));
     float r_pupil = mix(0.50, 0.34, f_t);
 
-    // Analytical Parseval energy match between diffraction PSF and CIE optical veil.
-    // Tight r0 = 1.6 avoids a flat circular plateau around point sources; gentle
-    // wide r1 = 22.0 provides subtle intra-lens atmospheric veiling glare.
+    // Analytical Parseval energy match between Fraunhofer diffraction PSF and
+    // physical intra-lens optical veiling glare:
+    //   - r0 = 3.4 (~17 px): luminous inner solar scattering core that turns an
+    //     uncrushed midday Sun (+12 stops) into a dazzling seamless white bloom
+    //     while keeping sunset Sun & manual dark exposures crisp and distinct!
+    //   - r1 = 26.0 (~130 px): broad atmospheric/multi-element glass veil
     float diff_sum_est = (pi * r_pupil * r_pupil * float(FFT_N)) / (4.0 * anamorphic);
-    float r0 = 2.2 * spread;
-    float r1 = 24.0 * spread;
-    float veil_sum_est = (pi * r0 * r0 / 0.65) + (0.002 * pi * r1 * r1 / 0.25);
-    float veil_scale = (diff_sum_est / max(veil_sum_est, 1e-4)) * 0.14;
+    float r0 = 3.4 * spread;
+    float r1 = 26.0 * spread;
+    float veil_sum_est = (pi * r0 * r0 / 0.65) + (0.0035 * pi * r1 * r1 / 0.25);
+    float veil_scale = (diff_sum_est / max(veil_sum_est, 1e-4)) * 0.48;
 
     // Diffraction spike prominence grows naturally as the iris stops down
     float diff_w = clamp(diff_str * (0.85 + 1.35 * f_t), 0.0, 4.5);
-    // Outer-wing Fraunhofer spike contrast envelope: attenuates the redundant
-    // [0,0] delta pixel (already present in sharp scene_color) and lifts the
-    // real Fraunhofer diffraction rays so lamps, torches, moon, and sun cast
-    // crisp rainbow starbursts without washing out ordinary lit surfaces.
-    float wing_boost = mix(14.0, 26.0, f_t) * clamp(diff_str, 0.0, 2.0);
+    // Balanced outer-wing Fraunhofer spike envelope (tuned for full uncrushed solar flux)
+    float wing_boost = mix(6.5, 13.5, f_t) * clamp(diff_str, 0.0, 2.0);
 
     float dy = (y < FFT_HALF_N) ? float(y) : float(y - FFT_N);
 
@@ -115,10 +115,10 @@ void main() {
         float wing_env = core_tame * (1.0 + max0(wing_boost - 1.0)
             * smoothstep(1.5, 8.5, rr) * pow(1.0 + sqr(rr / 18.0), 0.25));
 
-        // Tight physical optical veil (no flat-top circular halo!)
+        // Smooth physical inner + wide intra-lens optical scattering veil
         float u0 = rr / r0;
         float u1 = rr / r1;
-        float veil = pow(1.0 + u0 * u0, -1.65) + 0.002 * pow(1.0 + u1 * u1, -1.25);
+        float veil = pow(1.0 + u0 * u0, -1.65) + 0.0035 * pow(1.0 + u1 * u1, -1.25);
 
         // Smooth circular roll-off at r in [140..232] eliminates periodic wrap-around
         float win = 1.0 - smoothstep(140.0, 232.0, rr);

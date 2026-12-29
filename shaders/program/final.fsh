@@ -41,6 +41,9 @@ uniform sampler2D shadowtex0;
 #include "/include/utility/dithering.glsl"
 #include "/include/utility/text_rendering.glsl"
 #include "/include/post_processing/camera_state.glsl"
+#if POSTFX_MODE == POSTFX_MODE_MOVIE
+#include "/include/post_processing/camera_hud.glsl"
+#endif
 
 #if DEBUG_VIEW == DEBUG_VIEW_GI
 uniform mat4 gbufferModelView;
@@ -353,6 +356,10 @@ void main() {
 #endif
 
     fragment_color = dither_8bit(fragment_color, bayer16(vec2(texel)));
+
+#if POSTFX_MODE == POSTFX_MODE_MOVIE
+    render_camera_hud(fragment_color, texel, int(CAMERA_HUD));
+#endif
 
 #if DEBUG_VIEW == DEBUG_VIEW_SAMPLER
     if (clamp(texel, ivec2(0), ivec2(textureSize(DEBUG_SAMPLER, 0))) == texel) {

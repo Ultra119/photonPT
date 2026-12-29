@@ -27,6 +27,8 @@ screen.shadows                         = Shadows
 screen.color_grading                   = Color Grading
 screen.exposure                        = Exposure
 screen.camera_optics                   = Camera & Cinema Optics
+screen.camera_custom_lens              = Custom Lens Tuning (Custom Preset)
+screen.camera_custom_lens.comment      = Manual optical glass, bokeh, glare & shutter sliders (active when Lens Preset = Custom; enable Camera Info HUD to inspect live values for every preset!)
 screen.developer                       = Developer Options
 
 screen.distant_horizons                = Distant Horizons
@@ -399,7 +401,7 @@ value.POSTFX_MODE.POSTFX_MODE_GAMEPLAY = Gameplay
 value.POSTFX_MODE.POSTFX_MODE_MOVIE    = Movie (Cinema)
 
 option.CAMERA_LENS_PRESET              = Lens Preset (Realtime)
-option.CAMERA_LENS_PRESET.comment      = Instant swappable cinema lens profiles (select Custom to use every manual optics slider below)
+option.CAMERA_LENS_PRESET.comment      = Instant swappable lenses (enable Camera Info HUD to see live values!): 1 ARRI (clean 8-blade, 99nm, Global), 2 Cooke (6-blade creamy, 82nm warm, 6ms RS), 3 Anamorphic 2x (oval, 118nm blue, mumps), 4 Dirty Street (uncoated 0nm, heavy dust, 8ms RS), 5 Tele 65mm (portrait SA, Global), 6 Helios-44 (58mm swirly + soap-bubble + coma, 85nm, 6ms RS)
 value.CAMERA_LENS_PRESET.0             = Custom (Manual Sliders)
 value.CAMERA_LENS_PRESET.1             = Modern Cinema (ARRI)
 value.CAMERA_LENS_PRESET.2             = Vintage 1970s (Cooke)
@@ -407,6 +409,12 @@ value.CAMERA_LENS_PRESET.3             = Anamorphic 2x (Panavision)
 value.CAMERA_LENS_PRESET.4             = Dirty Street (Uncoated)
 value.CAMERA_LENS_PRESET.5             = Telephoto Prime (65mm)
 value.CAMERA_LENS_PRESET.6             = Helios-44 58mm f/2 (Swirly)
+
+option.CAMERA_HUD                      = Camera Info HUD (Realtime)
+option.CAMERA_HUD.comment              = Live cinema monitor overlay showing active exposure triangle, sensor crop, autofocus distance, and all resolved lens preset parameters in real time
+value.CAMERA_HUD.0                     = Off
+value.CAMERA_HUD.1                     = Compact (Exposure & AF)
+value.CAMERA_HUD.2                     = Full Optics Telemetry
 
 option.CAMERA_EXPOSURE_MODE            = Camera Exposure Mode
 option.CAMERA_EXPOSURE_MODE.comment    = How the physical exposure triangle (f-stop, shutter, ISO) is solved in Movie mode

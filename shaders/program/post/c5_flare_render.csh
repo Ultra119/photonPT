@@ -5,14 +5,15 @@
   (Pass J / composite5_j)
 
   Vulkan Movie mode only (half-res 16x16 tile-culled compute -> colorimg7 BL):
-    1. Tile-culls all 128 traced 3D Snell ghosts against the 16x16 tile UV bounds
-    2. For each overlapping ghost, traverses its 4x4 macro-AABBs and 2x2 quads
-       (each quad = 2 non-paraxial triangles) -> exact folded caustics via
-       Jacobian intensity A_pupil / max(|det J|, A_min)!
-    3. Evaluates razor-sharp analytic N-bladed curved polygonal iris clipping on
-       interpolated stop_uv AND exact per-channel Abbe chromatic prism fringes
-       via local inverse Jacobian J^-1 * disp_uv!
-    4. Renders physical Off-Screen Sun/Moon Veiling Glare: front-element warm /
+    1. Tile-culls all 128 3D-Snell-traced optical ghosts against 16x16 tile bounds
+    2. Evaluates each ghost ANALYTICALLY AT INFINITE RESOLUTION via its exact
+       inverse 2x2 Snell Jacobian J^-1:
+         - Razor-smooth N-bladed curved polygonal iris diaphragm
+         - Exact Abbe chromatic dispersion (R/G/B stop-space shift via J^-1 * disp_uv)
+         - Smooth circular cat's-eye mechanical barrel clipping
+         - Non-paraxial spherical caustic outer-ring glow & subtle rainbow sheen
+       ZERO triangle seams, ZERO TIR Pac-Man holes, ZERO sawtooth corners!
+    3. Renders physical Off-Screen Sun/Moon Veiling Glare: front-element warm /
        lunar grazing-angle haze spilling into the lit corner/edge + off-screen
        lens_dirt_tex illumination even when the Sun/Moon sits beyond frame edges!
 
@@ -41,82 +42,39 @@ const uint FLARE_TILE_CAP = 48u;
 shared uint s_ghost_count;
 shared uint s_tile_ghosts[48];
 
-// Smooth analytic N-blade curved polygonal aperture mask in stop coordinates [-1..1]
-float eval_iris_stop_mask(vec2 stop_uv, float blades, float curvature) {
-    float r = length(stop_uv);
-    if (r < 1e-4) {
-        return 1.0;
-    }
-    float r_bound = dof_polygon_bound_r(stop_uv, blades, curvature);
-    float r_norm = r / max(r_bound, 1e-4);
-    // Soft optical defocus feather on iris blades (organic photographic ghost edge!)
-    return 1.0 - smoothstep(0.84, 1.02, r_norm);
-}
-
-// Evaluate one non-paraxial triangle (v0, v1, v2) where v.xy = sensor_uv, v.zw = stop_uv,
-// and bc0/1/2 = (max_barrel_r, smooth_vertex_caustic).
-// Gouraud-interpolated vertex caustic + exact non-overlapping barycentric partition
-// eliminates ALL flat-shaded triangle seams and polygonal caustic fold bands!
-vec3 eval_caustic_tri(
-    vec2 p,
-    vec4 v0,
-    vec4 v1,
-    vec4 v2,
-    vec2 bc0,
-    vec2 bc1,
-    vec2 bc2,
-    vec2 disp_uv,
+// Evaluate one channel of an infinite-resolution polygonal + cat's-eye + caustic ghost
+float eval_ghost_channel(
+    vec2 stop_p,
+    vec2 clip_center,
+    float clip_r,
+    float caustic_ring,
+    float edge_soft,
     float blades,
-    float curvature,
-    bool strict_u
+    float curvature
 ) {
-    vec2 e1 = v1.xy - v0.xy;
-    vec2 e2 = v2.xy - v0.xy;
-    float det = e1.x * e2.y - e1.y * e2.x;
-    float abs_det = abs(det);
-    if (abs_det < 1e-9) {
-        return vec3(0.0);
-    }
-
-    vec2 dp = p - v0.xy;
-    float inv_det = 1.0 / det;
-    float u = (dp.x * e2.y - dp.y * e2.x) * inv_det;
-    float v = (e1.x * dp.y - e1.y * dp.x) * inv_det;
-    float w = 1.0 - u - v;
-
-    if ((strict_u ? (u <= 0.0) : (u < 0.0)) || v < 0.0 || w < 0.0) {
-        return vec3(0.0);
-    }
-
-    // Smooth interpolated circular/cat's-eye mechanical barrel & entrance-pupil clip!
-    vec2 bc = bc0 * w + bc1 * u + bc2 * v;
-    float barrel_r = bc.x;
-    float barrel_mask = 1.0 - smoothstep(0.84, 1.00, barrel_r);
+    // 1. Mechanical cat's-eye barrel circular aperture clip
+    float d_clip = length(stop_p - clip_center);
+    float barrel_mask = 1.0 - smoothstep(clip_r - edge_soft * 1.4, clip_r, d_clip);
     if (barrel_mask <= 1e-4) {
-        return vec3(0.0);
+        return 0.0;
     }
 
-    vec2 stop_g = v0.zw * w + v1.zw * u + v2.zw * v;
+    // 2. Analytic N-bladed curved polygonal diaphragm
+    float r = length(stop_p);
+    float r_bound = (r > 1e-4) ? dof_polygon_bound_r(stop_p, blades, curvature) : 1.0;
+    float r_norm = r / max(r_bound, 1e-4);
+    float blade_mask = 1.0 - smoothstep(1.0 - edge_soft, 1.0 + edge_soft * 0.35, r_norm);
+    if (blade_mask <= 1e-4) {
+        return 0.0;
+    }
 
-    // Local inverse Jacobian J^-1 = d(stop_uv) / d(sensor_uv) for exact Abbe RGB dispersion!
-    vec2 ds1 = v1.zw - v0.zw;
-    vec2 ds2 = v2.zw - v0.zw;
-    float du_r = (disp_uv.x * e2.y - disp_uv.y * e2.x) * inv_det;
-    float dv_r = (e1.x * disp_uv.y - e1.y * disp_uv.x) * inv_det;
-    vec2 dstop_disp = clamp(ds1 * du_r + ds2 * dv_r, vec2(-0.28), vec2(0.28));
+    // 3. Physical non-paraxial spherical caustic ring profile:
+    //    delicate translucent interior + luminous curved outer caustic rim
+    float r_eff = clamp01(max(r_norm, d_clip / max(clip_r, 0.25)));
+    float rim_peak = exp(-sqr((r_eff - 0.88) / max(0.08 + edge_soft * 0.45, 0.08)));
+    float profile = mix(0.32, 0.16, caustic_ring) + caustic_ring * 1.35 * rim_peak;
 
-    float mr = eval_iris_stop_mask(stop_g + dstop_disp, blades, curvature);
-    float mg = eval_iris_stop_mask(stop_g,              blades, curvature);
-    float mb = eval_iris_stop_mask(stop_g - dstop_disp, blades, curvature);
-
-    // Smooth Gouraud-interpolated vertex caustic intensity (zero triangle facet jumps!)
-    float caustic = bc.y;
-
-    // Subtle photographic ring brightening near the iris/barrel edge
-    float r_eff = max(length(stop_g), barrel_r);
-    float rim = 0.72 + 0.42 * smoothstep(0.55, 0.90, r_eff);
-
-    return vec3(mr, mg, mb) * (barrel_mask * caustic * rim);
+    return blade_mask * barrel_mask * profile;
 }
 
 // Physical Off-Screen Sun & Moon Veiling Glare + front-element dust ignition
@@ -130,9 +88,8 @@ vec3 eval_offscreen_veiling_glare(vec2 screen_uv, float exposure) {
         * (1.0 + 0.65 * clamp01(wetness) + 0.50 * clamp01(rainStrength));
     float f_stop = clamp(camera_state.f_stop, 1.2, 16.0);
     float wide_open = 1.0 - smoothstep(1.4, 6.3, f_stop);
-    // Uncoated glass scatters substantially more front-element backlight haze
     float coat_nm = clamp(camera_state.eff_coating_nm, 0.0, 650.0);
-    float coat_veil = (coat_nm < 10.0) ? 1.55 : 1.0;
+    float coat_veil = (coat_nm < 10.0) ? 1.45 : 1.0;
 
     vec2 asp_v = vec2(max(aspectRatio, 0.25), 1.0);
     vec3 total = vec3(0.0);
@@ -147,53 +104,46 @@ vec3 eval_offscreen_veiling_glare(vec2 screen_uv, float exposure) {
         }
 
         vec2 src_uv = dv.xy;
-        // Distance beyond the frame edge: 0 inside frame, grows smoothly outside
         vec2 clamped_uv = clamp(src_uv, vec2(0.0), vec2(1.0));
         float edge_dist = length((src_uv - clamped_uv) * asp_v);
 
-        // Ramp cleanly when celestial body approaches or sits just outside frame edge
-        // (avoids duplicating on-screen FFT glare while glowing warmly across the corner!)
         float offscreen_ramp = smoothstep(0.0, 0.14, edge_dist) * (1.0 - smoothstep(0.45, 1.35, edge_dist));
-        // Also contribute subtle grazing backlight near the very edge [0..0.14]
-        float near_edge = 0.28 * smoothstep(0.32, 0.62, length((src_uv - 0.5) * asp_v)) * (1.0 - smoothstep(0.45, 1.35, edge_dist));
+        float near_edge = 0.25 * smoothstep(0.34, 0.62, length((src_uv - 0.5) * asp_v)) * (1.0 - smoothstep(0.45, 1.35, edge_dist));
         float active_w = max(offscreen_ramp, near_edge);
         if (active_w <= 1e-4) {
             continue;
         }
 
-        // Aspect-corrected angular distance from current pixel to off-screen Sun/Moon
         float d_src = length((screen_uv - src_uv) * asp_v);
 
-        // Broad front-element grazing-angle scattering veil (inverse-power Mie/Rayleigh glass haze)
+        // Broad front-element grazing-angle scattering veil
         float veil_broad = pow(1.0 + d_src * 1.65, -2.6);
         float veil_tight = pow(1.0 + d_src * 4.20, -3.2);
         float veil = (0.42 * veil_broad + 0.58 * veil_tight) * (0.75 + 0.45 * wide_open);
 
-        // Subtle off-axis front-element chromatic arc around r ~ 0.65..0.95 from off-screen sun
+        // Subtle off-axis front-element chromatic rainbow arc when Sun is just off-screen
         float arc_r = abs(d_src - 0.78);
-        float arc_w = exp(-sqr(arc_r / 0.11)) * 0.22 * offscreen_ramp;
+        float arc_w = exp(-sqr(arc_r / 0.11)) * 0.20 * offscreen_ramp;
         vec3 arc_tint = vec3(
             exp(-sqr((d_src - 0.81) / 0.09)),
             exp(-sqr((d_src - 0.78) / 0.09)),
             exp(-sqr((d_src - 0.75) / 0.09))
         );
 
-        // Front-element micro-dust ignition near the backlit edge!
+        // Front-element micro-dust ignition near the backlit edge
         vec3 dirt_glow = vec3(0.0);
         if (dirt_str > 1e-4) {
             vec3 dirt_tex = sqr(textureLod(lens_dirt_tex, screen_uv, 0.0).rgb);
-            dirt_glow = dirt_tex * (0.65 * dirt_str * veil_broad);
+            dirt_glow = dirt_tex * (0.60 * dirt_str * veil_broad);
         }
 
-        // Warm golden backlight tint for Sun (s==0), cool silver-blue for Moon (s==1)
-        vec3 base_tint = (s == 0) ? vec3(1.12, 0.96, 0.78) : vec3(0.76, 0.88, 1.18);
-        float src_scale = (s == 0) ? 0.022 : 0.018;
+        vec3 base_tint = (s == 0) ? vec3(1.14, 0.95, 0.74) : vec3(0.74, 0.88, 1.20);
+        float src_scale = (s == 0) ? 0.048 : 0.030;
         vec3 src_rad = ra.rgb * (vis * active_w * off_str * coat_veil * src_scale);
 
         total += src_rad * (base_tint * veil + arc_tint * arc_w + dirt_glow);
     }
 
-    // Clamp cleanly to keep HDR safe
     float max_ev = 2.5 / max(exposure, 0.05);
     return min(max0(total), vec3(max_ev));
 }
@@ -214,7 +164,7 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    // Cooperative tile-culling of all 128 traced 3D Snell ghosts (1 thread per ghost)
+    // Cooperative tile-culling of all 128 analytic Snell ghosts
     if (lid < uint(FLARE_MAX_GHOSTS)) {
         vec4 ga = lens_flare.ghost_aabb[lid];
         bool overlaps = (ga.z >= ga.x)
@@ -240,7 +190,7 @@ void main() {
     float curvature = clamp01(camera_state.aperture_curvature);
     float exposure = camera_get_exposure();
 
-    // 1. Evaluate all overlapping non-paraxial 3D Snell multi-element caustic ghosts
+    // 1. Evaluate all overlapping analytic 3D-Snell-fitted multi-element ghosts
     vec3 ghost_sum = vec3(0.0);
     uint g_cnt = min(s_ghost_count, FLARE_TILE_CAP);
 
@@ -251,50 +201,24 @@ void main() {
             continue;
         }
 
-        vec4 meta = lens_flare.ghost_meta[g_id];
-        vec2 disp_uv = meta.xy;
-        vec3 ghost_tint = lens_flare.ghost_tint[g_id].rgb;
+        vec4 cd = lens_flare.ghost_center_disp[g_id];
+        vec4 invJ = lens_flare.ghost_invJ[g_id];
+        vec4 clip = lens_flare.ghost_clip[g_id];
+        vec4 tint_soft = lens_flare.ghost_tint[g_id];
 
-        int macro_base = int(g_id) * FLARE_MACRO_BLOCKS;
-        int vert_base = int(g_id) * FLARE_GRID_VERTS;
+        vec2 duv = screen_uv - cd.xy;
+        vec2 stop_g = vec2(invJ.x * duv.x + invJ.y * duv.y, invJ.z * duv.x + invJ.w * duv.y);
+        vec2 dstop = vec2(invJ.x * cd.z + invJ.y * cd.w, invJ.z * cd.z + invJ.w * cd.w);
+        // Subtle radial chromatic dispersion fallback even for symmetric on-axis bounces
+        float ca_rad = 0.025 * clamp(camera_state.eff_ghost_ca, 0.5, 3.0);
+        vec2 stop_r = stop_g * (1.0 + ca_rad) + clamp(dstop, vec2(-0.22), vec2(0.22));
+        vec2 stop_b = stop_g * (1.0 - ca_rad) - clamp(dstop, vec2(-0.22), vec2(0.22));
 
-        vec3 g_acc = vec3(0.0);
-        for (int mb = 0; mb < FLARE_MACRO_BLOCKS; ++mb) {
-            vec4 ma = lens_flare.macro_aabb[macro_base + mb];
-            if (ma.z < ma.x || screen_uv.x < ma.x || screen_uv.x > ma.z || screen_uv.y < ma.y || screen_uv.y > ma.w) {
-                continue;
-            }
-            int qx0 = (mb & 3) * 3;
-            int qy0 = (mb >> 2) * 3;
-            for (int dy = 0; dy < 3; ++dy) {
-                int qy = qy0 + dy;
-                for (int dx = 0; dx < 3; ++dx) {
-                    int qx = qx0 + dx;
-                    int i00 = vert_base + qy * FLARE_GRID + qx;
-                    vec4 v00 = lens_flare.grid_uv_stop[i00];
-                    vec4 v10 = lens_flare.grid_uv_stop[i00 + 1];
-                    vec4 v01 = lens_flare.grid_uv_stop[i00 + FLARE_GRID];
-                    vec4 v11 = lens_flare.grid_uv_stop[i00 + FLARE_GRID + 1];
+        float mr = eval_ghost_channel(stop_r, clip.xy, clip.z, clip.w, tint_soft.w, blades, curvature);
+        float mg = eval_ghost_channel(stop_g, clip.xy, clip.z, clip.w, tint_soft.w, blades, curvature);
+        float mb = eval_ghost_channel(stop_b, clip.xy, clip.z, clip.w, tint_soft.w, blades, curvature);
 
-                    if (v00.z > 10.0 || v10.z > 10.0 || v01.z > 10.0 || v11.z > 10.0) {
-                        continue;
-                    }
-
-                    vec2 bc00 = lens_flare.grid_br_caustic[i00];
-                    vec2 bc10 = lens_flare.grid_br_caustic[i00 + 1];
-                    vec2 bc01 = lens_flare.grid_br_caustic[i00 + FLARE_GRID];
-                    vec2 bc11 = lens_flare.grid_br_caustic[i00 + FLARE_GRID + 1];
-                    if (min(min(bc00.x, bc10.x), min(bc01.x, bc11.x)) >= 1.02) {
-                        continue;
-                    }
-
-                    g_acc += eval_caustic_tri(screen_uv, v00, v10, v11, bc00, bc10, bc11, disp_uv, blades, curvature, true);
-                    g_acc += eval_caustic_tri(screen_uv, v00, v11, v01, bc00, bc11, bc01, disp_uv, blades, curvature, false);
-                }
-            }
-        }
-
-        ghost_sum += ghost_tint * g_acc;
+        ghost_sum += tint_soft.rgb * vec3(mr, mg, mb);
     }
 
     // 2. Add physical Off-Screen Sun/Moon Veiling Glare + front-element dust glow

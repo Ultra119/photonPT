@@ -120,17 +120,7 @@ vec3 get_snell_lens_flare() {
     vec2 sub_scale = vec2(half_res) / vec2(full_res);
     vec2 half_px = 0.5 / vec2(full_res);
     vec2 uv_c = clamp(uv * sub_scale, half_px, sub_scale - half_px);
-
-    // Subtle 5-tap solar-disc optical defocus (2.5..4.5 full-res px radius)
-    // softens caustic fold edges authentically like real finite-angular-size light!
-    float blur_r = mix(1.4, 2.8, clamp01(camera_state.eff_ghost_blur));
-    vec2 off = (blur_r / vec2(full_res));
-    vec3 c0 = max0(textureLod(colortex7, uv_c, 0.0).rgb);
-    vec3 c1 = max0(textureLod(colortex7, clamp(uv_c + vec2( off.x,  off.y), half_px, sub_scale - half_px), 0.0).rgb);
-    vec3 c2 = max0(textureLod(colortex7, clamp(uv_c + vec2(-off.x,  off.y), half_px, sub_scale - half_px), 0.0).rgb);
-    vec3 c3 = max0(textureLod(colortex7, clamp(uv_c + vec2( off.x, -off.y), half_px, sub_scale - half_px), 0.0).rgb);
-    vec3 c4 = max0(textureLod(colortex7, clamp(uv_c + vec2(-off.x, -off.y), half_px, sub_scale - half_px), 0.0).rgb);
-    return 0.32 * c0 + 0.17 * (c1 + c2 + c3 + c4);
+    return max0(textureLod(colortex7, uv_c, 0.0).rgb);
 }
 
 // Soft wide internal diffuse halo (22% ambient supplement for extended area
@@ -345,24 +335,23 @@ float vignette(vec2 uv) {
         + 0.2 * darkness_pulse * darknessFactor;
 
 #if POSTFX_MODE == POSTFX_MODE_MOVIE
-    // True optical lens vignetting:
-    //   1. Natural cos^4(theta) illumination falloff: tan(theta) = r_sensor / f
-    //   2. Mechanical barrel vignetting stronger at wide apertures (f/1.4..f/2.8)
-    float sensor_h = clamp(camera_state.sensor_height_mm, 12.0, 80.0);
+    // True optical lens vignetting computed inside the inscribed physical sensor crop:
+    //   1. Natural cos^4(theta) illumination falloff: tan(theta) = r_sensor_mm / f_mm
+    //   2. Mechanical barrel vignetting normalized to the native sensor image circle
+    float crop_w = clamp(camera_state.sensor_crop_w_mm, 12.0, 90.0);
+    float crop_h = clamp(camera_state.sensor_height_mm, 8.0, 80.0);
     float focal_mm = clamp(camera_state.focal_length_mm, 8.0, 400.0);
     float f_stop = clamp(camera_state.f_stop, 1.0, 22.0);
 
-    vec2 sensor_pos = (uv - 0.5) * vec2(sensor_h * aspectRatio, sensor_h);
+    vec2 sensor_pos = (uv - 0.5) * vec2(crop_w, crop_h);
     float tan_theta_sq = dot(sensor_pos, sensor_pos) * rcp(focal_mm * focal_mm);
-    // Moderated physical cos^4 falloff (modern retrofocus cinema primes are
-    // ~cos^2.8..cos^3.5 rather than raw pinhole cos^4 at ultra-wide 17mm)
     float cos2 = rcp(1.0 + 0.45 * tan_theta_sq);
     float natural_falloff = pow(cos2, 1.6 * VIGNETTE_INTENSITY);
 
-    // Mechanical barrel clipping fades cleanly as aperture stops down (f/1.4 -> f/5.6)
+    // Mechanical barrel clipping normalized to native image circle radius [0..1]
     float wide_open = 1.0 - smoothstep(1.4, 5.6, f_stop);
-    vec2 norm_d = (uv - 0.5) * vec2(aspectRatio, 1.0) * 2.0;
-    float mech = exp(-0.14 * wide_open * VIGNETTE_INTENSITY * dot(norm_d, norm_d));
+    vec2 norm_d = camera_sensor_norm_pos(uv);
+    float mech = exp(-0.22 * wide_open * VIGNETTE_INTENSITY * dot(norm_d, norm_d));
 
     float optical_vig = natural_falloff * mech;
     if (extra_dark > 1e-4) {

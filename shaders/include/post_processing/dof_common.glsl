@@ -67,11 +67,11 @@ float dof_signed_coc_uv_at(float z_m, vec2 screen_uv) {
 #if POSTFX_MODE == POSTFX_MODE_MOVIE
     float curv = clamp01(camera_state.eff_field_curvature);
     if (curv > 1e-4) {
-        vec2 d = (screen_uv - 0.5) * 2.0;
-        float r2 = dot(d, d) * 0.5; // 0 at center, 1 at corners
+        vec2 d = camera_sensor_norm_pos(screen_uv);
+        float r2 = dot(d, d); // 0 at optical axis, <= 1 inside lens image circle
         // Physical diopter shift along a Petzval sphere (stronger wide open)
         float wide_open = 1.0 - smoothstep(1.4, 8.0, clamp(camera_state.f_stop, 1.0, 22.0));
-        float inv_zf = rcp(z_focus) + curv * (0.35 + 0.65 * wide_open) * r2 * 0.085;
+        float inv_zf = rcp(z_focus) + curv * (0.35 + 0.65 * wide_open) * r2 * 0.095;
         z_focus = clamp(rcp(inv_zf), 0.20, 250.0);
     }
 #endif
@@ -129,13 +129,13 @@ vec2 dof_warp_swirly(vec2 p, vec2 screen_uv, float f_stop, float swirl_str) {
     if (swirl_str <= 1e-4) {
         return p;
     }
-    vec2 d = (screen_uv - 0.5) * 2.0;
+    vec2 d = camera_sensor_norm_pos(screen_uv);
     float r_scr = length(d);
-    if (r_scr < 0.08) {
+    if (r_scr < 0.06) {
         return p;
     }
     float wide_open = 1.0 - smoothstep(1.4, 5.6, f_stop);
-    float s = clamp01(swirl_str * wide_open * smoothstep(0.10, 1.28, r_scr));
+    float s = clamp01(swirl_str * wide_open * smoothstep(0.08, 0.96, r_scr));
     if (s <= 1e-4) {
         return p;
     }
@@ -153,13 +153,13 @@ vec2 dof_unwarp_swirly(vec2 p, vec2 screen_uv, float f_stop, float swirl_str) {
     if (swirl_str <= 1e-4) {
         return p;
     }
-    vec2 d = (screen_uv - 0.5) * 2.0;
+    vec2 d = camera_sensor_norm_pos(screen_uv);
     float r_scr = length(d);
-    if (r_scr < 0.08) {
+    if (r_scr < 0.06) {
         return p;
     }
     float wide_open = 1.0 - smoothstep(1.4, 5.6, f_stop);
-    float s = clamp01(swirl_str * wide_open * smoothstep(0.10, 1.28, r_scr));
+    float s = clamp01(swirl_str * wide_open * smoothstep(0.08, 0.96, r_scr));
     if (s <= 1e-4) {
         return p;
     }
@@ -178,13 +178,13 @@ float dof_catseye_weight(vec2 unit_p, vec2 screen_uv, float f_stop, float streng
     if (strength <= 1e-4) {
         return 1.0;
     }
-    vec2 from_center = (screen_uv - 0.5) * 2.0;
+    vec2 from_center = camera_sensor_norm_pos(screen_uv);
     float r_scr = length(from_center);
     if (r_scr < 0.05) {
         return 1.0;
     }
     float wide_open = 1.0 - smoothstep(1.4, 5.6, f_stop);
-    float shift = strength * wide_open * 0.72 * smoothstep(0.10, 1.25, r_scr);
+    float shift = strength * wide_open * 0.68 * smoothstep(0.08, 0.96, r_scr);
     vec2 clip_center = (from_center / r_scr) * shift;
     float d = length(unit_p - clip_center);
     return 1.0 - smoothstep(0.88, 1.04, d);

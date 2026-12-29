@@ -35,15 +35,44 @@ vec3 soft_cap_tap(vec3 c, float max_luma) {
 }
 
 vec3 sample_scene_prefilter(vec2 uv, vec2 duv, float exposure) {
-    // Soft per-tap exposure-normalized ceiling tames 1px specular fireflies
-    // WITHOUT Karis-crushing the Sun, Moon, or small bright lamps next to dark sky!
-    float max_luma = 180.0 / max(exposure, 0.05);
+    vec3 raw0 = max0(textureLod(colortex5, uv, 0.0).rgb);
+    vec3 raw1 = max0(textureLod(colortex5, uv + vec2(-duv.x, -duv.y), 0.0).rgb);
+    vec3 raw2 = max0(textureLod(colortex5, uv + vec2( duv.x, -duv.y), 0.0).rgb);
+    vec3 raw3 = max0(textureLod(colortex5, uv + vec2(-duv.x,  duv.y), 0.0).rgb);
+    vec3 raw4 = max0(textureLod(colortex5, uv + vec2( duv.x,  duv.y), 0.0).rgb);
 
-    vec3 c0 = soft_cap_tap(textureLod(colortex5, uv, 0.0).rgb, max_luma);
-    vec3 c1 = soft_cap_tap(textureLod(colortex5, uv + vec2(-duv.x, -duv.y), 0.0).rgb, max_luma);
-    vec3 c2 = soft_cap_tap(textureLod(colortex5, uv + vec2( duv.x, -duv.y), 0.0).rgb, max_luma);
-    vec3 c3 = soft_cap_tap(textureLod(colortex5, uv + vec2(-duv.x,  duv.y), 0.0).rgb, max_luma);
-    vec3 c4 = soft_cap_tap(textureLod(colortex5, uv + vec2( duv.x,  duv.y), 0.0).rgb, max_luma);
+    if (any(isnan(raw0)) || any(isinf(raw0))) raw0 = vec3(0.0);
+    if (any(isnan(raw1)) || any(isinf(raw1))) raw1 = vec3(0.0);
+    if (any(isnan(raw2)) || any(isinf(raw2))) raw2 = vec3(0.0);
+    if (any(isnan(raw3)) || any(isinf(raw3))) raw3 = vec3(0.0);
+    if (any(isnan(raw4)) || any(isinf(raw4))) raw4 = vec3(0.0);
+
+    // Separate 1-pixel specular fireflies from coherent multi-pixel solar-class
+    // discs: if at least 2 diagonal neighbors are also blazing bright (e.g. midday
+    // Sun = 20,000-48,000 nits), preserve its true physical radiometric flux so
+    // the lens scattering PSF naturally blooms the midday Sun into a blinding
+    // photographic white core at terrain exposure (while sunset Sun ~1,500-3,000
+    // and stopped-down manual exposure naturally reveal the crisp solar disc!).
+    float l1 = dot(raw1, luminance_weights_rec2020);
+    float l2 = dot(raw2, luminance_weights_rec2020);
+    float l3 = dot(raw3, luminance_weights_rec2020);
+    float l4 = dot(raw4, luminance_weights_rec2020);
+    // 2nd brightest diagonal neighbor measures multi-pixel spatial coherence
+    float hi_a = max(l1, l2);
+    float lo_a = min(l1, l2);
+    float hi_b = max(l3, l4);
+    float lo_b = min(l3, l4);
+    float nb_coh = max(min(hi_a, hi_b), max(lo_a, lo_b));
+
+    float inv_exp = rcp(max(exposure, 0.05));
+    float coh_w = smoothstep(35.0, 260.0, nb_coh * max(exposure, 0.05));
+    float max_luma = mix(180.0, 5200.0, coh_w) * inv_exp;
+
+    vec3 c0 = soft_cap_tap(raw0, max_luma);
+    vec3 c1 = soft_cap_tap(raw1, max_luma);
+    vec3 c2 = soft_cap_tap(raw2, max_luma);
+    vec3 c3 = soft_cap_tap(raw3, max_luma);
+    vec3 c4 = soft_cap_tap(raw4, max_luma);
 
     return 0.36 * c0 + 0.16 * (c1 + c2 + c3 + c4);
 }

@@ -73,7 +73,7 @@ def audit_bokeh_and_flare(vf: Viewfinder) -> None:
     src_ra = np.frombuffer(b12, dtype=np.float32, count=8 * 4, offset=128).reshape((8, 4))
     gaabb = np.frombuffer(b12, dtype=np.float32, count=128 * 4, offset=256).reshape((128, 4))
     gmeta = np.frombuffer(b12, dtype=np.float32, count=128 * 4, offset=256 + 2048).reshape((128, 4))
-    gtint = np.frombuffer(b12, dtype=np.float32, count=128 * 4, offset=256 + 4096).reshape((128, 4))
+    gtint = np.frombuffer(b12, dtype=np.float32, count=128 * 4, offset=256 + 8192).reshape((128, 4))
 
     print(f"\n=== SSBO 12 Non-Paraxial 3D Snell Multi-Element Lens Flare ===")
     labels = ["Sun", "Moon", "Light#1", "Light#2", "Light#3", "Light#4", "Light#5", "Light#6"]
@@ -94,10 +94,16 @@ def audit_bokeh_and_flare(vf: Viewfinder) -> None:
     if n_active > 0:
         act_w = gaabb[active_mask, 2] - gaabb[active_mask, 0]
         act_h = gaabb[active_mask, 3] - gaabb[active_mask, 1]
-        disp = np.linalg.norm(gmeta[active_mask, :2], axis=1)
+        disp = np.linalg.norm(gmeta[active_mask, 2:4], axis=1)
         tints = gtint[active_mask, :3]
         print(f"  Ghost sizes (UV): med_w={np.median(act_w):.3f}, med_h={np.median(act_h):.3f}, max_w={act_w.max():.3f}, "
               f"med_Abbe_disp={np.median(disp):.4f}, max_tint={tints.max():.3f}")
+        for g in np.where(active_mask)[0][:12]:
+            c = gmeta[g, :2]
+            w_g = gaabb[g, 2] - gaabb[g, 0]
+            h_g = gaabb[g, 3] - gaabb[g, 1]
+            t_g = gtint[g, :3]
+            print(f"    ghost[{g:2d}] src={g//16} pair={g%16:2d}: center=({c[0]:+.2f},{c[1]:+.2f}) size=({w_g:.3f}x{h_g:.3f}) tint=({t_g[0]:.3f},{t_g[1]:.3f},{t_g[2]:.3f})")
 
     d7 = vf.tool("dump_texture", name="colortex7")
     w7, h7 = int(d7["width"]), int(d7["height"])

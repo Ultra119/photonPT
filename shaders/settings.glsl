@@ -330,6 +330,7 @@ const float voxelDistance           = 256.0;
   // Movie Lens Preset (realtime-swappable without shader reload on Iris 26.4!):
   // 0 = Custom, 1 = Modern Cinema, 2 = Vintage 1970s, 3 = Anamorphic 2x, 4 = Dirty Street, 5 = Telephoto 65mm, 6 = Helios-44 Swirly
   #define CAMERA_LENS_PRESET 1 // [0 1 2 3 4 5 6]
+  #define CAMERA_HUD 0 // [0 1 2]
 
   #define CAMERA_EXP_AUTO   0
   #define CAMERA_EXP_AV     1

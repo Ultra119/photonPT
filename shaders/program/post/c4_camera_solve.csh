@@ -21,6 +21,7 @@ uniform mat4 gbufferModelView;
 uniform mat4 gbufferPreviousModelView;
 uniform mat4 gbufferProjection;
 uniform mat4 gbufferPreviousProjection;
+uniform float aspectRatio;
 uniform float frameTime;
 uniform float screenBrightness;
 
@@ -67,7 +68,11 @@ void main() {
         ? int(CAMERA_LENS_PRESET)
         : 0;
 
-    float sensor_h_mm = camera_sensor_height_mm();
+    vec2 native_sensor_mm = camera_native_sensor_mm();
+    vec2 crop_sensor_mm = camera_crop_sensor_mm(aspectRatio);
+    float sensor_h_mm = crop_sensor_mm.y;
+    float sensor_crop_w_mm = crop_sensor_mm.x;
+    float sensor_diag_mm = length(native_sensor_mm);
     float focal_mm = camera_focal_length_mm(gbufferProjection[1][1], sensor_h_mm);
     float anamorphic = (POSTFX_MODE == POSTFX_MODE_MOVIE) ? float(CAMERA_ANAMORPHIC) : 1.0;
     float blades = float(CAMERA_APERTURE_BLADES);
@@ -591,6 +596,6 @@ void main() {
     camera_state.focus_breathing_scale = focus_breathing_scale;
     camera_state.rolling_shutter_dt = rolling_shutter_dt;
     camera_state.cam_rot_vel_uv = smooth_rot_uv;
-    camera_state.pad_ext_f0 = 0.0;
-    camera_state.pad_ext_f1 = 0.0;
+    camera_state.sensor_crop_w_mm = sensor_crop_w_mm;
+    camera_state.sensor_diag_mm = sensor_diag_mm;
 }
