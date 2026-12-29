@@ -59,15 +59,18 @@ vec3 cloud_air_background(vec3 ray_dir, vec3 clear_sky) {
     return aerial_sky;
 }
 
+// Boundary-layer aerosol haze (H = 1.25 km) blending distant clouds into camera_sky airlight.
+const float cloud_boundary_haze_mie_mul = 8.0;
+
 vec3 cloud_air_transmission(vec3 ray_origin, vec3 ray_dir, float distance_to_entry) {
     if (distance_to_entry < 1.0) return vec3(1.0);
     float min_altitude;
     vec2 airmass = atmosphere_segment_airmass(
         ray_origin, ray_dir, distance_to_entry, min_altitude
     );
-    vec3 air_transmittance = clamp01(
-        exp(-air_extinction_coefficients * airmass.xyx)
-    );
+    vec3 tau = air_extinction_coefficients * airmass.xyx
+        + (cloud_boundary_haze_mie_mul * airmass.y) * air_mie_coefficient;
+    vec3 air_transmittance = clamp01(exp(-tau));
 
     return air_transmittance;
 }
