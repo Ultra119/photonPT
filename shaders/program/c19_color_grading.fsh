@@ -165,15 +165,6 @@ vec3 eval_ambient_internal_halo(vec2 base_uv, vec2 sub_scale, vec2 half_px, floa
         }
     }
 
-    // Classic horizontal anamorphic streak flare when anamorphic squeeze > 1.0
-    float anam = clamp(camera_state.anamorphic_ratio, 1.0, 2.0);
-    if (anam > 1.05) {
-        float anam_w = clamp01((anam - 1.0) * 1.25);
-        vec3 streak = 0.35 * sample_smooth_ghost(vec2(1.0 - base_uv.x, base_uv.y), sub_scale, half_px, exposure, 0.25)
-                    + 0.25 * sample_smooth_ghost(vec2(0.5 + (base_uv.x - 0.5) * 0.35, base_uv.y), sub_scale, half_px, exposure, 0.35);
-        halo += anam_w * streak * vec3(0.55, 0.90, 1.45);
-    }
-
     float center_r = length(base_uv - 0.5) * 2.0;
     float radial_mod = smoothstep(0.05, 0.24, center_r) * (1.0 - 0.30 * smoothstep(0.85, 1.35, center_r));
     return halo * coat_shift * (0.042 * ghost_str * radial_mod);
@@ -338,7 +329,7 @@ float vignette(vec2 uv) {
     // True optical lens vignetting computed inside the inscribed physical sensor crop:
     //   1. Natural cos^4(theta) illumination falloff: tan(theta) = r_sensor_mm / f_mm
     //   2. Mechanical barrel vignetting normalized to the native sensor image circle
-    float crop_w = clamp(camera_state.sensor_crop_w_mm, 12.0, 90.0);
+    float crop_w = clamp(camera_state.sensor_crop_w_mm, 12.0, 180.0);
     float crop_h = clamp(camera_state.sensor_height_mm, 8.0, 80.0);
     float focal_mm = clamp(camera_state.focal_length_mm, 8.0, 400.0);
     float f_stop = clamp(camera_state.f_stop, 1.0, 22.0);
@@ -388,12 +379,14 @@ void main() {
     scene_color = scene_color * (1.0 - veil_mix) + fft_g.rgb + snell_flare + ambient_halo;
 
 #ifdef BLOOMY_FOG
-    float fog_transmittance = texture(colortex3, uv * taau_render_scale).x;
-    scene_color = mix(
-        wide_glare_rad,
-        scene_color,
-        pow(fog_transmittance, BLOOMY_FOG_INTENSITY)
-    );
+    if (veil_mix > 1e-4) {
+        float fog_transmittance = texture(colortex3, uv * taau_render_scale).x;
+        scene_color = mix(
+            wide_glare_rad,
+            scene_color,
+            pow(fog_transmittance, BLOOMY_FOG_INTENSITY)
+        );
+    }
 #endif
 #else
     vec3 bloom = get_bloom();

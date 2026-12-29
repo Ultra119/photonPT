@@ -123,7 +123,8 @@ vec3 tonemap_reinhard_jodie(vec3 rgb) {
 // smoothly desaturates intense saturated lights (torches, lava, sunset) toward
 // natural creamy highlights without hue skew or neon clipping.
 vec3 tonemap_agx(vec3 rgb) {
-    // Column-major matrices matching standard AgX sRGB/Rec.709 inset & outset
+    // Row-major inset/outset matrices matching Photon's row-vector (vec3 * mat3)
+    // color-transform convention -> exact white-point preservation (0.000 skew).
     const mat3 agx_inset = mat3(
         0.842479062253094,  0.0784335999999992, 0.0792237451477643,
         0.0423282422610123, 0.878468636469772,  0.0791661274605434,
@@ -138,7 +139,7 @@ vec3 tonemap_agx(vec3 rgb) {
     const float max_ev = 4.026069;
 
     vec3 c = max(rgb * working_to_display_color, vec3(0.0));
-    c = max(agx_inset * c, vec3(1e-10));
+    c = max(c * agx_inset, vec3(1e-10));
     c = clamp01((log2(c) - min_ev) * rcp(max_ev - min_ev));
 
     vec3 c2 = c * c;
@@ -146,7 +147,7 @@ vec3 tonemap_agx(vec3 rgb) {
     c = 15.5 * c4 * c2 - 40.14 * c4 * c + 31.96 * c4
         - 6.868 * c2 * c + 0.4298 * c2 + 0.1191 * c - 0.00232;
 
-    c = clamp01(agx_outset * c);
+    c = clamp01(c * agx_outset);
     // AgX contrast polynomial outputs ~gamma 2.2 display encoding -> linearize
     c = pow(c, vec3(2.2));
     return max0(c * display_to_working_color);

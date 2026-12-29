@@ -77,6 +77,7 @@ void main() {
     }
 
     // 3. Bit-reverse in LDS before Vertical Inverse FFT
+    memoryBarrierShared();
     barrier();
     {
         uint br = bitrev9(base + 0u);

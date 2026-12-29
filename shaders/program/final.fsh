@@ -201,12 +201,13 @@ vec3 cas_filter_uv(
     return display_eotf(sample_optical_linear(center_uv, k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, ca_str));
 #endif
 
-    // Fetch 3x3 neighborhood in display-encoded sRGB
+    // Fetch 3x3 unshifted neighborhood in display-encoded sRGB so CAS sharpening
+    // never clashes with Lateral CA shifts on R/B channels!
     vec3 a = display_eotf(sample_optical_linear(center_uv + vec2(-px.x, -px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
     vec3 b = display_eotf(sample_optical_linear(center_uv + vec2( 0.0,  -px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
     vec3 c = display_eotf(sample_optical_linear(center_uv + vec2( px.x, -px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
     vec3 d = display_eotf(sample_optical_linear(center_uv + vec2(-px.x,  0.0 ), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
-    vec3 e = display_eotf(sample_optical_linear(center_uv,                       k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, ca_str));
+    vec3 e = display_eotf(sample_optical_linear(center_uv,                       k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
     vec3 f = display_eotf(sample_optical_linear(center_uv + vec2( px.x,  0.0 ), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
     vec3 g = display_eotf(sample_optical_linear(center_uv + vec2(-px.x,  px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
     vec3 h = display_eotf(sample_optical_linear(center_uv + vec2( 0.0,   px.y), k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, 0.0));
@@ -223,75 +224,136 @@ vec3 cas_filter_uv(
     w *= -1.0 / mix(8.0, 5.0, sharpness);
 
     vec3 weight_sum = 1.0 + 4.0 * w;
-    return clamp01(((b + d + f + h) * w + e) / weight_sum);
+    vec3 cas_rgb = clamp01(((b + d + f + h) * w + e) / weight_sum);
+    if (ca_str <= 1e-4) {
+        return cas_rgb;
+    }
+    vec3 e_ca = display_eotf(sample_optical_linear(center_uv, k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, ca_str));
+    return clamp01(e_ca + (cas_rgb - e));
 }
 
-// Fast integer-hash Gaussian-like spatiotemporal noise (zero pattern, zero scratch)
-vec3 film_grain_noise(ivec2 texel, int frame) {
-    uvec3 p = uvec3(uint(texel.x), uint(texel.y), uint(frame & 1023));
-    uvec3 h1 = p * uvec3(1597334677u, 3812015801u, 2798796415u);
-    h1 ^= (h1.yzx >> 13u);
-    h1 *= 2246822519u;
-    h1 ^= (h1.zxy >> 16u);
+// PCG3D (Jarzynski & Olano, JCGT 2020): full 32-bit avalanche from (x, y, frame)
+// into all 3 output channels so luminance grain (n.x) animates cleanly every frame!
+uvec3 pcg3d_grain(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= (v >> 16u);
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
 
-    uvec3 h2 = (p + uvec3(37u, 91u, 17u)) * uvec3(3266489917u, 668265263u, 374761393u);
-    h2 ^= (h2.yzx >> 14u);
-    h2 *= 2246822519u;
-    h2 ^= (h2.zxy >> 16u);
+// Fast Gaussian-like spatiotemporal film grain (zero static pattern, zero scratch)
+vec3 film_grain_noise(ivec2 texel, int frame) {
+    uvec3 p = uvec3(uint(texel.x), uint(texel.y), uint(frame));
+    uvec3 h1 = pcg3d_grain(p);
+    uvec3 h2 = pcg3d_grain(p ^ uvec3(0x9e3779b9u, 0x85ebca6bu, 0xc2b2ae35u));
 
     // Triangular PDF in [-1, 1] approximates Gaussian photographic grain cleanly
-    vec3 u1 = vec3(h1) * (1.0 / 4294967295.0);
-    vec3 u2 = vec3(h2) * (1.0 / 4294967295.0);
+    vec3 u1 = vec3(h1 >> 8u) * (1.0 / 16777216.0);
+    vec3 u2 = vec3(h2 >> 8u) * (1.0 / 16777216.0);
     return (u1 + u2) - 1.0;
 }
 
 #if POSTFX_MODE == POSTFX_MODE_MOVIE
 // Physical ISO-coupled sensor & cinema film grain:
-//   - Base subtle organic stock texture at ISO 100
-//   - Scales physically with sqrt(ISO / 100) in dim scenes / high manual ISO
-//   - Signal-dependent midtone/shadow envelope (clean deep blacks & pure white)
-//   - Luminance-dominant with subtle color chroma noise emerging only > ISO 800
+//   - 35mm film stocks (halation > 0) keep subtle organic stock texture at ISO 100
+//   - Pure digital sensors (halation == 0, e.g. Smartphone) are clean at ISO 50-100
+//     and ramp dynamically with Auto-ISO in dim rooms, caves, and night
+//   - Universal Digital Sensor Degradation (eff_digital_degrade) adds authentic
+//     photo/video CMOS artifacts at elevated ISO: additive deep-shadow readout noise,
+//     coarse 2x2/3x3 Bayer/4:2:0 color chroma blotches, faint CMOS horizontal row
+//     banding, and realistic high-ISO dark-room black-level pedestal lift!
 vec3 apply_physical_film_grain(vec3 srgb, ivec2 texel) {
     float user_grain = clamp(camera_state.eff_film_grain, 0.0, 2.5);
-    if (user_grain <= 1e-4) {
+    float dig_deg = clamp(camera_state.eff_digital_degrade, 0.0, 2.5);
+    if (user_grain <= 1e-4 && dig_deg <= 1e-4) {
         return srgb;
     }
 
-    float iso_gain = clamp(camera_state.grain_scale, 0.0, 12.0);
     float iso = clamp(camera_state.iso, 50.0, 25600.0);
-
-    // Base subtle cinema grain (0.014 at ISO 100) + realistic high-ISO shot noise
-    float amp = user_grain * (0.014 + 0.011 * iso_gain);
-    vec3 n = film_grain_noise(texel, frameCounter);
-
-    // Luminance-dominant grain; chroma sensor noise appears organically at high ISO
-    float chroma_mix = clamp01((iso - 600.0) / 3600.0) * 0.42;
-    vec3 grain_vec = mix(vec3(n.x), n, chroma_mix);
-
-    // Photographic grain density peaks in shadows/midtones and rolls off cleanly
-    // at clipped white (1.0) and pure black (0.0)
+    // Perceptual log2 ISO ramp matches sRGB display space (0 @ ISO 100 -> 6 @ ISO 6400)
+    float iso_stops = log2(max(iso * 0.01, 1.0));
     float luma = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
-    float response = sqrt(clamp01(luma * 3.5 + 0.08)) * (1.0 - 0.75 * luma * luma);
+    vec3 out_rgb = srgb;
 
-    return clamp01(srgb + grain_vec * (amp * response));
+    // 1. Fine per-pixel ISO photon shot / film grain
+    if (user_grain > 1e-4) {
+        float film_stock_w = smoothstep(0.0, 0.15, clamp(camera_state.eff_halation, 0.0, 1.0));
+        float base_grain = mix(0.001, 0.015, film_stock_w);
+        float iso_slope = mix(0.0085, 0.0065, film_stock_w);
+        float amp = user_grain * (base_grain + iso_slope * iso_stops);
+        vec3 n = film_grain_noise(texel, frameCounter);
+
+        float chroma_start = mix(250.0, 600.0, film_stock_w);
+        float chroma_mix = clamp01((iso - chroma_start) / 2800.0) * mix(0.55, 0.38, film_stock_w);
+        vec3 grain_vec = mix(vec3(n.x), n, chroma_mix);
+
+        // Readable shadow grain with clean highlight roll-off
+        float shadow_floor = mix(0.28, 0.14, film_stock_w);
+        float response = sqrt(clamp01(luma * 2.8 + shadow_floor)) * (1.0 - 0.78 * luma * luma);
+        out_rgb += grain_vec * (amp * response);
+    }
+
+    // 2. Universal Digital Camera CMOS Degradation (clean at daylight ISO <= 180,
+    //    grows smoothly across ISO 400 -> 6400+ in dark rooms, caves & night!)
+    if (dig_deg > 1e-4 && iso > 150.0) {
+        float iso_hi = clamp01(log2(max(iso / 160.0, 1.0)) * rcp(5.3)); // 0 @ ISO 160 -> 1 @ ISO 6400
+        float dig_str = dig_deg * iso_hi;
+        float shadow_w = 1.0 - smoothstep(0.03, 0.55, luma);
+        float deep_shadow = 1.0 - smoothstep(0.00, 0.22, luma);
+
+        // (a) Fine 1x1 additive CMOS shadow readout noise (restrained -> zero strobing)
+        vec3 n_fine = film_grain_noise(texel + ivec2(17, 53), frameCounter);
+        float read_amp = dig_str * (0.007 + 0.019 * shadow_w);
+        vec3 read_noise = mix(vec3(n_fine.x), n_fine, 0.58) * read_amp;
+
+        // (b) Bayer/4:2:0 color chroma mottling with gentle ISP-like temporal smoothing
+        //     on coarse 4x4 blocks (eliminates 60 Hz whole-screen boiling in dark rooms!)
+        vec3 n_c2 = film_grain_noise(texel >> 1, frameCounter);
+        int slow_f = frameCounter >> 2;
+        float slow_t = float(frameCounter & 3) * 0.25;
+        vec3 n_c4 = mix(
+            film_grain_noise(texel >> 2, slow_f ^ 0x5a3c),
+            film_grain_noise(texel >> 2, (slow_f + 1) ^ 0x5a3c),
+            slow_t
+        );
+        vec3 blotch = 0.50 * n_c2 + 0.50 * n_c4;
+        float blotch_l = dot(blotch, vec3(0.2126, 0.7152, 0.0722));
+        vec3 chroma_blotch = (blotch - vec3(blotch_l)) * vec3(1.15, 0.85, 1.22);
+        float blotch_amp = dig_str * (0.010 + 0.028 * shadow_w);
+
+        // (c) Subtle dark-room CMOS black-level pedestal lift (slightly warm-magenta/gray
+        //     digital sensor floor instead of pure pitch #000000 at ISO 3200+)
+        vec3 pedestal = vec3(0.010, 0.009, 0.012) * (dig_str * iso_hi * deep_shadow);
+
+        out_rgb += pedestal + read_noise + chroma_blotch * blotch_amp;
+    }
+
+    return clamp01(out_rgb);
 }
 #endif
 
 // Fast direct texelFetch CAS path for Gameplay mode (zero distortion/CA overhead)
 vec3 cas_filter_fast(sampler2D tex_sampler, ivec2 texel, float sharpness) {
+    ivec2 max_p = max(textureSize(tex_sampler, 0) - 1, ivec2(0));
+    ivec2 c_tex = clamp(texel, ivec2(0), max_p);
 #ifndef CAS
-    return display_eotf(texelFetch(tex_sampler, texel, 0).rgb);
+    return display_eotf(texelFetch(tex_sampler, c_tex, 0).rgb);
 #endif
 
-    vec3 a = display_eotf(texelFetch(tex_sampler, texel + ivec2(-1, -1), 0).rgb);
-    vec3 b = display_eotf(texelFetch(tex_sampler, texel + ivec2( 0, -1), 0).rgb);
-    vec3 c = display_eotf(texelFetch(tex_sampler, texel + ivec2( 1, -1), 0).rgb);
-    vec3 d = display_eotf(texelFetch(tex_sampler, texel + ivec2(-1,  0), 0).rgb);
-    vec3 e = display_eotf(texelFetch(tex_sampler, texel,                 0).rgb);
-    vec3 f = display_eotf(texelFetch(tex_sampler, texel + ivec2( 1,  0), 0).rgb);
-    vec3 g = display_eotf(texelFetch(tex_sampler, texel + ivec2(-1,  1), 0).rgb);
-    vec3 h = display_eotf(texelFetch(tex_sampler, texel + ivec2( 0,  1), 0).rgb);
-    vec3 i = display_eotf(texelFetch(tex_sampler, texel + ivec2( 1,  1), 0).rgb);
+    vec3 a = display_eotf(texelFetch(tex_sampler, clamp(texel + ivec2(-1, -1), ivec2(0), max_p), 0).rgb);
+    vec3 b = display_eotf(texelFetch(tex_sampler, clamp(texel + ivec2( 0, -1), ivec2(0), max_p), 0).rgb);
+    vec3 c = display_eotf(texelFetch(tex_sampler, clamp(texel + ivec2( 1, -1), ivec2(0), max_p), 0).rgb);
+    vec3 d = display_eotf(texelFetch(tex_sampler, clamp(texel + ivec2(-1,  0), ivec2(0), max_p), 0).rgb);
+    vec3 e = display_eotf(texelFetch(tex_sampler, c_tex,                                          0).rgb);
+    vec3 f = display_eotf(texelFetch(tex_sampler, clamp(texel + ivec2( 1,  0), ivec2(0), max_p), 0).rgb);
+    vec3 g = display_eotf(texelFetch(tex_sampler, clamp(texel + ivec2(-1,  1), ivec2(0), max_p), 0).rgb);
+    vec3 h = display_eotf(texelFetch(tex_sampler, clamp(texel + ivec2( 0,  1), ivec2(0), max_p), 0).rgb);
+    vec3 i = display_eotf(texelFetch(tex_sampler, clamp(texel + ivec2( 1,  1), ivec2(0), max_p), 0).rgb);
 
     vec3 min_color = min_of(d, e, f, b, h);
     min_color += min_of(min_color, a, c, g, i);
@@ -342,7 +404,15 @@ void main() {
         }
     } else {
         vec2 d_uv = apply_optical_geometry(uv, k1, breath_scale, mumps_str, rs_dt, rot_vel);
-        fragment_color = display_eotf(catmull_rom_filter_fast_rgb(colortex0, d_uv, 0.6));
+        vec3 base_lin = catmull_rom_filter_fast_rgb(colortex0, d_uv, 0.6);
+        if (ca_str > 1e-4) {
+            vec2 d = d_uv - 0.5;
+            vec2 d_asp = vec2(d.x * aspectRatio, d.y);
+            vec2 shift = d * (dot(d_asp, d_asp) * ca_str * 0.0022);
+            base_lin.r = catmull_rom_filter_fast_rgb(colortex0, clamp01(d_uv + shift), 0.6).r;
+            base_lin.b = catmull_rom_filter_fast_rgb(colortex0, clamp01(d_uv - shift), 0.6).b;
+        }
+        fragment_color = display_eotf(base_lin);
     }
 
     fragment_color = apply_physical_film_grain(fragment_color, texel);

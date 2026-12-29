@@ -133,6 +133,48 @@ void main() {
     vec4 far_layer = textureLod(colortex13, far_origin + local_uv, 0.0);
     vec4 near_layer = textureLod(colortex13, near_origin + local_uv, 0.0);
 
+    float px_coc = 1.0 / float(max(act_res.y, 1));
+
+    // CoC-safe 3x3 tent post-filter on defocused Far layer (Jimenez SIGGRAPH 2014):
+    // combines 9 IGN-rotated prefiltered half-res neighborhoods (9x40 = 360 effective
+    // samples!) while tap.a == 0 on sharp/near pixels guarantees ZERO foreground bleed!
+    if (coc > 1.2 * px_coc) {
+        ivec2 hcenter = clamp(ivec2(uv_act * vec2(half_res)), ivec2(0), half_res - 1);
+        ivec2 hmax_c = half_res - 1;
+        vec3 f_sum = vec3(0.0);
+        float f_wsum = 0.0;
+        for (int dy = -1; dy <= 1; ++dy) {
+            float wy = (dy == 0) ? 2.0 : 1.0;
+            for (int dx = -1; dx <= 1; ++dx) {
+                float w_tent = wy * ((dx == 0) ? 2.0 : 1.0);
+                ivec2 hc = clamp(hcenter + ivec2(dx, dy), ivec2(0), hmax_c);
+                vec4 ft = texelFetch(colortex13, ivec2(half_max.x + hc.x, hc.y), 0);
+                float wt = w_tent * clamp01(ft.a);
+                f_sum += ft.rgb * wt;
+                f_wsum += wt;
+            }
+        }
+        if (f_wsum > 1e-4) {
+            float tent_mix = smoothstep(1.2 * px_coc, 3.5 * px_coc, coc);
+            far_layer.rgb = mix(far_layer.rgb, f_sum / f_wsum, tent_mix);
+            far_layer.a = max(far_layer.a, clamp01(f_wsum * 0.25));
+        }
+    }
+
+    // 4-tap bilinear tent (4x4 half-res footprint) on Near layer eliminates Vogel grain
+    if (near_layer.a > 1e-3 || coc < -0.5 * px_coc) {
+        vec2 duv_h = 0.55 * inv_full;
+        vec2 n_min = near_origin + sub_min;
+        vec2 n_max = near_origin + sub_size - sub_min;
+        vec2 n_uv = near_origin + local_uv;
+        vec4 n0 = textureLod(colortex13, clamp(n_uv + vec2(-duv_h.x, -duv_h.y), n_min, n_max), 0.0);
+        vec4 n1 = textureLod(colortex13, clamp(n_uv + vec2( duv_h.x, -duv_h.y), n_min, n_max), 0.0);
+        vec4 n2 = textureLod(colortex13, clamp(n_uv + vec2(-duv_h.x,  duv_h.y), n_min, n_max), 0.0);
+        vec4 n3 = textureLod(colortex13, clamp(n_uv + vec2( duv_h.x,  duv_h.y), n_min, n_max), 0.0);
+        vec4 near_tent = 0.25 * (n0 + n1 + n2 + n3);
+        near_layer = mix(near_layer, near_tent, 0.85);
+    }
+
     // Subtle wide-open optical MTF corner softness on in-focus detail
     vec3 sharp_opt = sharp;
 #if POSTFX_MODE == POSTFX_MODE_MOVIE
@@ -158,7 +200,6 @@ void main() {
 #endif
 
     // 1. Blend sharp in-focus image with Far-field polygonal bokeh
-    float px_coc = 1.0 / float(max(act_res.y, 1));
     float far_blend = smoothstep(0.45 * px_coc, 2.2 * px_coc, max0(coc)) * clamp01(far_layer.a);
     vec3 color = mix(sharp_opt, far_layer.rgb, far_blend);
 

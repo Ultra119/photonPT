@@ -148,6 +148,51 @@ vec3 eval_offscreen_veiling_glare(vec2 screen_uv, float exposure) {
     return min(max0(total), vec3(max_ev));
 }
 
+// Analytic front-cylinder horizontal anamorphic streak across active bright sources
+vec3 eval_anamorphic_streaks(vec2 screen_uv, float exposure) {
+    float anam = clamp(camera_state.anamorphic_ratio, 1.0, 2.0);
+    float ghost_str = clamp(camera_state.eff_lens_ghosts, 0.0, 2.5);
+    if (anam <= 1.05 || ghost_str <= 1e-4) {
+        return vec3(0.0);
+    }
+
+    float anam_w = clamp01((anam - 1.0) * 1.15);
+    float f_stop = clamp(camera_state.f_stop, 1.2, 16.0);
+    float wide_open = 1.0 - smoothstep(1.4, 8.0, f_stop);
+    float warmth = clamp(camera_state.eff_coating_warmth, -1.0, 1.0);
+    vec3 streak_col = (warmth <= 0.0)
+        ? mix(vec3(0.75, 0.95, 1.25), vec3(0.32, 0.72, 1.55), -warmth)
+        : mix(vec3(0.75, 0.95, 1.25), vec3(1.35, 0.96, 0.58), warmth);
+
+    vec3 total = vec3(0.0);
+    for (int s = 0; s < FLARE_MAX_SOURCES; ++s) {
+        vec4 dv = lens_flare.src_dir_vis[s];
+        if (dv.w <= 1e-4 || dv.z >= -0.20) {
+            continue;
+        }
+        vec2 duv = screen_uv - dv.xy;
+        float ay = abs(duv.y);
+        if (ay > 0.14) {
+            continue;
+        }
+        float ax = abs(duv.x);
+
+        // Sleek core filament + soft horizontal cylinder bloom wings
+        float core_y = exp(-sqr(ay / (0.0045 + 0.0035 * wide_open)));
+        float halo_y = exp(-sqr(ay / (0.022 + 0.016 * wide_open)));
+        float core_x = exp(-ax * 2.45) * (1.0 / (1.0 + ax * 4.5));
+        float halo_x = exp(-ax * 1.55) * (1.0 / (1.0 + ax * 2.2));
+        float profile = 0.72 * core_y * core_x + 0.28 * halo_y * halo_x;
+
+        vec3 src_rad = max0(lens_flare.src_rgb_ang[s].rgb);
+        float src_gain = (s < 2) ? 0.042 : 0.065;
+        total += src_rad * (dv.w * profile * src_gain);
+    }
+
+    float max_ev = 2.4 / max(exposure, 0.05);
+    return min(max0(total * streak_col * (anam_w * ghost_str)), vec3(max_ev));
+}
+
 void main() {
     uint lid = gl_LocalInvocationIndex;
     ivec2 full_res = imageSize(colorimg7);
@@ -224,7 +269,10 @@ void main() {
     // 2. Add physical Off-Screen Sun/Moon Veiling Glare + front-element dust glow
     vec3 offscreen = eval_offscreen_veiling_glare(screen_uv, exposure);
 
-    vec3 out_rgb = min(max0(ghost_sum + offscreen), vec3(60000.0));
+    // 3. Add analytic front-cylinder horizontal anamorphic streaks (anamorphic > 1.05)
+    vec3 streaks = eval_anamorphic_streaks(screen_uv, exposure);
+
+    vec3 out_rgb = min(max0(ghost_sum + offscreen + streaks), vec3(60000.0));
     if (any(isnan(out_rgb)) || any(isinf(out_rgb))) {
         out_rgb = vec3(0.0);
     }

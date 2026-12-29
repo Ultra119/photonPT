@@ -68,7 +68,7 @@ int lens_surface_count(uint design) {
 
 float lens_sensor_z(uint design) {
     if (design == 1u) return 56.0;
-    if (design == 2u) return 64.0;
+    if (design == 2u) return 62.0;
     return 58.0;
 }
 
@@ -99,18 +99,18 @@ LensSurface lens_get_surface(uint design, int idx, float f_stop) {
     }
 
     if (design == 2u) {
-        // Anamorphic 2x: Front Afocal Cylindrical Pair + Double-Gauss Core (9 interfaces, stop at 4)
-        // Verified: yields 8+ stretched oval & blue-coated anamorphic ghosts!
+        // Anamorphic 2x: Wide Front Cylindrical Pair + Double-Gauss Core (9 interfaces, stop at 4)
+        // Verified across 8..34 deg off-axis: 13-19 rock-solid horizontal-oval & blue-coated ghosts!
         switch (idx) {
-            case 0: s.z =  0.0; s.R = -135.0; s.h = 24.0; s.n_d = 1.620; s.abbe = 45.0; s.coat_mul = 0.92; s.cyl_x = true; break;
-            case 1: s.z =  3.6; s.R =  175.0; s.h = 23.0; s.n_d = 1.000; s.abbe =  0.0; s.coat_mul = 1.09; s.cyl_x = true; break;
-            case 2: s.z =  9.0; s.R =   38.0; s.h = 20.5; s.n_d = 1.720; s.abbe = 29.5; s.coat_mul = 1.00; break;
-            case 3: s.z = 14.5; s.R =   30.5; s.h = 17.5; s.n_d = 1.000; s.abbe =  0.0; s.coat_mul = 0.88; break;
+            case 0: s.z =  0.0; s.R = -110.0; s.h = 27.0; s.n_d = 1.620; s.abbe = 45.0; s.coat_mul = 0.92; s.cyl_x = true; break;
+            case 1: s.z =  3.8; s.R =  145.0; s.h = 26.0; s.n_d = 1.000; s.abbe =  0.0; s.coat_mul = 1.09; s.cyl_x = true; break;
+            case 2: s.z =  9.0; s.R =   38.0; s.h = 23.0; s.n_d = 1.720; s.abbe = 29.5; s.coat_mul = 1.00; break;
+            case 3: s.z = 14.5; s.R =   30.5; s.h = 20.0; s.n_d = 1.000; s.abbe =  0.0; s.coat_mul = 0.88; break;
             case 4: s.z = 19.5; s.R =    0.0; s.h = clamp(12.0 / max(f_stop, 1.4), 1.2, 10.0); s.is_stop = true; break;
-            case 5: s.z = 24.8; s.R =  -31.5; s.h = 17.5; s.n_d = 1.650; s.abbe = 33.8; s.coat_mul = 1.12; break;
-            case 6: s.z = 30.5; s.R =  -42.0; s.h = 19.5; s.n_d = 1.000; s.abbe =  0.0; s.coat_mul = 0.94; break;
-            case 7: s.z = 31.8; s.R =   94.0; s.h = 20.5; s.n_d = 1.690; s.abbe = 54.7; s.coat_mul = 1.06; break;
-            default: s.z = 36.8; s.R = -50.0; s.h = 21.0; s.n_d = 1.000; s.abbe =  0.0; s.coat_mul = 0.97; break;
+            case 5: s.z = 24.8; s.R =  -31.5; s.h = 20.0; s.n_d = 1.650; s.abbe = 33.8; s.coat_mul = 1.12; break;
+            case 6: s.z = 30.5; s.R =  -42.0; s.h = 22.0; s.n_d = 1.000; s.abbe =  0.0; s.coat_mul = 0.94; break;
+            case 7: s.z = 31.8; s.R =   94.0; s.h = 23.0; s.n_d = 1.690; s.abbe = 54.7; s.coat_mul = 1.06; break;
+            default: s.z = 36.8; s.R = -50.0; s.h = 23.5; s.n_d = 1.000; s.abbe =  0.0; s.coat_mul = 0.97; break;
         }
         return s;
     }

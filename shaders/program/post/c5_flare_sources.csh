@@ -15,7 +15,9 @@
     2. All 3 dimensions: stratified scan of colortex5 restricted strictly to
        NON-SKY world geometry (depth < 1.0 - 1e-5: torches, lanterns, lava,
        water glints — NEVER sky gaps through leaves!) using energy-weighted
-       centroids so on-screen lamp ghosts track smoothly without grid jumping!
+       centroids + rotation-predicted nearest-neighbor tracking & smooth
+       FPS-independent fade-in/fade-out across frames so torch/lantern ghosts
+       breathe organically around corners and through caves!
 
 --------------------------------------------------------------------------------
 */
@@ -46,7 +48,10 @@ uniform float biome_cave;
 uniform int isEyeInWater;
 #endif
 
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferPreviousModelView;
 uniform mat4 gbufferProjection;
+uniform mat4 gbufferPreviousProjection;
 uniform float aspectRatio;
 uniform float frameTime;
 
@@ -59,52 +64,62 @@ uniform float frameTime;
 #define LENS_FLARE_RW
 #include "/include/post_processing/lens_flare_common.glsl"
 
-shared vec4  s_cand_uv_luma[256]; // (centroid_u, centroid_v, peak_ev, valid_flag)
+shared vec4  s_cand_uv_luma[256]; // (centroid_u, centroid_v, score_ev, valid_flag)
 shared vec3  s_cand_rgb[256];
 shared float s_red_val[256];
 shared uint  s_red_idx[256];
+shared uint  s_bfs_q[256];        // 8-connected cluster flood-fill queue (1 KB LDS, 0 B scratch)
+
+// Compact LDS state for temporal tracking of the 6 world light slots (2..7)
+// Stored in shared memory -> ZERO OpVariable Function arrays / 0 B scratch on RADV!
+shared vec4  s_prev_dv[6];
+shared vec4  s_prev_ra[6];
+shared vec2  s_prev_pred[6];
+shared vec4  s_new_dv[6];
+shared vec4  s_new_ra[6];
+shared uint  s_prev_matched[6];
+shared uint  s_cand_matched[6];
+
+// Reconstruct normalized view-space ray direction & off-axis angle from screen UV
+vec4 flare_view_dir_and_angle(vec2 screen_uv) {
+    vec2 ndc = screen_uv * 2.0 - 1.0;
+    vec3 vdir = normalize(vec3(
+        ndc.x / max(gbufferProjection[0][0], 0.1),
+        ndc.y / max(gbufferProjection[1][1], 0.1),
+        -1.0
+    ));
+    float off_axis = acos(clamp(-vdir.z, 0.0, 1.0));
+    return vec4(vdir, off_axis);
+}
 
 #if defined WORLD_OVERWORLD
-// Exact 13-tap disc sky-fraction test against depthtex0 around on-screen Sun/Moon.
-// Resolves every leaf, bamboo stalk, and trunk edge cleanly at full depth precision!
+// Exact 25-tap Vogel solar-disc sky-fraction test against depthtex0 around on-screen
+// Sun/Moon. Measures true visible disc area fraction [0..1] so a tiny leaf pinhole
+// produces proportionally faint flare flux (~4%) instead of full-Sun intensity!
 float eval_screen_sky_fraction(vec2 src_uv) {
     vec2 asp_inv = vec2(rcp(max(aspectRatio, 0.25)), 1.0);
-    // ~0.9 deg effective disc radius matches solar disc + tight limb aperture
-    float r_inner = 0.0055;
-    float r_outer = 0.0125;
+    // ~0.75 deg effective solar disc radius
+    const float r_disc = 0.0115;
+    const int N_TAPS = 25;
+    const float golden_angle = 2.39996323;
 
     float open_w = 0.0;
     float w_sum = 0.0;
 
-    // Center tap (weight 2.0)
-    vec2 tc = clamp(src_uv, vec2(0.001), vec2(0.999)) * taau_render_scale;
-    float d0 = textureLod(depthtex0, tc, 0.0).x;
-    open_w += 2.0 * step(1.0 - 1e-5, d0);
-    w_sum += 2.0;
-
-    // 4 inner ring taps
-    for (int i = 0; i < 4; ++i) {
-        float ang = float(i) * (0.5 * pi) + 0.3927;
-        vec2 u = src_uv + vec2(cos(ang), sin(ang)) * (r_inner * asp_inv);
+    for (int i = 0; i < N_TAPS; ++i) {
+        float r_n = sqrt((float(i) + 0.5) * (1.0 / float(N_TAPS)));
+        float ang = float(i) * golden_angle;
+        vec2 u = src_uv + vec2(cos(ang), sin(ang)) * (r_n * r_disc * asp_inv);
         if (all(greaterThanEqual(u, vec2(0.001))) && all(lessThanEqual(u, vec2(0.999)))) {
+            // Limb-darkened solar disc weighting (center brightest, edge softer)
+            float w = 1.0 - 0.35 * r_n * r_n;
             float d = textureLod(depthtex0, u * taau_render_scale, 0.0).x;
-            open_w += 1.25 * step(1.0 - 1e-5, d);
-            w_sum += 1.25;
+            open_w += w * step(1.0 - 1e-5, d);
+            w_sum += w;
         }
     }
 
-    // 8 outer ring taps
-    for (int i = 0; i < 8; ++i) {
-        float ang = float(i) * (0.25 * pi);
-        vec2 u = src_uv + vec2(cos(ang), sin(ang)) * (r_outer * asp_inv);
-        if (all(greaterThanEqual(u, vec2(0.001))) && all(lessThanEqual(u, vec2(0.999)))) {
-            float d = textureLod(depthtex0, u * taau_render_scale, 0.0).x;
-            open_w += 0.75 * step(1.0 - 1e-5, d);
-            w_sum += 0.75;
-        }
-    }
-
-    return open_w / max(w_sum, 1.0);
+    return open_w / max(w_sum, 1e-4);
 }
 
 // Single tight voxel raymarch (step 0.55..1.35 blocks) so thin trunks & canopies don't get skipped.
@@ -184,7 +199,12 @@ void publish_celestial_source(
     vec2 screen_uv = (clip.xy * inv_w) * 0.5 + 0.5;
     float off_axis = acos(clamp(-view_dir.z, 0.0, 1.0));
 
-    float hood_vis = 1.0 - smoothstep(0.68, 1.02, off_axis);
+    // Lens hood only attenuates AFTER the celestial source leaves the viewport
+    // (never clips on-screen corner Sun/Moon at wide 70-100 deg Minecraft FOV!)
+    vec2 clamped_uv = clamp(screen_uv, vec2(0.0), vec2(1.0));
+    float outside_uv = length((screen_uv - clamped_uv) * vec2(max(aspectRatio, 0.25), 1.0));
+    float hood_vis = (1.0 - smoothstep(0.08, 0.65, outside_uv))
+                   * (1.0 - smoothstep(1.12, 1.42, off_axis));
     if (hood_vis <= 1e-4) {
         lens_flare.src_dir_vis[slot] = vec4(screen_uv, view_dir.z, 0.0);
         lens_flare.src_rgb_ang[slot] = vec4(0.0, 0.0, 0.0, off_axis);
@@ -231,9 +251,28 @@ void main() {
     float exposure = camera_get_exposure();
     float dt = clamp(frameTime, 0.0, 0.25);
 
+    // Precompute celestial screen UVs so the world-light scanner strictly excludes
+    // the Sun/Moon halo & DoF-bled foliage rims right around the Sun (eliminates
+    // duplicate jumping flare chains when flying under leaves!).
+    vec2 asp_vec = vec2(max(aspectRatio, 0.25), 1.0);
+    vec2 asp_inv = vec2(rcp(asp_vec.x), 1.0);
+    vec2 sun_excl_uv = vec2(-10.0);
+    vec2 moon_excl_uv = vec2(-10.0);
+#if defined WORLD_OVERWORLD
+    if (sun_dir.y > -0.05 && view_sun_dir.z < -0.15) {
+        vec4 sclip = gbufferProjection * vec4(normalize(view_sun_dir), 0.0);
+        sun_excl_uv = (sclip.xy / max(abs(sclip.w), 1e-4)) * 0.5 + 0.5;
+    }
+    if (moon_dir.y > -0.05 && view_moon_dir.z < -0.15) {
+        vec4 mclip = gbufferProjection * vec4(normalize(view_moon_dir), 0.0);
+        moon_excl_uv = (mclip.xy / max(abs(mclip.w), 1e-4)) * 0.5 + 0.5;
+    }
+#endif
+
     // 1. Stratified 16x16 grid scan of colortex5 -> find compact NON-SKY HDR emitters
-    //    (torches, lanterns, lava, water glints — NEVER sky holes through leaves!)
-    //    Uses energy-weighted centroid inside the cell to prevent 30px grid jumping!
+    //    (torches, lanterns, lava — NEVER sky holes or DoF-bled backlit leaves!).
+    //    Uses flux-weighted area integration + energy-weighted centroid so tiny
+    //    1-pixel glints stay faint and never match full-Sun flare intensity!
     int gx = int(lid & 15u);
     int gy = int(lid >> 4u);
     vec2 cell_size = vec2(1.0 / 16.0);
@@ -243,48 +282,84 @@ void main() {
     vec3  best_rgb = vec3(0.0);
     vec2  centroid_sum = vec2(0.0);
     float centroid_w = 0.0;
-    float sum_ev = 0.0;
-    int   world_taps = 0;
+    int   bright_taps = 0;
+    const float ev_thresh = 8.0;
 
     for (int sy = 0; sy < 4; ++sy) {
         for (int sx = 0; sx < 4; ++sx) {
             vec2 tap_uv = cell_min + (vec2(float(sx) + 0.5, float(sy) + 0.5) * 0.25) * cell_size;
+
+            // Exclude angular halo around Sun (radius ~0.18) and Moon (radius ~0.09)
+            if (length((tap_uv - sun_excl_uv) * asp_vec) < 0.18
+                || length((tap_uv - moon_excl_uv) * asp_vec) < 0.09) {
+                continue;
+            }
+
             // Strictly reject sky pixels (Sun & Moon are handled analytically in slots 0 & 1!)
             float d = textureLod(depthtex0, tap_uv * taau_render_scale, 0.0).x;
             if (d >= 1.0 - 1e-5) {
                 continue;
             }
-            world_taps++;
             vec3 c = max0(textureLod(colortex5, tap_uv, 0.0).rgb);
             if (any(isnan(c)) || any(isinf(c))) {
                 c = vec3(0.0);
             }
             float ev = dot(c, luminance_weights_rec2020) * exposure;
-            sum_ev += ev;
-            if (ev > 4.2) {
-                float w = ev - 4.2;
+
+            if (ev > ev_thresh) {
+                // Reject backlit foliage silhouettes / DoF-bled bright daytime sky edges:
+                // if an adjacent pixel within +/-0.010 UV is bright sky (> 1.4 EV), this
+                // tap is sky glow bleeding onto a leaf edge, NOT a true world light!
+                // (Real torches/lanterns against dark night sky < 1.4 EV pass cleanly!)
+                bool sky_bleed = false;
+                const float r_chk = 0.010;
+                for (int nb = 0; nb < 4; ++nb) {
+                    vec2 off = (nb == 0) ? vec2(r_chk, 0.0)
+                             : (nb == 1) ? vec2(-r_chk, 0.0)
+                             : (nb == 2) ? vec2(0.0, r_chk)
+                                         : vec2(0.0, -r_chk);
+                    vec2 nuv = clamp(tap_uv + off * asp_inv, vec2(0.001), vec2(0.999));
+                    float nd = textureLod(depthtex0, nuv * taau_render_scale, 0.0).x;
+                    if (nd >= 1.0 - 1e-5) {
+                        vec3 nc = max0(textureLod(colortex5, nuv, 0.0).rgb);
+                        if (dot(nc, luminance_weights_rec2020) * exposure > 1.4) {
+                            sky_bleed = true;
+                            break;
+                        }
+                    }
+                }
+                if (sky_bleed) {
+                    continue;
+                }
+
+                float w = ev - ev_thresh;
                 centroid_sum += tap_uv * w;
                 centroid_w += w;
-            }
-            if (ev > best_ev) {
-                best_ev = ev;
-                best_rgb = c;
+                bright_taps++;
+                if (ev > best_ev) {
+                    best_ev = ev;
+                    best_rgb = c;
+                }
             }
         }
     }
 
-    float mean_ev = (world_taps > 0) ? (sum_ev / float(world_taps)) : 0.0;
     vec2 centroid_uv = (centroid_w > 1e-4) ? (centroid_sum / centroid_w) : (cell_min + 0.5 * cell_size);
-    float valid = (centroid_w > 1e-4 && best_ev > 4.8 && best_ev > mean_ev * 1.55) ? 1.0 : 0.0;
+    // Flux-proportional effective score: scales smoothly with visible bright area
+    // (1 tiny bright tap gets ~0.35x weight vs a solid multi-tap emitter cluster!)
+    // Keep uniform interior cells valid so 8-connected BFS merges extended
+    // non-point emitters (End Rods, glowstone, lava) into ONE unified cluster!
+    float area_frac = clamp01(float(bright_taps) * (1.0 / 4.0));
+    float score_ev = best_ev * (0.35 + 0.65 * area_frac);
+    float valid = (bright_taps > 0 && best_ev > ev_thresh) ? 1.0 : 0.0;
 
     if (best_ev > 24.0) {
         float capped_ev = 24.0 + 6.0 * log2(best_ev / 24.0);
         best_rgb *= capped_ev / max(best_ev, 1e-4);
-        best_ev = capped_ev;
     }
 
-    s_cand_uv_luma[lid] = vec4(centroid_uv, best_ev, valid);
-    s_cand_rgb[lid] = best_rgb;
+    s_cand_uv_luma[lid] = vec4(centroid_uv, score_ev, valid);
+    s_cand_rgb[lid] = best_rgb * (0.35 + 0.65 * area_frac);
 
     // Thread 0 publishes Sun (slot 0) and Moon (slot 1)
     if (lid == 0u) {
@@ -321,11 +396,55 @@ void main() {
 #endif
     }
 
+    // Snapshot previous frame's 6 tracked world-light slots (2..7) and project
+    // each active light through the inter-frame camera rotation for robust matching
+    if (lid < 6u) {
+        vec4 pdv = lens_flare.src_dir_vis[2u + lid];
+        vec4 pra = lens_flare.src_rgb_ang[2u + lid];
+        if (any(isnan(pdv)) || any(isinf(pdv)) || any(isnan(pra)) || any(isinf(pra)) || pdv.w <= 1e-4) {
+            pdv = vec4(0.5, 0.5, 1.0, 0.0);
+            pra = vec4(0.0);
+        } else {
+            pdv.w = clamp01(pdv.w);
+            pra.rgb = max0(pra.rgb);
+        }
+
+        vec2 pred_uv = pdv.xy;
+        if (pdv.w > 1e-4) {
+            vec2 p_ndc = pdv.xy * 2.0 - 1.0;
+            vec3 p_vdir = normalize(vec3(
+                p_ndc.x / max(gbufferPreviousProjection[0][0], 0.1),
+                p_ndc.y / max(gbufferPreviousProjection[1][1], 0.1),
+                -1.0
+            ));
+            vec3 c_vdir = mat3(gbufferModelView)
+                * (transpose(mat3(gbufferPreviousModelView)) * p_vdir);
+            if (c_vdir.z < -0.15) {
+                vec4 c_clip = gbufferProjection * vec4(c_vdir, 0.0);
+                pred_uv = (c_clip.xy / max(abs(c_clip.w), 1e-4)) * 0.5 + 0.5;
+            } else {
+                pred_uv = vec2(-2.0, -2.0);
+            }
+        }
+
+        s_prev_dv[lid] = pdv;
+        s_prev_ra[lid] = pra;
+        s_prev_pred[lid] = pred_uv;
+        s_new_dv[lid] = vec4(0.5, 0.5, 1.0, 0.0);
+        s_new_ra[lid] = vec4(0.0);
+        s_prev_matched[lid] = 0u;
+        s_cand_matched[lid] = 0u;
+    }
+
     memoryBarrierShared();
     barrier();
 
-    // Parallel 256-thread LDS tree argmax to pick Top-6 distinct on-screen world lights
-    for (int k = 2; k < FLARE_MAX_SOURCES; ++k) {
+    // Parallel 256-thread LDS tree argmax + 8-connected cluster flood-fill:
+    // merges any extended non-point light (End Rod, glowstone wall, lava pool)
+    // into ONE unified centroid (ZERO duplicate flare chains!) and smoothly
+    // attenuates oversized area sources whose crisp point ghosts physically wash out.
+    int found_cnt = 0;
+    for (int iter = 0; iter < 8; ++iter) {
         vec4 cand = s_cand_uv_luma[lid];
         s_red_val[lid] = (cand.w > 0.5) ? cand.z : -1.0;
         s_red_idx[lid] = lid;
@@ -347,40 +466,175 @@ void main() {
         if (lid == 0u) {
             float best_score = s_red_val[0];
             uint best_i = s_red_idx[0];
-            if (best_score > 4.8) {
-                vec4 chosen = s_cand_uv_luma[best_i];
-                vec3 chosen_rgb = s_cand_rgb[best_i];
+            if (best_score > 6.0 && found_cnt < 6) {
+                // 8-connected BFS across all bright cells belonging to this light object
+                uint q_head = 0u;
+                uint q_tail = 0u;
+                s_bfs_q[q_tail++] = best_i;
+                s_cand_uv_luma[best_i].w = 0.0;
 
-                vec2 ndc = chosen.xy * 2.0 - 1.0;
-                vec3 vdir = normalize(vec3(
-                    ndc.x / max(gbufferProjection[0][0], 0.1),
-                    ndc.y / max(gbufferProjection[1][1], 0.1),
-                    -1.0
-                ));
-                float off_axis = acos(clamp(-vdir.z, 0.0, 1.0));
-                float vis = smoothstep(4.8, 10.0, chosen.z);
+                vec2  cl_uv_sum = vec2(0.0);
+                vec3  cl_rgb_sum = vec3(0.0);
+                float cl_w_sum = 0.0;
+                float cl_peak = 0.0;
+                vec2  cl_min_uv = vec2(2.0);
+                vec2  cl_max_uv = vec2(-1.0);
+                int   cl_cells = 0;
 
-                lens_flare.src_dir_vis[k] = vec4(chosen.xy, vdir.z, vis);
-                lens_flare.src_rgb_ang[k] = vec4(chosen_rgb * 0.40, off_axis);
+                while (q_head < q_tail) {
+                    uint cur = s_bfs_q[q_head++];
+                    vec4 cdata = s_cand_uv_luma[cur];
+                    vec3 crgb = s_cand_rgb[cur];
+                    float cw = max(cdata.z, 0.1);
 
-                // Suppress 3x3 cell neighborhood so all 6 sources are distinct lights
-                int cx = int(best_i & 15u);
-                int cy = int(best_i >> 4u);
-                for (int dy = -1; dy <= 1; ++dy) {
-                    int ny = cy + dy;
-                    if (ny < 0 || ny >= 16) continue;
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        int nx = cx + dx;
-                        if (nx < 0 || nx >= 16) continue;
-                        s_cand_uv_luma[ny * 16 + nx].w = 0.0;
+                    cl_uv_sum += cdata.xy * cw;
+                    cl_rgb_sum += crgb * cw;
+                    cl_w_sum += cw;
+                    cl_peak = max(cl_peak, cdata.z);
+                    cl_min_uv = min(cl_min_uv, cdata.xy);
+                    cl_max_uv = max(cl_max_uv, cdata.xy);
+                    cl_cells++;
+
+                    int ux = int(cur & 15u);
+                    int uy = int(cur >> 4u);
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        int ny = uy + dy;
+                        if (ny < 0 || ny >= 16) continue;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            int nx = ux + dx;
+                            if (nx < 0 || nx >= 16) continue;
+                            uint ni = uint(ny * 16 + nx);
+                            if (s_cand_uv_luma[ni].w > 0.5 && q_tail < 256u) {
+                                s_cand_uv_luma[ni].w = 0.0;
+                                s_bfs_q[q_tail++] = ni;
+                            }
+                        }
                     }
                 }
-            } else {
-                lens_flare.src_dir_vis[k] = vec4(0.5, 0.5, 1.0, 0.0);
-                lens_flare.src_rgb_ang[k] = vec4(0.0);
+
+                // Measure angular extent of the connected light object
+                vec2 cl_uv = cl_uv_sum / max(cl_w_sum, 1e-4);
+                vec3 cl_rgb = cl_rgb_sum / max(cl_w_sum, 1e-4);
+                float extent = length((cl_max_uv - cl_min_uv) * asp_vec);
+                float ext_fade = 1.0 - smoothstep(0.08, 0.38, extent);
+                float cell_fade = 1.0 - smoothstep(3.0, 14.0, float(cl_cells));
+                float compactness = ext_fade * cell_fade;
+
+                if (compactness > 0.03) {
+                    // Real radiometric hierarchy: non-solar lights (lamps, End Rods,
+                    // water glints) are orders of magnitude dimmer than the Sun!
+                    // In bright daylight (EV100 >= 10) they are barely a whisper;
+                    // in dark caves/night (EV100 <= 6) they produce delicate ghosts.
+                    float lowlight_w = mix(0.05, 0.75, smoothstep(10.0, 6.0, camera_state.ev100));
+                    vec4 va = flare_view_dir_and_angle(cl_uv);
+                    float vis = smoothstep(7.5, 24.0, cl_peak) * compactness * lowlight_w;
+                    if (vis > 0.012) {
+                        s_new_dv[found_cnt] = vec4(cl_uv, va.z, vis);
+                        s_new_ra[found_cnt] = vec4(cl_rgb * 0.085, va.w);
+                        found_cnt++;
+                    }
+                }
             }
         }
         memoryBarrierShared();
         barrier();
+    }
+
+    // Temporal nearest-neighbor association + smooth fade-in / fade-out for slots 2..7
+    if (lid == 0u) {
+        float asp = max(aspectRatio, 0.25);
+        float dt_safe = clamp(frameTime, 0.001, 0.25);
+        float pos_keep = exp(-38.0 * dt_safe);     // ~26ms micro-damping kills centroid jitter
+        float fade_in_keep = exp(-14.0 * dt_safe); // ~70ms organic corner emergence
+        float fade_out_keep = exp(-12.0 * dt_safe);// ~83ms smooth occlusion decay
+        float col_keep = exp(-16.0 * dt_safe);     // Smooth torch/flame brightness tracking
+        const float max_match_dist = 0.18;
+
+        // Pass 1: Globally optimal greedy nearest-neighbor matching (max 6 pairs)
+        for (int iter = 0; iter < 6; ++iter) {
+            int best_p = -1;
+            int best_c = -1;
+            float best_d = max_match_dist;
+
+            for (int p = 0; p < 6; ++p) {
+                if (s_prev_matched[p] != 0u || s_prev_dv[p].w <= 1e-4) continue;
+                vec2 p_uv = s_prev_pred[p];
+                if (any(lessThan(p_uv, vec2(-0.25))) || any(greaterThan(p_uv, vec2(1.25)))) continue;
+
+                for (int c = 0; c < 6; ++c) {
+                    if (s_cand_matched[c] != 0u || s_new_dv[c].w <= 1e-4) continue;
+                    vec2 diff = (s_new_dv[c].xy - p_uv) * vec2(asp, 1.0);
+                    float d = length(diff);
+                    if (d < best_d) {
+                        best_d = d;
+                        best_p = p;
+                        best_c = c;
+                    }
+                }
+            }
+
+            if (best_p < 0) {
+                break;
+            }
+
+            vec2 uv_s = mix(s_new_dv[best_c].xy, s_prev_pred[best_p], pos_keep);
+            vec4 va_s = flare_view_dir_and_angle(uv_s);
+            float prev_v = s_prev_dv[best_p].w;
+            float cand_v = s_new_dv[best_c].w;
+            float v_keep = (cand_v >= prev_v) ? fade_in_keep : fade_out_keep;
+            float vis_s = mix(cand_v, prev_v, v_keep);
+            vec3 rgb_s = mix(s_new_ra[best_c].rgb, s_prev_ra[best_p].rgb, col_keep);
+
+            s_prev_dv[best_p] = vec4(uv_s, va_s.z, vis_s);
+            s_prev_ra[best_p] = vec4(rgb_s, va_s.w);
+            s_prev_matched[best_p] = 1u;
+            s_cand_matched[best_c] = 1u;
+        }
+
+        // Pass 2: Smoothly fade out unmatched previous lamps at their rotation-predicted UV
+        for (int p = 0; p < 6; ++p) {
+            if (s_prev_matched[p] != 0u) continue;
+            float prev_v = s_prev_dv[p].w;
+            vec2 p_uv = s_prev_pred[p];
+            float decayed_v = prev_v * fade_out_keep;
+            bool near_frame = all(greaterThan(p_uv, vec2(-0.15))) && all(lessThan(p_uv, vec2(1.15)));
+            if (decayed_v >= 0.005 && near_frame) {
+                vec4 va_p = flare_view_dir_and_angle(p_uv);
+                s_prev_dv[p] = vec4(p_uv, va_p.z, decayed_v);
+                s_prev_ra[p].w = va_p.w;
+            } else {
+                s_prev_dv[p] = vec4(0.5, 0.5, 1.0, 0.0);
+                s_prev_ra[p] = vec4(0.0);
+            }
+        }
+
+        // Pass 3: Smoothly fade in newly discovered lamps into free (or weakest fading) slots
+        for (int c = 0; c < 6; ++c) {
+            if (s_cand_matched[c] != 0u || s_new_dv[c].w <= 1e-4) continue;
+            int target = -1;
+            float weakest_v = s_new_dv[c].w * 0.5;
+            for (int p = 0; p < 6; ++p) {
+                if (s_prev_dv[p].w <= 1e-4) {
+                    target = p;
+                    break;
+                }
+                if (s_prev_matched[p] == 0u && s_prev_dv[p].w < weakest_v) {
+                    weakest_v = s_prev_dv[p].w;
+                    target = p;
+                }
+            }
+            if (target >= 0) {
+                float start_v = s_new_dv[c].w * (1.0 - fade_in_keep);
+                s_prev_dv[target] = vec4(s_new_dv[c].xyz, start_v);
+                s_prev_ra[target] = s_new_ra[c];
+                s_prev_matched[target] = 1u;
+            }
+        }
+
+        // Publish updated tracked slots 2..7 to LensFlareBuffer
+        for (int p = 0; p < 6; ++p) {
+            lens_flare.src_dir_vis[2 + p] = s_prev_dv[p];
+            lens_flare.src_rgb_ang[2 + p] = s_prev_ra[p];
+        }
     }
 }

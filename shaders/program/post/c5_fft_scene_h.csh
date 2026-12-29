@@ -16,6 +16,12 @@ layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 const ivec3 workGroups = ivec3(1, 512, 1);
 
 uniform sampler2D colortex5; // TAA-resolved HDR scene color
+#if defined WORLD_OVERWORLD
+uniform vec3 sun_dir;
+uniform vec3 view_sun_dir;
+uniform mat4 gbufferProjection;
+#endif
+uniform float aspectRatio;
 
 #include "/include/utility/color.glsl"
 #include "/include/post_processing/camera_state.glsl"
@@ -34,47 +40,22 @@ vec3 soft_cap_tap(vec3 c, float max_luma) {
     return c;
 }
 
-vec3 sample_scene_prefilter(vec2 uv, vec2 duv, float exposure) {
-    vec3 raw0 = max0(textureLod(colortex5, uv, 0.0).rgb);
-    vec3 raw1 = max0(textureLod(colortex5, uv + vec2(-duv.x, -duv.y), 0.0).rgb);
-    vec3 raw2 = max0(textureLod(colortex5, uv + vec2( duv.x, -duv.y), 0.0).rgb);
-    vec3 raw3 = max0(textureLod(colortex5, uv + vec2(-duv.x,  duv.y), 0.0).rgb);
-    vec3 raw4 = max0(textureLod(colortex5, uv + vec2( duv.x,  duv.y), 0.0).rgb);
-
-    if (any(isnan(raw0)) || any(isinf(raw0))) raw0 = vec3(0.0);
-    if (any(isnan(raw1)) || any(isinf(raw1))) raw1 = vec3(0.0);
-    if (any(isnan(raw2)) || any(isinf(raw2))) raw2 = vec3(0.0);
-    if (any(isnan(raw3)) || any(isinf(raw3))) raw3 = vec3(0.0);
-    if (any(isnan(raw4)) || any(isinf(raw4))) raw4 = vec3(0.0);
-
-    // Separate 1-pixel specular fireflies from coherent multi-pixel solar-class
-    // discs: if at least 2 diagonal neighbors are also blazing bright (e.g. midday
-    // Sun = 20,000-48,000 nits), preserve its true physical radiometric flux so
-    // the lens scattering PSF naturally blooms the midday Sun into a blinding
-    // photographic white core at terrain exposure (while sunset Sun ~1,500-3,000
-    // and stopped-down manual exposure naturally reveal the crisp solar disc!).
-    float l1 = dot(raw1, luminance_weights_rec2020);
-    float l2 = dot(raw2, luminance_weights_rec2020);
-    float l3 = dot(raw3, luminance_weights_rec2020);
-    float l4 = dot(raw4, luminance_weights_rec2020);
-    // 2nd brightest diagonal neighbor measures multi-pixel spatial coherence
-    float hi_a = max(l1, l2);
-    float lo_a = min(l1, l2);
-    float hi_b = max(l3, l4);
-    float lo_b = min(l3, l4);
-    float nb_coh = max(min(hi_a, hi_b), max(lo_a, lo_b));
-
-    float inv_exp = rcp(max(exposure, 0.05));
-    float coh_w = smoothstep(35.0, 260.0, nb_coh * max(exposure, 0.05));
-    float max_luma = mix(180.0, 5200.0, coh_w) * inv_exp;
-
-    vec3 c0 = soft_cap_tap(raw0, max_luma);
-    vec3 c1 = soft_cap_tap(raw1, max_luma);
-    vec3 c2 = soft_cap_tap(raw2, max_luma);
-    vec3 c3 = soft_cap_tap(raw3, max_luma);
-    vec3 c4 = soft_cap_tap(raw4, max_luma);
-
-    return 0.36 * c0 + 0.16 * (c1 + c2 + c3 + c4);
+// Gapless 3x3 bilinear box prefilter covering 100% of each ~5x5 full-res FFT cell:
+//   - Uniform 1/9 weights eliminate sub-texel aliasing flicker when leaf gaps slide
+//     across the solar disc
+//   - Smooth solar_zone cap around view_sun_dir preserves full midday solar flux
+//     (5200/exp) without the previous 29x leaf-edge coherence cliff, while strictly
+//     capping specular fireflies elsewhere at 180/exp!
+vec3 sample_scene_prefilter(vec2 uv, vec2 step_uv, float max_luma) {
+    vec3 acc = vec3(0.0);
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            vec2 tap_uv = clamp(uv + vec2(float(dx), float(dy)) * step_uv, vec2(0.0), vec2(1.0));
+            vec3 raw = textureLod(colortex5, tap_uv, 0.0).rgb;
+            acc += soft_cap_tap(raw, max_luma);
+        }
+    }
+    return acc * (1.0 / 9.0);
 }
 
 void main() {
@@ -107,8 +88,18 @@ void main() {
     }
 
     float exposure = camera_get_exposure();
+    float inv_exp = rcp(max(exposure, 0.05));
     vec2 inv_act = vec2(rcp(float(act_w)), rcp(float(act_h)));
-    vec2 duv = 0.35 * inv_act;
+    vec2 step_uv = (1.0 / 3.0) * inv_act;
+
+    vec2 asp_vec = vec2(max(aspectRatio, 0.25), 1.0);
+    vec2 sun_uv = vec2(-10.0);
+#if defined WORLD_OVERWORLD
+    if (sun_dir.y > -0.05 && view_sun_dir.z < -0.10) {
+        vec4 sclip = gbufferProjection * vec4(normalize(view_sun_dir), 0.0);
+        sun_uv = (sclip.xy / max(abs(sclip.w), 1e-4)) * 0.5 + 0.5;
+    }
+#endif
 
     int gy = y - py;
     bool row_in_bounds = (gy >= 0 && gy < act_h);
@@ -119,7 +110,10 @@ void main() {
         vec3 rgb = vec3(0.0);
         if (row_in_bounds && gx >= 0 && gx < act_w) {
             vec2 uv = (vec2(float(gx), float(gy)) + 0.5) * inv_act;
-            rgb = sample_scene_prefilter(uv, duv, exposure);
+            float d_sun = length((uv - sun_uv) * asp_vec);
+            float solar_zone = smoothstep(0.036, 0.018, d_sun);
+            float max_luma = mix(180.0, 5200.0, solar_zone) * inv_exp;
+            rgb = sample_scene_prefilter(uv, step_uv, max_luma);
         }
         uint br = bitrev9(x);
         s_fft_r[br] = vec2(rgb.r, 0.0);

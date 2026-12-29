@@ -133,7 +133,7 @@ OpticalRay trace_ghost_ray(
     int n_surf = lens_surface_count(design);
     float cur_nd = 1.0;
     float cur_abbe = 0.0;
-    const float trace_margin = 1.45;
+    const float trace_margin = 1.65;
 
     // Phase 1: Forward 0 -> b1 (reflect at b1)
     for (int i = 0; i <= b1; ++i) {
@@ -260,18 +260,25 @@ OpticalRay trace_ghost_ray(
     return r;
 }
 
-// Map 3D-traced sensor position (in 35mm-equivalent mm inside the 36x24mm image circle)
-// onto the inscribed cinema viewport crop (crop_w x crop_h strictly inside 36x24mm!).
-// Prevents widescreen/ultrawide windows from poking outside the circular lens barrel!
-vec2 sensor_mm_to_uv(vec2 pos_mm, float asp) {
+// Half-sensor extents (mm) inside the 35mm-equivalent lens prescription:
+//   - CAMERA_SENSOR_FIT == 1 (Match Window): scales viewport cleanly into the
+//     lens's unclipped circular coverage radius (16.0 mm) with exact 1:1 window
+//     aspect -> circular ghosts travel edge-to-edge on any aspect ratio (even 21:9)
+//     without premature circular barrel cutoff!
+//   - CAMERA_SENSOR_FIT == 0 (Inscribed Crop): viewport cropped strictly inside
+//     36x24mm (3:2) full-frame gate (16:9 -> 36.0 x 20.25 mm, 4:3 -> 32.0 x 24.0 mm).
+vec2 flare_sensor_half_mm(float asp) {
     float a = max(asp, 0.25);
-    // Inscribed crop inside 36x24mm (3:2) full-frame gate:
-    //   16:9  -> 36.0 x 20.25 mm (half = 18.0 x 10.125 mm)
-    //   1.91  -> 36.0 x 18.85 mm (half = 18.0 x  9.425 mm)
-    //   4:3   -> 32.0 x 24.00 mm (half = 16.0 x 12.000 mm)
-    float half_w = min(18.0, 12.0 * a);
-    float half_h = min(12.0, 18.0 / a);
-    return vec2(0.5 - pos_mm.x / (2.0 * half_w), 0.5 - pos_mm.y / (2.0 * half_h));
+    if (int(CAMERA_SENSOR_FIT) == 1) {
+        float inv_diag = inversesqrt(a * a + 1.0);
+        return vec2(16.0 * a * inv_diag, 16.0 * inv_diag);
+    }
+    return vec2(min(18.0, 12.0 * a), min(12.0, 18.0 / a));
+}
+
+vec2 sensor_mm_to_uv(vec2 pos_mm, float asp) {
+    vec2 half_mm = flare_sensor_half_mm(asp);
+    return vec2(0.5 - pos_mm.x / (2.0 * half_mm.x), 0.5 - pos_mm.y / (2.0 * half_mm.y));
 }
 
 void main() {
@@ -297,16 +304,13 @@ void main() {
         return;
     }
 
-    // Reconstruct physical incoming 3D ray direction mapped strictly inside the
-    // inscribed 36x24mm sensor crop (matches sensor_mm_to_uv 1:1 on any aspect ratio!)
+    // Reconstruct physical incoming 3D ray direction matching sensor_mm_to_uv 1:1
     vec2 ndc = src_dv.xy * 2.0 - 1.0;
-    float a = max(aspectRatio, 0.25);
-    float crop_half_w = min(18.0, 12.0 * a);
-    float crop_half_h = min(12.0, 18.0 / a);
-    // 50mm lens effective half-FOV inside the inscribed gate
+    vec2 half_mm = flare_sensor_half_mm(aspectRatio);
+    // 50mm lens effective half-FOV inside the active sensor mapping
     vec3 in_dir = normalize(vec3(
-        clamp(ndc.x * (crop_half_w / 42.0), -0.95, 0.95),
-        clamp(ndc.y * (crop_half_h / 42.0), -0.95, 0.95),
+        clamp(ndc.x * (half_mm.x / 42.0), -0.95, 0.95),
+        clamp(ndc.y * (half_mm.y / 42.0), -0.95, 0.95),
         1.0
     ));
 
@@ -314,14 +318,17 @@ void main() {
     float coat_nm = clamp(camera_state.eff_coating_nm, 0.0, 650.0);
     float ent_r = lens_entrance_radius(design, f_stop);
 
-    // 5x5 entrance pupil bundle in [-0.75, +0.75]^2 (tight stable core for clean Jacobian fit!)
+    // 5x5 entrance pupil bundle aimed cleanly through the actual optical stop depth
+    // (prevents off-axis ray bundles from slamming into the front barrel at 20-35 deg!)
+    float z_aim = (design == 2u) ? 13.5 : 9.0;
+    float aim_shift = (10.0 + z_aim) / max(in_dir.z, 0.1);
     vec2 p_norm = ((vec2(float(ix), float(iy)) * (2.0 / float(FLARE_GRID - 1))) - 1.0) * 0.75;
     vec2 pupil_mm = p_norm * ent_r;
 
     vec3 airy_rgb;
     OpticalRay ray_g = trace_ghost_ray(
         design, pair.x, pair.y, f_stop, coat_nm,
-        pupil_mm - in_dir.xy * (10.0 / max(in_dir.z, 0.1)),
+        pupil_mm - in_dir.xy * aim_shift,
         in_dir, 545.0, airy_rgb
     );
 
@@ -349,7 +356,7 @@ void main() {
     // Center thread (2, 2 -> lid = 12) computes exact Abbe chromatic glass dispersion (R=635nm vs B=455nm)
     if (lid == 12) {
         vec3 dummy;
-        vec2 p0 = -in_dir.xy * (10.0 / max(in_dir.z, 0.1));
+        vec2 p0 = -in_dir.xy * aim_shift;
         OpticalRay rr = trace_ghost_ray(design, pair.x, pair.y, f_stop, coat_nm, p0, in_dir, 635.0, dummy);
         OpticalRay rb = trace_ghost_ray(design, pair.x, pair.y, f_stop, coat_nm, p0, in_dir, 455.0, dummy);
         vec2 disp = vec2(0.0);
@@ -392,11 +399,12 @@ void main() {
         }
     }
 
-    // Require a well-conditioned ray bundle (rejects TIR-broken / grazing ghosts cleanly!)
-    if (v_cnt < 6.0 || pass_cnt < 3.0) {
+    // Soft bundle-validity floor (smoothly fades via bundle_fade below -> ZERO 1-frame popping!)
+    if (v_cnt < 4.0 || pass_cnt < 1.0) {
         lens_flare.ghost_aabb[ghost_id] = vec4(2.0, 2.0, -2.0, -2.0);
         return;
     }
+    float bundle_fade = smoothstep(4.0, 11.0, v_cnt) * smoothstep(1.0, 6.0, pass_cnt);
 
     vec2 su_mean = su_sum / v_cnt;
     vec2 st_mean = st_sum / v_cnt;
@@ -440,8 +448,10 @@ void main() {
     float min_ext = min(ext_u, ext_v);
 
     // Cull near-singular or giant sky-filling unfocused washes
-    float max_allow_u = (design == 2u) ? 0.62 : 0.46;
-    if (abs(det_j) < 1e-6 || max_ext < 0.008 || ext_u > max_allow_u || ext_v > 0.46 || min_ext < 0.004) {
+    bool match_win = (int(CAMERA_SENSOR_FIT) == 1);
+    float max_allow_u = (design == 2u) ? 0.65 : (match_win ? 0.54 : 0.46);
+    float max_allow_v = match_win ? 0.56 : 0.46;
+    if (abs(det_j) < 1e-6 || max_ext < 0.008 || ext_u > max_allow_u || ext_v > max_allow_v || min_ext < 0.004) {
         lens_flare.ghost_aabb[ghost_id] = vec4(2.0, 2.0, -2.0, -2.0);
         return;
     }
@@ -496,15 +506,15 @@ void main() {
         ? mix(vec3(1.0), vec3(1.18, 0.98, 0.78), warmth)
         : mix(vec3(1.0), vec3(0.72, 0.96, 1.35), -warmth);
 
-    // Area-conserving flux: small tight polygons sparkle crisply; large wide ghosts
-    // become delicate gossamer translucent rings (never opaque white clouds!).
+    // Area-conserving flux: small tight polygons sparkle cleanly as translucent
+    // optical jewels (never opaque stickers!), while wide ghosts fade smoothly.
     float ghost_area_uv = max(pi * abs(det_j), 0.0005);
-    float area_scale = clamp(pow(0.010 / ghost_area_uv, 0.78), 0.08, 4.5);
-    // Smoothly attenuate oversized ghosts near the 0.46 cap -> gossamer translucent rings
-    float size_fade = 1.0 - smoothstep(0.22, 0.46, max_ext);
+    float area_scale = clamp(pow(0.010 / ghost_area_uv, 0.72), 0.08, 2.4);
+    float size_fade = (1.0 - smoothstep(0.24, max_allow_u, ext_u))
+                    * (1.0 - smoothstep(0.24, max_allow_v, ext_v));
 
     vec3 ghost_col = src_ra.rgb * airy_norm * coat_bias
-        * (src_dv.w * ghost_str * area_scale * size_fade * 0.022);
+        * (src_dv.w * ghost_str * area_scale * size_fade * bundle_fade * 0.011);
 
     float exposure = camera_get_exposure();
     float max_c = max_of(ghost_col);
@@ -513,9 +523,10 @@ void main() {
         return;
     }
 
-    float cap_c = 2.20 / max(exposure, 0.05);
+    // Keep every ghost physically translucent (never opaque solid-colored stickers!)
+    float cap_c = 0.55 / max(exposure, 0.05);
     if (max_c > cap_c) {
-        ghost_col *= (cap_c + 0.30 * cap_c * log2(max_c / cap_c)) / max_c;
+        ghost_col *= (cap_c + 0.22 * cap_c * log2(max_c / cap_c)) / max_c;
     }
 
     // Crisp optical polygon edge on compact ghosts, silky feather on wide defocused rings

@@ -30,6 +30,14 @@ in vec2 uv;
 uniform sampler2D colortex0; // Scene color
 #ifdef TAA
 uniform sampler2D colortex5; // Scene history
+#if (POSTFX_MODE == POSTFX_MODE_MOVIE && defined CAMERA_DOF) \
+    || (POSTFX_MODE != POSTFX_MODE_MOVIE && defined DOF)
+#define TAA_DOF_AWARE
+uniform sampler2D colortex13; // BL: (rgb, signed_coc), TL: Near bokeh (rgb, alpha)
+#if defined IRIS_VULKAN && POSTFX_MODE == POSTFX_MODE_MOVIE
+uniform sampler2D colortex7;  // Full-res analytic highlight bokeh splats
+#endif
+#endif
 #ifndef LOD_MOD_ACTIVE
 uniform sampler2D colortex15; // G: scene history guide on the resolved lattice
 #endif // LoD declares colortex15 in lod_mod_support.glsl.
@@ -62,6 +70,9 @@ uniform vec2 taa_offset;
 #endif
 #include "/include/lighting/rt/rtgi_surface.glsl"
 #include "/include/post_processing/camera_state.glsl"
+#ifdef TAA_DOF_AWARE
+#include "/include/post_processing/dof_common.glsl"
+#endif
 #include "/include/utility/color.glsl"
 
 #define TAA_VARIANCE_CLIPPING // More aggressive neighborhood clipping method
@@ -149,6 +160,7 @@ vec3 neighborhood_clipping(
     vec3 history_color,
     float distance_factor,
     float motion_pixels,
+    float dof_reject,
     out bool history_clipped,
     out vec3 out_min_color,
     out vec3 out_max_color,
@@ -214,6 +226,9 @@ vec3 neighborhood_clipping(
     float static_gamma = mix(2.35, 2.75, linear_step(0.20, 1.0, distance_factor));
     float moving_gamma = mix(1.50, 1.90, linear_step(0.20, 1.0, distance_factor));
     float gamma = mix(static_gamma, moving_gamma, smoothstep(0.05, 1.25, motion_pixels));
+    // Tighten neighborhood clamp on defocused bokeh boundaries / analytic splats
+    // during motion or focus pulls so polygonal bokeh edges never smear.
+    gamma = mix(gamma, 1.12, clamp01(dof_reject));
 
     vec3 mu = moments[0];
     vec3 sigma = sqrt(max0(moments[1] - moments[0] * moments[0]));
@@ -246,7 +261,7 @@ vec3 neighborhood_clipping(
 }
 #endif // TAA
 
-#if AUTO_EXPOSURE == AUTO_EXPOSURE_HISTOGRAM \
+#if (POSTFX_MODE == POSTFX_MODE_MOVIE || AUTO_EXPOSURE == AUTO_EXPOSURE_HISTOGRAM) \
     && DEBUG_VIEW == DEBUG_VIEW_HISTOGRAM
 void draw_histogram(ivec2 texel, float exposure) {
     const int width = 512;
@@ -330,6 +345,48 @@ void main() {
         float min_alpha = mix(0.22, 0.07, distance_factor);
 #endif
         float alpha = max(1.0 / (history.age + 1.0), min_alpha);
+
+        // CoC- & Highlight-Splat-aware history rejection:
+        //   - Preserves free temporal Vogel convergence when static & in focus
+        //   - Rejects stale history on near-field foreground bleed edges, crisp
+        //     analytic highlight bokeh polygons (colortex7), and active focus pulls
+        float dof_reject = 0.0;
+        float dof_min_alpha = 0.0;
+#ifdef TAA_DOF_AWARE
+        ivec2 dof_half_max, dof_half_res;
+        dof_quadrant_sizes(size, dof_half_max, dof_half_res);
+        vec2 dof_inv_full = vec2(rcp(float(size.x)), rcp(float(size.y)));
+        vec2 dof_sub_min = vec2(0.5) * dof_inv_full;
+        vec2 dof_sub_size = vec2(dof_half_res) * dof_inv_full;
+        vec2 dof_local_uv = clamp(uv * dof_sub_size, dof_sub_min, dof_sub_size - dof_sub_min);
+        vec2 dof_near_origin = vec2(0.0, float(dof_half_max.y)) * dof_inv_full;
+
+        float dof_signed_coc = textureLod(colortex13, dof_local_uv, 0.0).a;
+        float dof_near_alpha = clamp01(textureLod(colortex13, dof_near_origin + dof_local_uv, 0.0).a);
+        float dof_coc_px = abs(dof_signed_coc) * float(max(last_texel.y + 1, 1));
+
+        float dof_splat_w = 0.0;
+#if defined IRIS_VULKAN && POSTFX_MODE == POSTFX_MODE_MOVIE
+        vec3 dof_splat_rgb = max0(texelFetch(colortex7, clamp(texel, ivec2(0), last_texel), 0).rgb);
+        float dof_splat_luma = dot(dof_splat_rgb, luminance_weights_rec2020);
+        float dof_curr_luma = max(dot(max0(current_color), luminance_weights_rec2020), 1e-4);
+        dof_splat_w = smoothstep(0.06, 0.40, dof_splat_luma / dof_curr_luma);
+#endif
+
+        float dof_change = max(motion_t, clamp01(camera_state.focus_vel * 12.0));
+        float near_edge = smoothstep(0.04, 0.55, dof_near_alpha);
+        float far_defocus = smoothstep(1.5, 9.0, dof_coc_px);
+
+        dof_min_alpha = max(
+            near_edge * mix(0.18, 0.90, dof_change),
+            max(
+                dof_splat_w * mix(0.28, 0.96, dof_change),
+                far_defocus * dof_change * 0.55
+            )
+        );
+        dof_reject = max(near_edge * 0.85, max(dof_splat_w, far_defocus * 0.55)) * dof_change;
+#endif
+
         current_color = reinhard(current_color);
         vec3 history_color = reinhard(history.color);
         bool is_sky_pixel = (receiver.kind == taa_sky);
@@ -341,8 +398,9 @@ void main() {
         vec3 min_color, max_color;
         history_color = neighborhood_clipping(texel, last_texel, current_color,
                                               history_color, distance_factor,
-                                              motion_pixels, history_clipped,
-                                              min_color, max_color, pixel_outlier,
+                                              motion_pixels, dof_reject,
+                                              history_clipped, min_color,
+                                              max_color, pixel_outlier,
                                               star_exempt);
         // Damp sub-pixel shimmer only when truly stationary (zero resampling
         // blur) so moving/decelerating foliage never enters a blur feedback loop.
@@ -403,6 +461,7 @@ void main() {
         }
 #endif
 
+        alpha = max(alpha, dof_min_alpha);
         float offcenter = mix(1.0 - TAA_OFFCENTER_REJECTION * (1.0 - pixel_outlier), 1.0, center_align);
         float history_weight = (1.0 - alpha) * history.support * offcenter;
         current_color = reinhard_inverse(mix(current_color, history_color, history_weight));
@@ -418,7 +477,7 @@ void main() {
         result.a = exposure;
     }
 
-#if AUTO_EXPOSURE == AUTO_EXPOSURE_HISTOGRAM \
+#if (POSTFX_MODE == POSTFX_MODE_MOVIE || AUTO_EXPOSURE == AUTO_EXPOSURE_HISTOGRAM) \
     && DEBUG_VIEW == DEBUG_VIEW_HISTOGRAM
     draw_histogram(pixel, exposure);
 #endif

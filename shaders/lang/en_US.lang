@@ -400,15 +400,17 @@ option.POSTFX_MODE.comment             = Gameplay: fast modern PostFX (OpenGL & 
 value.POSTFX_MODE.POSTFX_MODE_GAMEPLAY = Gameplay
 value.POSTFX_MODE.POSTFX_MODE_MOVIE    = Movie (Cinema)
 
-option.CAMERA_LENS_PRESET              = Lens Preset (Realtime)
-option.CAMERA_LENS_PRESET.comment      = Instant swappable lenses (enable Camera Info HUD to see live values!): 1 ARRI (clean 8-blade, 99nm, Global), 2 Cooke (6-blade creamy, 82nm warm, 6ms RS), 3 Anamorphic 2x (oval, 118nm blue, mumps), 4 Dirty Street (uncoated 0nm, heavy dust, 8ms RS), 5 Tele 65mm (portrait SA, Global), 6 Helios-44 (58mm swirly + soap-bubble + coma, 85nm, 6ms RS)
+option.CAMERA_LENS_PRESET              = Camera Style (Realtime)
+option.CAMERA_LENS_PRESET.comment      = Instant swappable visual camera styles (enable Camera Info HUD to inspect live optics): 1 Clean Modern (sharp & neutral), 2 Warm 1970s Film (creamy bokeh, amber flare & halation), 3 Anamorphic Widescreen (2x oval bokeh & blue streaks), 4 Swirly Vintage (swirling corner bokeh & glow), 5 Soap-Bubble Bokeh (85mm glowing hollow rings), 6 Uncoated Neon / Street (hex bokeh, intense raw flares & dirty glass), 7 Dreamy Lo-Fi (pentagon bokeh, barrel curve, rainbow edges & heavy glow), 8 Smartphone (deep focus, round aperture, pocket-smudged glass, teal ghost dots, 0 halation, 12ms CMOS)
 value.CAMERA_LENS_PRESET.0             = Custom (Manual Sliders)
-value.CAMERA_LENS_PRESET.1             = Modern Cinema (ARRI)
-value.CAMERA_LENS_PRESET.2             = Vintage 1970s (Cooke)
-value.CAMERA_LENS_PRESET.3             = Anamorphic 2x (Panavision)
-value.CAMERA_LENS_PRESET.4             = Dirty Street (Uncoated)
-value.CAMERA_LENS_PRESET.5             = Telephoto Prime (65mm)
-value.CAMERA_LENS_PRESET.6             = Helios-44 58mm f/2 (Swirly)
+value.CAMERA_LENS_PRESET.1             = Clean Modern
+value.CAMERA_LENS_PRESET.2             = Warm 1970s Film
+value.CAMERA_LENS_PRESET.3             = Anamorphic Widescreen
+value.CAMERA_LENS_PRESET.4             = Swirly Vintage
+value.CAMERA_LENS_PRESET.5             = Soap-Bubble Bokeh
+value.CAMERA_LENS_PRESET.6             = Uncoated Neon / Street
+value.CAMERA_LENS_PRESET.7             = Dreamy Lo-Fi
+value.CAMERA_LENS_PRESET.8             = Smartphone
 
 option.CAMERA_HUD                      = Camera Info HUD (Realtime)
 option.CAMERA_HUD.comment              = Live cinema monitor overlay showing active exposure triangle, sensor crop, autofocus distance, and all resolved lens preset parameters in real time
@@ -434,9 +436,14 @@ value.CAMERA_SENSOR_FORMAT.CAMERA_SENSOR_FF35   = 35mm Full-Frame
 value.CAMERA_SENSOR_FORMAT.CAMERA_SENSOR_MF645  = Medium Format 645
 value.CAMERA_SENSOR_FORMAT.CAMERA_SENSOR_IMAX65 = IMAX 65mm
 
+option.CAMERA_SENSOR_FIT               = Sensor Aspect Fit (Realtime)
+option.CAMERA_SENSOR_FIT.comment       = Match Window: sensor aspect ratio matches the game window directly so lens flare and optics span edge-to-edge without circular cutoff. Inscribed Crop: crops the viewport strictly inside the fixed 3:2/4:3 physical film gate
+value.CAMERA_SENSOR_FIT.0              = Inscribed (Crop)
+value.CAMERA_SENSOR_FIT.1              = Match Window (Aspect)
+
 option.CAMERA_FOCAL_OVERRIDE           = Focal Length
-option.CAMERA_FOCAL_OVERRIDE.comment   = Override effective lens focal length for DoF geometry (Auto syncs 1:1 to Minecraft FOV)
-value.CAMERA_FOCAL_OVERRIDE.0.0        = Auto (Sync FOV)
+option.CAMERA_FOCAL_OVERRIDE.comment   = Override effective lens focal length for DoF geometry (Auto uses the active Lens Preset prime focal length, or syncs to Minecraft FOV in Custom mode)
+value.CAMERA_FOCAL_OVERRIDE.0.0        = Auto (Preset / FOV)
 suffix.CAMERA_FOCAL_OVERRIDE           = mm
 
 option.CAMERA_APERTURE                 = Aperture (f-stop)
@@ -482,10 +489,10 @@ option.CAMERA_LOCA.comment             = Subtle longitudinal chromatic aberratio
 option.CAMERA_BOKEH_SA                 = Bokeh Spherical Aberration
 option.CAMERA_BOKEH_SA.comment         = Negative = creamy under-corrected portrait bokeh, Positive = soap-bubble ring bokeh (physically flips sign near vs far)
 
-option.CAMERA_BOKEH_SWIRL              = Swirly Bokeh (Petzval / Helios)
+option.CAMERA_BOKEH_SWIRL              = Swirly Bokeh
 option.CAMERA_BOKEH_SWIRL.comment      = Tangential astigmatism swirling off-axis bokeh discs around the frame center at wide apertures
 
-option.CAMERA_FIELD_CURVATURE          = Petzval Field Curvature
+option.CAMERA_FIELD_CURVATURE          = Curved Focus Plane
 option.CAMERA_FIELD_CURVATURE.comment  = Curves the optical focus surface toward the camera at frame corners (classic vintage lens falloff)
 
 option.CAMERA_MTF_SOFTNESS             = Corner MTF Softness
@@ -507,10 +514,10 @@ option.CAMERA_PUPIL_DEFECTS.comment    = Micro-dust, scratches, and Zernike wave
 option.CAMERA_OFFSCREEN_GLARE          = Off-Screen Sun/Moon Glare (Vulkan)
 option.CAMERA_OFFSCREEN_GLARE.comment  = Front-element backlight veiling haze & dust glow when the Sun or Moon sits just outside the frame
 
-option.CAMERA_LENS_DESIGN              = Optical Glass Design (Vulkan)
-option.CAMERA_LENS_DESIGN.comment      = Real multi-element optical prescription traced by 3D Snell lens flare in Custom mode
-value.CAMERA_LENS_DESIGN.0             = Double-Gauss (Planar)
-value.CAMERA_LENS_DESIGN.1             = Cooke Triplet (Panchro)
+option.CAMERA_LENS_DESIGN              = Lens Flare Optics (Vulkan)
+option.CAMERA_LENS_DESIGN.comment      = Internal glass layout traced by 3D lens flare in Custom mode
+value.CAMERA_LENS_DESIGN.0             = Standard Prime
+value.CAMERA_LENS_DESIGN.1             = Vintage Soft Glass
 value.CAMERA_LENS_DESIGN.2             = Anamorphic Cylinder
 
 option.CAMERA_MOTION_BLUR              = Shutter Motion Blur (Movie)
@@ -521,6 +528,9 @@ option.CAMERA_HALATION.comment         = Physical 35mm emulsion red-orange light
 
 option.CAMERA_FILM_GRAIN               = ISO Sensor / Film Grain
 option.CAMERA_FILM_GRAIN.comment       = Physically modeled photographic grain that scales dynamically with camera ISO sensitivity
+
+option.CAMERA_DIGITAL_DEGRADATION      = Digital Sensor Degradation
+option.CAMERA_DIGITAL_DEGRADATION.comment = Universal high-ISO CMOS photo/video degradation: deep-shadow read noise, 4:2:0 color chroma blotches, and shadow black-level lift in dark rooms (clean at base ISO 50-100)
 
 option.CAMERA_DISTORTION               = Lens Distortion
 option.CAMERA_DISTORTION.comment       = Brown-Conrady radial optical lens distortion (negative = barrel, positive = pincushion, 0 = rectilinear)

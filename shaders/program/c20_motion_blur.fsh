@@ -21,7 +21,6 @@ in vec2 uv;
 
 uniform sampler2D colortex0; // Tone-mapped scene color
 uniform sampler2D depthtex0;
-uniform sampler2D noisetex;
 
 uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
@@ -66,10 +65,29 @@ void main() {
 
     vec3 center_color = texelFetch(colortex0, texel, 0).rgb;
 
-    // Reproject world velocity (hand moves with camera -> small subtle camera-lag velocity)
+    // Reproject world velocity (including Distant Horizons / Voxy LoD terrain!)
+    bool is_lod = false;
+    float rep_depth = depth;
+    float center_z = is_hand ? 0.5 : 10000.0;
+    if (!is_hand && depth < 1.0 - 1e-6) {
+        center_z = screen_to_view_space_depth(gbufferProjectionInverse, depth);
+    }
+#ifdef LOD_MOD_ACTIVE
+    else if (!is_hand) {
+        ivec2 lod_size = textureSize(lod_depth_tex, 0);
+        ivec2 lod_tex = clamp(ivec2(uv * vec2(lod_size) * lod_depth_tex_scale), ivec2(0), max(lod_size - 1, ivec2(0)));
+        float d_lod = texelFetch(lod_depth_tex, lod_tex, 0).x;
+        if (is_lod_terrain(depth, d_lod)) {
+            is_lod = true;
+            rep_depth = d_lod;
+            center_z = screen_to_view_space_depth(lod_projection_matrix_inverse, d_lod);
+        }
+    }
+#endif
+
     vec2 velocity = vec2(0.0);
     if (!is_hand) {
-        velocity = uv - reproject(vec3(uv, depth)).xy;
+        velocity = uv - reproject(vec3(uv, rep_depth), is_lod).xy;
     }
 
     // Physical shutter-angle scaling in Movie mode; artist slider in Gameplay mode
@@ -94,12 +112,9 @@ void main() {
         return;
     }
 
-    float center_z = is_hand
-        ? 0.5
-        : (depth >= 1.0 - 1e-6 ? 10000.0 : screen_to_view_space_depth(gbufferProjectionInverse, depth));
-
-    // Temporal blue-noise offset along shutter interval eliminates banding
-    float dither = r1(frameCounter, texelFetch(noisetex, texel & 511, 0).b) - 0.5;
+    // Spatiotemporal Interleaved Gradient Noise (replaces white noisetex.b)
+    float ign = fract(52.9829189 * fract(dot(vec2(texel), vec2(0.06711056, 0.00583715))));
+    float dither = fract(ign + float(frameCounter & 63) * 0.6180339887) - 0.5;
 
     vec3 color_sum = center_color * 0.5;
     float weight_sum = 0.5;

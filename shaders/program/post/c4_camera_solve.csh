@@ -56,14 +56,16 @@ void main() {
     bool initialized = (camera_state.init_magic == CAMERA_STATE_MAGIC);
     camera_state.init_magic = CAMERA_STATE_MAGIC;
 
-    // Sensor & lens geometry (resolved via realtime CAMERA_LENS_PRESET)
+    // Sensor & lens style presets (resolved realtime via CAMERA_LENS_PRESET):
     //   0 = Custom (all manual sliders)
-    //   1 = Modern Cinema Prime (ARRI / Zeiss)
-    //   2 = Vintage 1970s (Cooke / Canon K35)
-    //   3 = Anamorphic 2x (Panavision C-Series)
-    //   4 = Dirty Street (Uncoated / Neon)
-    //   5 = Telephoto Prime (65mm Portrait)
-    //   6 = Helios-44 58mm f/2 (Soviet Swirly Biotar)
+    //   1 = Clean Modern          (40mm, 9 round blades, ~0 breathing, clean multi-coat)
+    //   2 = Warm 1970s Film       (50mm, creamy under-corrected bokeh, amber single-coat, halation)
+    //   3 = Anamorphic Widescreen (50mm, 2.0x oval bokeh, cobalt horizontal streaks, mumps)
+    //   4 = Swirly Vintage        (58mm, circular corner swirl, heavy cat's-eye & coma, +pincushion)
+    //   5 = Soap-Bubble Bokeh     (85mm, extreme over-corrected hollow soap-bubble rings)
+    //   6 = Uncoated Neon / Street(35mm, 6-blade hex, 0nm uncoated Fresnel flares, dirty glass, 10ms CMOS)
+    //   7 = Dreamy Lo-Fi          (28mm, 5-blade pentagon, heavy barrel, prism CA, melting glow, 14ms)
+    //   8 = Smartphone            (15mm deep focus, fixed round opening, pocket-smudge haze, teal glass dots, 0 halation, 12ms CMOS)
     int lens_preset = (POSTFX_MODE == POSTFX_MODE_MOVIE)
         ? int(CAMERA_LENS_PRESET)
         : 0;
@@ -72,8 +74,15 @@ void main() {
     vec2 crop_sensor_mm = camera_crop_sensor_mm(aspectRatio);
     float sensor_h_mm = crop_sensor_mm.y;
     float sensor_crop_w_mm = crop_sensor_mm.x;
-    float sensor_diag_mm = length(native_sensor_mm);
+    float sensor_diag_mm = (int(CAMERA_SENSOR_FIT) == 1)
+        ? length(crop_sensor_mm)
+        : length(native_sensor_mm);
     float focal_mm = camera_focal_length_mm(gbufferProjection[1][1], sensor_h_mm);
+    // Physical sensor-format focal multiplier (1.0 on FF35, ~1.61 on MF645, ~2.03 on IMAX65)
+    // and telephoto zoom boost (e.g. Spyglass / FOV < 70 deg) for preset prime lenses
+    float preset_focal_scale = (length(native_sensor_mm) * rcp(43.266615))
+        * max(gbufferProjection[1][1] * rcp(1.428148), 1.0);
+    bool auto_focal = (float(CAMERA_FOCAL_OVERRIDE) <= 0.5);
     float anamorphic = (POSTFX_MODE == POSTFX_MODE_MOVIE) ? float(CAMERA_ANAMORPHIC) : 1.0;
     float blades = float(CAMERA_APERTURE_BLADES);
     float blade_curv = float(CAMERA_APERTURE_CURVATURE);
@@ -85,6 +94,7 @@ void main() {
     float eff_lens_dirt = float(CAMERA_LENS_DIRT);
     float eff_halation = float(CAMERA_HALATION);
     float eff_film_grain = float(CAMERA_FILM_GRAIN);
+    float eff_digital_degrade = float(CAMERA_DIGITAL_DEGRADATION);
     float eff_distortion = float(CAMERA_DISTORTION);
     float eff_lateral_ca = float(CAMERA_LATERAL_CA);
     float eff_catseye = float(CAMERA_BOKEH_CATSEYE);
@@ -106,199 +116,329 @@ void main() {
     float eff_coating_nm = 110.0; // Modern MgF2 quarter-wave (~550nm anti-reflective)
     uint  eff_lens_design = uint(clamp(int(CAMERA_LENS_DESIGN), 0, 2));
 
+    // Per-preset physical sensor & lens limits (Auto-ISO ceiling/floor + Program Auto aperture range)
+    float preset_iso_min = 100.0;
+    float preset_iso_max = 12800.0;
+    float preset_ap_min = 1.4;
+    float preset_ap_max = 5.6;
+
     if (lens_preset == 1) {
-        // Modern Cinema Prime (ARRI Master Prime: clean multi-coated Double-Gauss)
-        blades = 8.0;
-        blade_curv = 0.04;
+        // 1. Clean Modern (40mm crisp rectilinear cinema prime, 9 rounded blades,
+        //    near-zero breathing & distortion, clean neutral multi-coating)
+        blades = 9.0;
+        blade_curv = 0.55;
         anamorphic = 1.0;
-        eff_glare_diff = 1.15;
-        eff_lens_ghosts = 0.70;
-        eff_ghost_ca = 1.35;
-        eff_ghost_blur = 0.60;
-        eff_lens_dirt = 0.25;
-        eff_halation = 0.30;
-        eff_film_grain = 0.25;
-        eff_distortion = 0.00;
-        eff_lateral_ca = 0.22;
-        eff_catseye = 0.35;
-        eff_loca = 0.22;
-        eff_coating_warmth = 0.0;
-        eff_sa_profile = -0.20;
-        eff_swirly_bokeh = 0.05;
-        eff_field_curvature = 0.05;
-        eff_mtf_softness = 0.10;
-        eff_coma = 0.12;
-        eff_focus_breathing = 0.40;
-        eff_rolling_shutter = 0.0; // Global Shutter
-        eff_anamorphic_mumps = 0.0;
-        eff_pupil_dust = 0.32;
-        eff_pupil_phase = 0.25;
-        eff_offscreen_glare = 0.85;
-        eff_coating_nm = 99.0;  // 4*n*d = 546nm -> neutral emerald-magenta modern multi-coat
-        eff_lens_design = 0u;   // Double-Gauss
-    } else if (lens_preset == 2) {
-        // Vintage 1970s (Cooke Speed Panchro: creamy triplet, warm single-coat)
-        blades = 6.0;
-        blade_curv = 0.00;
-        anamorphic = 1.0;
-        eff_glare_diff = 1.40;
-        eff_lens_ghosts = 1.55;
-        eff_ghost_ca = 2.00;
-        eff_ghost_blur = 0.42;
-        eff_lens_dirt = 0.85;
-        eff_halation = 0.90;
-        eff_film_grain = 0.60;
-        eff_distortion = -0.05;
-        eff_lateral_ca = 0.85;
-        eff_catseye = 0.80;
-        eff_loca = 0.75;
-        eff_coating_warmth = 0.85;
-        eff_sa_profile = -0.55; // Creamy under-corrected portrait core
-        eff_swirly_bokeh = 0.28;
-        eff_field_curvature = 0.48;
-        eff_mtf_softness = 0.55;
-        eff_coma = 0.45;
-        eff_focus_breathing = 0.75;
-        eff_rolling_shutter = 6.0; // Subtle 6ms cinema readout
-        eff_anamorphic_mumps = 0.0;
-        eff_pupil_dust = 0.95;
-        eff_pupil_phase = 0.85;
-        eff_offscreen_glare = 1.35;
-        eff_coating_nm = 82.0;  // 4*n*d = 453nm (cancels blue) -> warm amber vintage MgF2
-        eff_lens_design = 1u;   // Cooke Triplet
-    } else if (lens_preset == 3) {
-        // Anamorphic 2x (Panavision C-Series: front cylinder + blue streaks & mumps)
-        blades = 7.0;
-        blade_curv = 0.04;
-        anamorphic = 1.85;
-        eff_glare_diff = 1.45;
-        eff_lens_ghosts = 1.45;
-        eff_ghost_ca = 1.70;
-        eff_ghost_blur = 0.48;
-        eff_lens_dirt = 0.55;
-        eff_halation = 0.55;
-        eff_film_grain = 0.40;
-        eff_distortion = -0.07;
-        eff_lateral_ca = 0.65;
-        eff_catseye = 0.75;
-        eff_loca = 0.45;
-        eff_coating_warmth = -0.80;
-        eff_sa_profile = -0.25;
-        eff_swirly_bokeh = 0.20;
-        eff_field_curvature = 0.35;
-        eff_mtf_softness = 0.48;
-        eff_coma = 0.38;
-        eff_focus_breathing = 0.65;
-        eff_rolling_shutter = 0.0;
-        eff_anamorphic_mumps = 0.85;
-        eff_pupil_dust = 0.65;
-        eff_pupil_phase = 0.70;
-        eff_offscreen_glare = 1.25;
-        eff_coating_nm = 118.0; // 4*n*d = 651nm (cancels red) -> cobalt-cyan anamorphic coating
-        eff_lens_design = 2u;   // Anamorphic Cylinder + Double-Gauss
-    } else if (lens_preset == 4) {
-        // Dirty Street / Uncoated Neon Glass (vivid Fresnel ghosts & ciliary dust)
-        blades = 7.0;
-        blade_curv = 0.00;
-        anamorphic = 1.0;
-        eff_glare_diff = 1.70;
-        eff_lens_ghosts = 1.90;
-        eff_ghost_ca = 2.30;
-        eff_ghost_blur = 0.18;
-        eff_lens_dirt = 1.50;
-        eff_halation = 0.70;
-        eff_film_grain = 0.50;
-        eff_distortion = -0.04;
-        eff_lateral_ca = 0.95;
-        eff_catseye = 0.55;
-        eff_loca = 0.55;
-        eff_coating_warmth = 0.20;
-        eff_sa_profile = 0.35;
-        eff_swirly_bokeh = 0.22;
-        eff_field_curvature = 0.32;
-        eff_mtf_softness = 0.62;
-        eff_coma = 0.65;
-        eff_focus_breathing = 0.65;
-        eff_rolling_shutter = 8.0; // Street CMOS 8ms readout
-        eff_anamorphic_mumps = 0.0;
-        eff_pupil_dust = 1.75; // Strong micro-dust & scratches -> vivid ciliary corona
-        eff_pupil_phase = 1.15;
-        eff_offscreen_glare = 1.65;
-        eff_coating_nm = 0.0;   // True uncoated glass (high Fresnel reflectivity!)
-        eff_lens_design = 0u;   // Double-Gauss
-    } else if (lens_preset == 5) {
-        // Telephoto Prime (65mm fast portrait prime: creamy SA, clean MTF, Global Shutter)
-        blades = 8.0;
-        blade_curv = 0.22;
-        anamorphic = 1.0;
-        if (float(CAMERA_FOCAL_OVERRIDE) <= 0.5) {
-            focal_mm = 65.0;
+        if (auto_focal) {
+            focal_mm = clamp(40.0 * preset_focal_scale, 8.0, 400.0);
         }
-        eff_glare_diff = 0.95;
-        eff_lens_ghosts = 0.80;
-        eff_ghost_ca = 1.30;
-        eff_ghost_blur = 0.75;
-        eff_lens_dirt = 0.22;
-        eff_halation = 0.35;
-        eff_film_grain = 0.25;
-        eff_distortion = 0.03;
-        eff_lateral_ca = 0.20;
-        eff_catseye = 0.65;
-        eff_loca = 0.45;
-        eff_coating_warmth = 0.25;
-        eff_sa_profile = -0.45; // Portrait creamy under-corrected core
-        eff_swirly_bokeh = 0.08;
-        eff_field_curvature = 0.10;
-        eff_mtf_softness = 0.14;
-        eff_coma = 0.15;
-        eff_focus_breathing = 0.40;
-        eff_rolling_shutter = 0.0; // Global Shutter
+        eff_glare_diff = 0.85;
+        eff_lens_ghosts = 0.40;
+        eff_ghost_ca = 1.10;
+        eff_ghost_blur = 0.65;
+        eff_lens_dirt = 0.15;
+        eff_halation = 0.18;
+        eff_film_grain = 0.22;
+        eff_digital_degrade = 0.18;
+        eff_distortion = 0.00;
+        eff_lateral_ca = 0.10;
+        eff_catseye = 0.18;
+        eff_loca = 0.12;
+        eff_coating_warmth = 0.0;
+        eff_sa_profile = -0.10;
+        eff_swirly_bokeh = 0.00;
+        eff_field_curvature = 0.02;
+        eff_mtf_softness = 0.04;
+        eff_coma = 0.04;
+        eff_focus_breathing = 0.02; // Dual-floating-style minimal breathing
+        eff_rolling_shutter = 0.0;  // Global shutter
         eff_anamorphic_mumps = 0.0;
-        eff_pupil_dust = 0.28;
-        eff_pupil_phase = 0.28;
-        eff_offscreen_glare = 0.75;
-        eff_coating_nm = 100.0;
-        eff_lens_design = 0u;   // Double-Gauss
-    } else if (lens_preset == 6) {
-        // Helios-44 58mm f/2 (Soviet Biotar: iconic Swirly + Soap-Bubble SA + Curvature + Coma)
-        blades = 8.0;
-        blade_curv = 0.05;
+        eff_pupil_dust = 0.20;
+        eff_pupil_phase = 0.15;
+        eff_offscreen_glare = 0.50;
+        eff_coating_nm = 99.0; // Neutral emerald-magenta multi-coat
+        eff_lens_design = 0u;
+        preset_iso_max = 6400.0;
+        preset_ap_min = 1.4;
+        preset_ap_max = 5.6;
+    } else if (lens_preset == 2) {
+        // 2. Warm 1970s Film (50mm creamy portrait glow, 9 curved blades, rich red-orange
+        //    35mm emulsion halation, warm amber single-coating, mechanical film shutter)
+        blades = 9.0;
+        blade_curv = 0.35;
         anamorphic = 1.0;
-        if (float(CAMERA_FOCAL_OVERRIDE) <= 0.5) {
-            focal_mm = 58.0;
+        if (auto_focal) {
+            focal_mm = clamp(50.0 * preset_focal_scale, 8.0, 400.0);
         }
         eff_glare_diff = 1.35;
-        eff_lens_ghosts = 1.65;
-        eff_ghost_ca = 1.85;
-        eff_ghost_blur = 0.32;
-        eff_lens_dirt = 0.65;
-        eff_halation = 0.65;
-        eff_film_grain = 0.45;
-        eff_distortion = -0.04;
-        eff_lateral_ca = 0.70;
-        eff_catseye = 0.92;
-        eff_loca = 0.80;
-        eff_coating_warmth = 0.65;
-        eff_sa_profile = 0.68;  // Iconic Soap-Bubble ring in far bokeh (creamy in near!)
-        eff_swirly_bokeh = 0.92; // Legendary Petzval/Biotar corner swirl
-        eff_field_curvature = 0.78;
-        eff_mtf_softness = 0.65;
-        eff_coma = 0.78;        // Pronounced corner coma on night stars & torches
-        eff_focus_breathing = 0.85;
-        eff_rolling_shutter = 6.0;
+        eff_lens_ghosts = 1.45;
+        eff_ghost_ca = 1.90;
+        eff_ghost_blur = 0.45;
+        eff_lens_dirt = 0.75;
+        eff_halation = 1.05;
+        eff_film_grain = 0.72;
+        eff_digital_degrade = 0.00; // Pure 35mm analog film stock (no digital CMOS blotches)
+        eff_distortion = -0.02; // Subtle organic barrel (< 1%)
+        eff_lateral_ca = 0.65;
+        eff_catseye = 0.60;
+        eff_loca = 0.60;
+        eff_coating_warmth = 0.85;
+        eff_sa_profile = -0.58; // Creamy under-corrected portrait core
+        eff_swirly_bokeh = 0.22;
+        eff_field_curvature = 0.42;
+        eff_mtf_softness = 0.48;
+        eff_coma = 0.35;
+        eff_focus_breathing = 0.55;
+        eff_rolling_shutter = 0.0; // 35mm film rotary shutter (no CMOS jello)
         eff_anamorphic_mumps = 0.0;
         eff_pupil_dust = 0.85;
-        eff_pupil_phase = 1.05;
-        eff_offscreen_glare = 1.45;
-        eff_coating_nm = 85.0;  // 4*n*d = 469nm -> warm golden-amber vintage Soviet MgF2
-        eff_lens_design = 0u;   // Biotar Double-Gauss
+        eff_pupil_phase = 0.75;
+        eff_offscreen_glare = 1.35;
+        eff_coating_nm = 82.0; // Warm amber single-layer MgF2
+        eff_lens_design = 1u;
+        preset_iso_max = 1600.0; // Classic 35mm film stock ceiling (500T pushed to 1600)
+        preset_ap_min = 2.0;
+        preset_ap_max = 8.0;
+    } else if (lens_preset == 3) {
+        // 3. Anamorphic Widescreen (50mm true 2.0x squeeze: tall oval bokeh, signature
+        //    cobalt-blue horizontal streaks, close-up mumps, gentle barrel wrap)
+        blades = 8.0;
+        blade_curv = 0.25;
+        anamorphic = 2.0;
+        if (auto_focal) {
+            focal_mm = clamp(50.0 * preset_focal_scale, 8.0, 400.0);
+        }
+        eff_glare_diff = 1.50;
+        eff_lens_ghosts = 1.55;
+        eff_ghost_ca = 1.75;
+        eff_ghost_blur = 0.45;
+        eff_lens_dirt = 0.55;
+        eff_halation = 0.55;
+        eff_film_grain = 0.42;
+        eff_digital_degrade = 0.12;
+        eff_distortion = -0.045;
+        eff_lateral_ca = 0.55;
+        eff_catseye = 0.75;
+        eff_loca = 0.45;
+        eff_coating_warmth = -0.85;
+        eff_sa_profile = -0.20;
+        eff_swirly_bokeh = 0.18;
+        eff_field_curvature = 0.32;
+        eff_mtf_softness = 0.42;
+        eff_coma = 0.32;
+        eff_focus_breathing = 0.60;
+        eff_rolling_shutter = 0.0;
+        eff_anamorphic_mumps = 0.90;
+        eff_pupil_dust = 0.60;
+        eff_pupil_phase = 0.65;
+        eff_offscreen_glare = 1.30;
+        eff_coating_nm = 118.0; // Cobalt-cyan anamorphic coating
+        eff_lens_design = 2u;   // Front cylinder + core
+        preset_iso_max = 3200.0;
+        preset_ap_min = 2.0;
+        preset_ap_max = 5.6;
+    } else if (lens_preset == 4) {
+        // 4. Swirly Vintage (58mm dramatic circular corner swirl, heavy cat's-eye &
+        //    corner coma, curved focal plane, slight pincushion, outlined bokeh rim)
+        blades = 8.0;
+        blade_curv = 0.35;
+        anamorphic = 1.0;
+        if (auto_focal) {
+            focal_mm = clamp(58.0 * preset_focal_scale, 8.0, 400.0);
+        }
+        eff_glare_diff = 1.35;
+        eff_lens_ghosts = 1.50;
+        eff_ghost_ca = 1.80;
+        eff_ghost_blur = 0.35;
+        eff_lens_dirt = 0.65;
+        eff_halation = 0.60;
+        eff_film_grain = 0.50;
+        eff_digital_degrade = 0.00;
+        eff_distortion = 0.02; // Authentic mild pincushion (+1.5%)
+        eff_lateral_ca = 0.65;
+        eff_catseye = 0.95;
+        eff_loca = 0.80;
+        eff_coating_warmth = 0.55;
+        eff_sa_profile = 0.32;  // Authentic outlined bokeh edge (distinct from Soap-Bubble!)
+        eff_swirly_bokeh = 0.95;
+        eff_field_curvature = 0.82;
+        eff_mtf_softness = 0.68;
+        eff_coma = 0.82;
+        eff_focus_breathing = 0.75;
+        eff_rolling_shutter = 0.0;
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 0.80;
+        eff_pupil_phase = 0.95;
+        eff_offscreen_glare = 1.40;
+        eff_coating_nm = 86.0;
+        eff_lens_design = 0u;
+        preset_iso_max = 3200.0;
+        preset_ap_min = 2.0;
+        preset_ap_max = 5.6;
+    } else if (lens_preset == 5) {
+        // 5. Soap-Bubble Bokeh (85mm portrait telephoto with extreme over-corrected SA:
+        //    unmistakable glowing hollow soap-bubble rings on every defocused highlight)
+        blades = 7.0;
+        blade_curv = 0.55;
+        anamorphic = 1.0;
+        if (auto_focal) {
+            focal_mm = clamp(85.0 * preset_focal_scale, 8.0, 400.0);
+        }
+        eff_glare_diff = 1.25;
+        eff_lens_ghosts = 1.65;
+        eff_ghost_ca = 2.00;
+        eff_ghost_blur = 0.28;
+        eff_lens_dirt = 0.50;
+        eff_halation = 0.55;
+        eff_film_grain = 0.38;
+        eff_digital_degrade = 0.12;
+        eff_distortion = 0.01;
+        eff_lateral_ca = 0.55;
+        eff_catseye = 0.55;
+        eff_loca = 0.70;
+        eff_coating_warmth = 0.30;
+        eff_sa_profile = 0.95; // Extreme hollow soap-bubble outer ring!
+        eff_swirly_bokeh = 0.25;
+        eff_field_curvature = 0.55;
+        eff_mtf_softness = 0.62;
+        eff_coma = 0.55;
+        eff_focus_breathing = 0.80;
+        eff_rolling_shutter = 0.0;
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 0.75;
+        eff_pupil_phase = 1.15;
+        eff_offscreen_glare = 1.25;
+        eff_coating_nm = 90.0;
+        eff_lens_design = 1u;
+        preset_iso_max = 3200.0;
+        preset_ap_min = 2.8;
+        preset_ap_max = 5.6;
+    } else if (lens_preset == 6) {
+        // 6. Uncoated Neon / Street (35mm gritty handheld night glass: 6 straight hex
+        //    blades, true 0nm uncoated Fresnel reflections, dirty scratched ciliary glare,
+        //    vivid prism fringing & 10ms handheld digital CMOS rolling shutter)
+        blades = 6.0;
+        blade_curv = 0.00; // Crisp hexagonal bokeh & 6-ray starbursts
+        anamorphic = 1.0;
+        if (auto_focal) {
+            focal_mm = clamp(35.0 * preset_focal_scale, 8.0, 400.0);
+        }
+        eff_glare_diff = 1.85;
+        eff_lens_ghosts = 1.95;
+        eff_ghost_ca = 2.35;
+        eff_ghost_blur = 0.16;
+        eff_lens_dirt = 1.55;
+        eff_halation = 0.90;
+        eff_film_grain = 0.68;
+        eff_digital_degrade = 0.80; // Handheld night digital video camera degradation
+        eff_distortion = -0.05;
+        eff_lateral_ca = 1.15;
+        eff_catseye = 0.55;
+        eff_loca = 0.60;
+        eff_coating_warmth = 0.15;
+        eff_sa_profile = 0.25;
+        eff_swirly_bokeh = 0.20;
+        eff_field_curvature = 0.35;
+        eff_mtf_softness = 0.65;
+        eff_coma = 0.72;
+        eff_focus_breathing = 0.65;
+        eff_rolling_shutter = 10.0; // Handheld digital CMOS readout
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 1.85;      // Heavy micro-dust & scratches -> vivid ciliary corona
+        eff_pupil_phase = 1.30;
+        eff_offscreen_glare = 1.80;
+        eff_coating_nm = 0.0;       // True uncoated glass (~4% Fresnel per bounce!)
+        eff_lens_design = 0u;
+        preset_iso_max = 12800.0;   // Low-light night street digital sensor
+        preset_ap_min = 1.4;
+        preset_ap_max = 5.6;
+    } else if (lens_preset == 7) {
+        // 7. Dreamy Lo-Fi (28mm extreme stylized toy/lo-fi glass: 5-blade pentagon bokeh,
+        //    heavy barrel curvature, strong rainbow edge CA, ultra-creamy melting glow,
+        //    heavy halation & grain, pronounced 14ms lo-fi shutter skew)
+        blades = 5.0;
+        blade_curv = 0.00; // Bold pentagon bokeh & 10-point starbursts
+        anamorphic = 1.0;
+        if (auto_focal) {
+            focal_mm = clamp(28.0 * preset_focal_scale, 8.0, 400.0);
+        }
+        eff_glare_diff = 1.60;
+        eff_lens_ghosts = 1.75;
+        eff_ghost_ca = 2.40;
+        eff_ghost_blur = 0.22;
+        eff_lens_dirt = 1.25;
+        eff_halation = 1.45;
+        eff_film_grain = 1.15;
+        eff_digital_degrade = 1.20; // Heavy lo-fi digicam chroma blotches & readout texture
+        eff_distortion = -0.14; // Bold lo-fi barrel curve
+        eff_lateral_ca = 1.65;  // Vivid rainbow prism edges
+        eff_catseye = 0.85;
+        eff_loca = 0.95;
+        eff_coating_warmth = 0.70;
+        eff_sa_profile = -0.85; // Ultra-dreamy melting soft glow
+        eff_swirly_bokeh = 0.60;
+        eff_field_curvature = 0.90;
+        eff_mtf_softness = 0.92;
+        eff_coma = 0.88;
+        eff_focus_breathing = 0.95;
+        eff_rolling_shutter = 14.0;
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 1.40;
+        eff_pupil_phase = 1.45;
+        eff_offscreen_glare = 1.55;
+        eff_coating_nm = 78.0; // Warm golden-violet tint
+        eff_lens_design = 1u;
+        preset_iso_max = 6400.0;
+        preset_ap_min = 2.0;
+        preset_ap_max = 5.6;
+    } else if (lens_preset == 8) {
+        // 8. Smartphone (tiny-sensor deep focus: 15mm effective DoF, fixed 100% round
+        //    aperture with no polygonal starbursts, digitally corrected rectilinear frame,
+        //    zero 35mm film halation, pocket-smudged greasy glass haze, signature green-teal
+        //    protective cover-glass ghost dots & 12ms mobile CMOS rolling shutter)
+        blades = 9.0;
+        blade_curv = 1.00; // Fixed circular phone opening (no mechanical iris polygon)
+        anamorphic = 1.0;
+        if (auto_focal) {
+            focal_mm = clamp(15.0 * preset_focal_scale, 8.0, 400.0);
+        }
+        eff_glare_diff = 0.55;  // Soft pocket-lens smudge bloom, no cinema starbursts
+        eff_lens_ghosts = 0.95; // Distinct green-teal cover-glass reflection dots
+        eff_ghost_ca = 0.90;
+        eff_ghost_blur = 0.25;  // Crisp small mobile-glass reflection dots
+        eff_lens_dirt = 1.45;   // Finger-oil & pocket-lint smudges across bright lights
+        eff_halation = 0.00;    // Pure digital sensor (zero 35mm film halation!)
+        eff_film_grain = 0.65;  // High-ISO mobile shot noise in shadows/night
+        eff_digital_degrade = 1.35; // Authentic small-sensor chroma blotches, shadow read noise & row banding
+        eff_distortion = 0.00;  // Digitally auto-corrected by phone ISP
+        eff_lateral_ca = 0.08;  // Digitally auto-corrected CA
+        eff_catseye = 0.05;
+        eff_loca = 0.06;
+        eff_coating_warmth = -0.35; // Cool green-teal smartphone AR tint
+        eff_sa_profile = 0.00;
+        eff_swirly_bokeh = 0.00;
+        eff_field_curvature = 0.04;
+        eff_mtf_softness = 0.05;
+        eff_coma = 0.08;
+        eff_focus_breathing = 0.08;
+        eff_rolling_shutter = 12.0; // Typical 12ms mobile CMOS sensor readout
+        eff_anamorphic_mumps = 0.0;
+        eff_pupil_dust = 1.50;      // Greasy pocket glass ciliary haze
+        eff_pupil_phase = 0.45;
+        eff_offscreen_glare = 1.40; // Strong flat cover-glass edge wash in backlight
+        eff_coating_nm = 104.0;     // Green-teal smartphone glass reflection spectrum
+        eff_lens_design = 0u;
+        preset_iso_min = 50.0;      // Base ISO 50 on sunny daylight, up to 6400 in dark
+        preset_iso_max = 6400.0;
+        preset_ap_min = 1.8;        // Fixed smartphone f/1.8 lens in Program Auto
+        preset_ap_max = 1.8;
     }
 
     // Photometric calibration matched 1:1 to Photon midday radiance (~0.25)
     const float K = 12.5;
     const float iso_base = 100.0;
     const float scene_radiance_scale = 2.38;
-    float calibration = exp2(float(AUTO_EXPOSURE_BIAS)) * scene_radiance_scale * K / iso_base / 1.2;
+    float base_calibration = scene_radiance_scale * K / iso_base / 1.2;
+    float calibration = exp2(float(AUTO_EXPOSURE_BIAS)) * base_calibration;
 
 #if defined WORLD_OVERWORLD
     const float ref_exposure = 0.25;
@@ -361,15 +501,16 @@ void main() {
 
     float measured_log_luma = 0.0;
     if (initialized && total_weight > 0u) {
-#if AUTO_EXPOSURE == AUTO_EXPOSURE_SIMPLE
+#if POSTFX_MODE != POSTFX_MODE_MOVIE && AUTO_EXPOSURE == AUTO_EXPOSURE_SIMPLE
         measured_log_luma = full_log_sum;
 #else
+        // Movie mode always enforces trimmed histogram metering (immune to Gameplay AUTO_EXPOSURE)
         measured_log_luma = (trim_w_sum > 1e-5)
             ? (trim_log_sum / trim_w_sum)
             : full_log_sum;
 #endif
     } else {
-        measured_log_luma = log2(max(calibration / ref_exposure, 1e-4));
+        measured_log_luma = log2(max(base_calibration / ref_exposure, 1e-4));
     }
 
     float luminance = clamp(
@@ -389,14 +530,15 @@ void main() {
     bool instant_snap = !initialized;
 
 #if POSTFX_MODE == POSTFX_MODE_MOVIE && CAMERA_EXPOSURE_MODE == CAMERA_EXP_MANUAL
-    // Full Physical Manual (M): strict EV100 = log2(N^2 / t) - log2(ISO / 100)
+    // Full Physical Manual (M): strict EV100 = log2(N^2 / t) - log2(ISO / 100),
+    // completely decoupled from Gameplay AUTO_EXPOSURE_BIAS!
     target_fstop = clamp(float(CAMERA_APERTURE), 1.0, 22.0);
     target_shutter = rcp(clamp(float(CAMERA_SHUTTER_DENOM), 1.0, 8000.0));
     target_iso = clamp(float(CAMERA_ISO), 50.0, 25600.0);
     target_ev100 = log2((target_fstop * target_fstop) / target_shutter)
         - log2(target_iso / iso_base);
     target_exposure = clamp(
-        calibration * exp2(ev_ref - target_ev100),
+        base_calibration * exp2(ev_ref - target_ev100),
         1e-4,
         128.0
     );
@@ -422,31 +564,34 @@ void main() {
     target_ev100 = ev_ref - log2(max(target_exposure / max(calibration, 1e-5), 1e-6));
 
     // Scene darkness deficit beyond the exposure clamp pulls sensor ISO up
-    // realistically in deep caves & moonless nights while keeping screen mood dark.
+    // realistically in dark rooms, caves & moonless nights while keeping screen mood dark.
+    // Photon's cave ambient floor compresses dark rooms to ~8.5 stops below midday
+    // (vs ~14 stops physically), so scale deficit by 1.45x into true EV100 space!
     float ev_scene_raw = ev_ref - log2(max(full_exposure / max(calibration, 1e-5), 1e-6));
-    float low_light_deficit = max0(target_ev100 - ev_scene_raw) * 0.5;
+    float low_light_deficit = max0(target_ev100 - ev_scene_raw) * 1.45;
     float ev_eff = target_ev100 - low_light_deficit;
 
     #if POSTFX_MODE == POSTFX_MODE_MOVIE && CAMERA_EXPOSURE_MODE == CAMERA_EXP_AUTO
-    // Program Auto: opens aperture in dim light (f/1.8) and stops down in bright sun (f/5.6)
-    float ap_u = clamp01((target_ev100 - (ev_ref - 3.5)) * 0.25);
-    target_fstop = 1.8 * pow(5.6 / 1.8, ap_u);
+    // Program Auto: opens to preset's widest aperture in dim light and stops down in bright sun
+    float ap_u = clamp01((ev_eff - (ev_ref - 4.0)) * 0.25);
+    target_fstop = preset_ap_min * pow(max(preset_ap_max / max(preset_ap_min, 1.0), 1.0), ap_u);
     #else
     target_fstop = clamp(float(CAMERA_APERTURE), 1.0, 22.0);
     #endif
 
-    // Solve cinema shutter (1/48s floor, 1/4000s ceiling) & auto-ISO
+    // Solve cinema shutter (1/48s floor, 1/4000s ceiling) & per-preset Auto-ISO
     const float base_shutter = 1.0 / 48.0;
     const float max_shutter = 1.0 / 4000.0;
-    const float iso_min = 100.0;
-    const float iso_max = 12800.0;
+    float iso_min = preset_iso_min;
+    float iso_max = preset_iso_max;
 
-    float solved_t = (target_fstop * target_fstop) * exp2(-ev_eff);
+    // Account for base ISO != 100 (e.g. Smartphone ISO 50 on bright sun)
+    float solved_t = (target_fstop * target_fstop) * (iso_base / iso_min) * exp2(-ev_eff);
     float solved_iso = iso_min;
     if (solved_t > base_shutter) {
         solved_t = base_shutter;
         solved_iso = clamp(
-            iso_min * ((target_fstop * target_fstop) / solved_t) * exp2(-ev_eff),
+            iso_base * ((target_fstop * target_fstop) / solved_t) * exp2(-ev_eff),
             iso_min,
             iso_max
         );
@@ -481,7 +626,9 @@ void main() {
     float final_fstop = exp2(mix(log2(max(target_fstop, 1.0)), log2(max(prev_fstop, 1.0)), blend));
     float final_shutter = exp2(mix(log2(max(target_shutter, 1e-5)), log2(max(prev_shutter, 1e-5)), blend));
     float final_iso = exp2(mix(log2(max(target_iso, 50.0)), log2(max(prev_iso, 50.0)), blend));
-    float final_ev100 = ev_ref - log2(max(final_exp / max(calibration, 1e-5), 1e-6));
+    // Exact self-consistent EV100 matching the solved (f-stop, shutter, ISO) exposure triangle
+    float final_ev100 = log2((final_fstop * final_fstop) / max(final_shutter, 1e-5))
+        - log2(max(final_iso, 50.0) / iso_base);
 
     // Smooth center-zone Auto-Focus distance (meters)
     float prev_focus = camera_state.focus_distance_m;
@@ -505,6 +652,11 @@ void main() {
     // Log-distance focus pull feels identically smooth at 1 m and at 50 m
     float af_blend = (dof_focus_opt >= 0.0 || !initialized) ? 0.0 : exp(-6.5 * dt);
     float final_focus = exp2(mix(log2(max(target_focus, 0.15)), log2(max(prev_focus, 0.15)), af_blend));
+    // Track focus pull + aperture change rate (for DoF-aware TAA history rejection)
+    float focus_delta = abs(log2(max(final_focus, 0.15) / max(prev_focus, 0.15)));
+    float ap_delta = abs(log2(max(final_fstop, 1.0) / max(prev_fstop, 1.0)));
+    float prev_fvel = initialized ? clamp01(camera_state.focus_vel) : 0.0;
+    float focus_vel = clamp01(max(max(focus_delta, ap_delta * 1.5), prev_fvel * exp(-14.0 * dt)));
 
     // Thin-lens physical Circle of Confusion scale:
     // CoC_sensor_mm = (f_mm^2 / (N * (z_focus - f_m))) * |z - z_focus| / z
@@ -565,6 +717,8 @@ void main() {
     camera_state.shutter_blur_scale = shutter_blur_scale;
     camera_state.hist_low_bin = low_bin_pos;
     camera_state.hist_high_bin = high_bin_pos;
+    camera_state.focus_vel = focus_vel;
+    camera_state.eff_digital_degrade = eff_digital_degrade;
 
     camera_state.eff_glare_diff = eff_glare_diff;
     camera_state.eff_lens_ghosts = eff_lens_ghosts;

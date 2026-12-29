@@ -47,8 +47,8 @@ layout(std430, binding = 9) readonly buffer CameraStateBuffer {
     // Histogram trim window bounds for DEBUG_VIEW_HISTOGRAM [0..HISTOGRAM_BINS]
     float hist_low_bin;
     float hist_high_bin;
-    float reserved_f0;
-    float reserved_f1;
+    float focus_vel;           // |log2(focus_now / focus_prev)| per frame for DoF-aware TAA
+    float eff_digital_degrade; // [0..2]: ISO-coupled CMOS digital sensor degradation (chroma blotches, read noise, row banding)
 
     // Normalized PDF [0..1] for DEBUG_VIEW_HISTOGRAM
     float hist_pdf[128];
@@ -111,12 +111,17 @@ vec2 camera_native_sensor_mm() {
 #endif
 }
 
-// Inscribed viewport crop (width, height) in mm strictly INSIDE the physical
-// sensor rectangle (just like a cinema camera shooting 16:9 / 1.91:1 / 21:9
-// inside a 36x24mm Full-Frame or 56x41.5mm MF645 gate!).
+// Effective sensor dimensions (width, height) in mm:
+//   - CAMERA_SENSOR_FIT == 1 (Match Window): matches window aspect directly
+//     at native physical sensor height (e.g. 45.8 x 24.0 mm at 1920x1006 FF35)
+//   - CAMERA_SENSOR_FIT == 0 (Inscribed Crop): crops viewport strictly INSIDE
+//     the fixed physical 3:2 / 4:3 sensor rectangle (e.g. 36.0 x 18.85 mm)
 vec2 camera_crop_sensor_mm(float aspect) {
     vec2 native = camera_native_sensor_mm();
     float asp = max(aspect, 0.25);
+    if (int(CAMERA_SENSOR_FIT) == 1) {
+        return vec2(native.y * asp, native.y);
+    }
     float native_asp = native.x / native.y;
     if (asp >= native_asp) {
         return vec2(native.x, native.x / asp);

@@ -45,6 +45,8 @@ uniform vec2 taa_offset;
 
 shared uint s_max_near_u;
 shared uint s_max_far_u;
+shared vec4 s_half_tile[16][16];
+shared vec4 s_mip1_tile[8][8];
 
 void main() {
     uint lid = gl_LocalInvocationIndex;
@@ -60,6 +62,10 @@ void main() {
     dof_quadrant_sizes(full_res, half_max, half_res);
 
     ivec2 hpos = ivec2(gl_GlobalInvocationID.xy);
+    int lx = int(gl_LocalInvocationID.x);
+    int ly = int(gl_LocalInvocationID.y);
+    vec4 half_val = vec4(0.0);
+
     if (all(lessThan(hpos, half_res))) {
         ivec2 base = min(hpos * 2, act_res - 1);
         ivec2 p00 = base;
@@ -121,27 +127,44 @@ void main() {
         float px_coc_full = 1.0 / float(max(act_res.y, 1));
         float abs_coc = abs(best_coc);
 
-        if (luma_ev > 1.55 && abs_coc > 2.2 * px_coc_full) {
-            // Check 4-tap wider neighborhood (+/-3 px) to reject huge flat bright patches
+        if (luma_ev > 3.80 && abs_coc > 2.2 * px_coc_full) {
+            // Check 4-tap wider neighborhood (+/-3 px) to reject flat bright surfaces
+            // AND daytime sky gaps peeking behind dark foliage (which are NOT stars!).
             ivec2 bp = (best_idx == 0) ? p00 : ((best_idx == 1) ? p10 : ((best_idx == 2) ? p01 : p11));
-            float n0 = dot(max0(texelFetch(colortex0, clamp(bp + ivec2( 3,  0), ivec2(0), act_res - 1), 0).rgb), luminance_weights_rec2020);
-            float n1 = dot(max0(texelFetch(colortex0, clamp(bp + ivec2(-3,  0), ivec2(0), act_res - 1), 0).rgb), luminance_weights_rec2020);
-            float n2 = dot(max0(texelFetch(colortex0, clamp(bp + ivec2( 0,  3), ivec2(0), act_res - 1), 0).rgb), luminance_weights_rec2020);
-            float n3 = dot(max0(texelFetch(colortex0, clamp(bp + ivec2( 0, -3), ivec2(0), act_res - 1), 0).rgb), luminance_weights_rec2020);
+            ivec2 np0 = clamp(bp + ivec2( 3,  0), ivec2(0), act_res - 1);
+            ivec2 np1 = clamp(bp + ivec2(-3,  0), ivec2(0), act_res - 1);
+            ivec2 np2 = clamp(bp + ivec2( 0,  3), ivec2(0), act_res - 1);
+            ivec2 np3 = clamp(bp + ivec2( 0, -3), ivec2(0), act_res - 1);
+
+            float n0 = dot(max0(texelFetch(colortex0, np0, 0).rgb), luminance_weights_rec2020);
+            float n1 = dot(max0(texelFetch(colortex0, np1, 0).rgb), luminance_weights_rec2020);
+            float n2 = dot(max0(texelFetch(colortex0, np2, 0).rgb), luminance_weights_rec2020);
+            float n3 = dot(max0(texelFetch(colortex0, np3, 0).rgb), luminance_weights_rec2020);
             float local_avg = 0.25 * (n0 + n1 + n2 + n3);
             float contrast_ratio = best_l / max(local_avg, 1e-4);
 
-            // Sky pixels only splat sharp point sources (stars, solar limb glints)
-            bool pass_contrast = best_sky
-                ? (luma_ev > 2.1 && contrast_ratio > 1.65)
-                : (contrast_ratio > 1.28 || luma_ev > 4.2);
+            // Sky pixels ONLY splat genuine pinpoint night stars surrounded by dark sky
+            // (never bright daytime sky/clouds peeking through tree canopy leaves!).
+            bool pass_contrast = false;
+            if (best_sky) {
+                float d0 = texelFetch(depthtex0, np0, 0).x;
+                float d1 = texelFetch(depthtex0, np1, 0).x;
+                float d2 = texelFetch(depthtex0, np2, 0).x;
+                float d3 = texelFetch(depthtex0, np3, 0).x;
+                bool all_sky_nbr = (min(min(d0, d1), min(d2, d3)) >= 1.0 - 1e-5);
+                bool dark_sky_bg = (local_avg * exposure < 0.75);
+                pass_contrast = all_sky_nbr && dark_sky_bg && (contrast_ratio > 2.20);
+            } else {
+                // World geometry: strictly true HDR emitters / specular glints (never diffuse sunlit leaves!)
+                pass_contrast = (contrast_ratio > 1.65);
+            }
 
             if (pass_contrast) {
-                float ramp_l = smoothstep(1.55, 3.20, luma_ev);
+                float ramp_l = smoothstep(3.80, 7.50, luma_ev);
                 float ramp_c = smoothstep(2.2 * px_coc_full, 4.8 * px_coc_full, abs_coc);
                 float contrast_gate = best_sky
-                    ? smoothstep(1.65, 2.60, contrast_ratio)
-                    : clamp01(max(smoothstep(1.25, 2.10, contrast_ratio), smoothstep(4.2, 8.0, luma_ev)));
+                    ? smoothstep(2.20, 3.50, contrast_ratio)
+                    : smoothstep(1.65, 2.60, contrast_ratio);
                 float extract_frac = clamp01(ramp_l * ramp_c * contrast_gate) * 0.85;
 
                 if (extract_frac > 0.02) {
@@ -189,7 +212,8 @@ void main() {
             rgb = vec3(0.0);
         }
 
-        imageStore(colorimg13, hpos, vec4(min(rgb, vec3(60000.0)), coc_avg));
+        half_val = vec4(min(rgb, vec3(60000.0)), coc_avg);
+        imageStore(colorimg13, hpos, half_val);
 
         // Track tile max Near and Far CoC across the 2x2 full-res footprint
         float near_c = max0(-c_min);
@@ -200,11 +224,83 @@ void main() {
         if (far_u > 0u)  atomicMax(s_max_far_u, far_u);
     }
 
+    s_half_tile[ly][lx] = half_val;
+    memoryBarrierShared();
     barrier();
 
+    ivec2 mip1_orig, mip1_res, mip2_orig, mip2_res;
+    dof_far_mip_layout(half_max, half_res, mip1_orig, mip1_res, mip2_orig, mip2_res);
+    float px_coc_half = 1.0 / float(max(half_res.y, 1));
+
+    // Build CoC-safe Far-only Mip1 (quarter-res, 2x2 half-res avg) in unused TR quadrant:
+    // excludes sharp/in-focus foreground pixels (coc <= 0.15 px) so foreground trunks
+    // NEVER bleed dark halos into distant sky, while pre-averaging bright sky & dark
+    // defocused background to eliminate sparse-gather Poisson dithering!
+    if ((lx & 1) == 0 && (ly & 1) == 0) {
+        vec4 q00 = s_half_tile[ly][lx];
+        vec4 q10 = s_half_tile[ly][lx + 1];
+        vec4 q01 = s_half_tile[ly + 1][lx];
+        vec4 q11 = s_half_tile[ly + 1][lx + 1];
+
+        float w00 = smoothstep(0.15 * px_coc_half, 1.0 * px_coc_half, q00.a);
+        float w10 = smoothstep(0.15 * px_coc_half, 1.0 * px_coc_half, q10.a);
+        float w01 = smoothstep(0.15 * px_coc_half, 1.0 * px_coc_half, q01.a);
+        float w11 = smoothstep(0.15 * px_coc_half, 1.0 * px_coc_half, q11.a);
+        float wsum = w00 + w10 + w01 + w11;
+
+        vec4 m1 = vec4(0.0);
+        if (wsum > 1e-4) {
+            vec3 rgb_m1 = (w00 * q00.rgb + w10 * q10.rgb + w01 * q01.rgb + w11 * q11.rgb) / wsum;
+            float coc_m1 = (w00 * q00.a + w10 * q10.a + w01 * q01.a + w11 * q11.a) / wsum;
+            m1 = vec4(min(max0(rgb_m1), vec3(60000.0)), coc_m1);
+        }
+        s_mip1_tile[ly >> 1][lx >> 1] = m1;
+
+        ivec2 m1_pos = hpos >> 1;
+        if (all(lessThan(m1_pos, mip1_res))) {
+            ivec2 dst1 = mip1_orig + m1_pos;
+            if (all(lessThan(dst1, full_res))) {
+                imageStore(colorimg13, dst1, m1);
+            }
+        }
+    }
+
+    memoryBarrierShared();
+    barrier();
+
+    // Build CoC-safe Far-only Mip2 (eighth-res, 4x4 half-res avg) for wide cinema bokeh
+    if ((lx & 3) == 0 && (ly & 3) == 0) {
+        int mx = lx >> 1;
+        int my = ly >> 1;
+        vec4 p00 = s_mip1_tile[my][mx];
+        vec4 p10 = s_mip1_tile[my][mx + 1];
+        vec4 p01 = s_mip1_tile[my + 1][mx];
+        vec4 p11 = s_mip1_tile[my + 1][mx + 1];
+
+        float w00 = step(1e-5, p00.a);
+        float w10 = step(1e-5, p10.a);
+        float w01 = step(1e-5, p01.a);
+        float w11 = step(1e-5, p11.a);
+        float wsum = w00 + w10 + w01 + w11;
+
+        vec4 m2 = vec4(0.0);
+        if (wsum > 0.5) {
+            vec3 rgb_m2 = (w00 * p00.rgb + w10 * p10.rgb + w01 * p01.rgb + w11 * p11.rgb) / wsum;
+            float coc_m2 = (w00 * p00.a + w10 * p10.a + w01 * p01.a + w11 * p11.a) / wsum;
+            m2 = vec4(min(max0(rgb_m2), vec3(60000.0)), coc_m2);
+        }
+
+        ivec2 m2_pos = hpos >> 2;
+        if (all(lessThan(m2_pos, mip2_res))) {
+            ivec2 dst2 = mip2_orig + m2_pos;
+            if (all(lessThan(dst2, full_res))) {
+                imageStore(colorimg13, dst2, m2);
+            }
+        }
+    }
+
     if (lid == 0u) {
-        // Store 16x16 half-res tile max CoC in unused colortex13 TR quadrant
-        // (eliminates previous colortex6 RT-AO history overwrite!)
+        // Store 16x16 half-res tile max CoC in bottom-left of colortex13 TR quadrant
         ivec2 tile_coord = ivec2(gl_WorkGroupID.xy);
         ivec2 dst_tile = half_max + tile_coord;
         if (all(lessThan(dst_tile, full_res))) {

@@ -88,14 +88,32 @@ float dof_signed_coc_uv(float z_m) {
 }
 
 // Disjoint quadrant layout inside full-res colortex13 (RGBA16F):
-//   BL [0 .. half_res)                                  : half-res (HDR rgb, signed_coc_uv)
-//   BR [half_max.x + 0 .. half_res.x, 0 .. half_res.y)  : Far-field bokeh (rgb, weight)
+//   BL [0 .. half_res)                                  : half-res (HDR rgb, signed_coc_uv) [Mip0]
+//   BR [half_max.x + 0 .. half_res.x, 0 .. half_res.y)  : Far-field bokeh (rgb, far_conf)
 //   TL [0 .. half_res.x, half_max.y + 0 .. half_res.y)  : Near-field bokeh (rgb, alpha)
-//   TR [half_max.x + tile.x, half_max.y + tile.y]       : 16x16 tile max (near_norm, far_norm)
+//   TR bottom-left [half_max + tile]                    : 16x16 tile max (near_norm, far_norm)
+//   TR upper-left  [mip1_orig + (hpos >> 1)]            : Quarter-res Far-only prefilter (Mip1)
+//   TR upper-right [mip2_orig + (hpos >> 2)]            : Eighth-res Far-only prefilter (Mip2)
 void dof_quadrant_sizes(ivec2 full_res, out ivec2 half_max, out ivec2 half_res) {
     half_max = max(full_res >> 1, ivec2(1));
     ivec2 act_res = max(ivec2(round(vec2(full_res) * taau_render_scale)), ivec2(2));
     half_res = clamp(act_res >> 1, ivec2(1), half_max);
+}
+
+void dof_far_mip_layout(
+    ivec2 half_max,
+    ivec2 half_res,
+    out ivec2 mip1_orig,
+    out ivec2 mip1_res,
+    out ivec2 mip2_orig,
+    out ivec2 mip2_res
+) {
+    int tiles_y = (half_res.y + 15) >> 4;
+    mip1_res = max((half_res + 1) >> 1, ivec2(1));
+    mip2_res = max((half_res + 3) >> 2, ivec2(1));
+    int mip_y0 = half_max.y + tiles_y + 2;
+    mip1_orig = ivec2(half_max.x, mip_y0);
+    mip2_orig = ivec2(half_max.x + mip1_res.x + 2, mip_y0);
 }
 
 // Radius of an N-bladed curved polygonal iris along angle of vector p.

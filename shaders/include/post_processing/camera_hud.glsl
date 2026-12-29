@@ -39,17 +39,21 @@ void hud_kv4_f(uint a, uint b, uint c, uint d, float v) {
 
 void hud_print_preset_name(int p) {
     if (p == 1) {
-        hud_c4(_A, _R, _R, _I); print_char(_space); hud_c4(_M, _A, _S, _T); hud_c2(_E, _R);
+        hud_c4(_C, _L, _E, _A); hud_c2(_N, _space); hud_c4(_M, _O, _D, _E); hud_c2(_R, _N);
     } else if (p == 2) {
-        hud_c4(_C, _O, _O, _K); hud_c2(_E, _space); hud_c4(_1, _9, _7, _0); print_char(_s);
+        hud_c4(_W, _A, _R, _M); print_char(_space); hud_c4(_7, _0, _s, _space); hud_c4(_F, _I, _L, _M);
     } else if (p == 3) {
         hud_c4(_A, _N, _A, _M); hud_c4(_O, _R, _P, _H); hud_c4(_I, _C, _space, _2); print_char(_x);
     } else if (p == 4) {
-        hud_c4(_D, _I, _R, _T); hud_c2(_Y, _space); hud_c4(_S, _T, _R, _E); hud_c2(_E, _T);
+        hud_c4(_S, _W, _I, _R); hud_c3(_L, _Y, _space); hud_c4(_V, _I, _N, _T); hud_c3(_A, _G, _E);
     } else if (p == 5) {
-        hud_c4(_T, _E, _L, _E); print_char(_space); hud_c4(_6, _5, _m, _m);
+        hud_c4(_S, _O, _A, _P); print_char(_space); hud_c4(_B, _U, _B, _B); hud_c2(_L, _E);
     } else if (p == 6) {
-        hud_c4(_H, _E, _L, _I); hud_c4(_O, _S, _minus, _4); print_char(_4);
+        hud_c4(_U, _N, _C, _O); hud_c4(_A, _T, _E, _D); print_char(_space); hud_c4(_N, _E, _O, _N);
+    } else if (p == 7) {
+        hud_c4(_D, _R, _E, _A); hud_c3(_M, _Y, _space); hud_c4(_L, _O, _minus, _F); print_char(_I);
+    } else if (p == 8) {
+        hud_c4(_S, _M, _A, _R); hud_c4(_T, _P, _H, _O); hud_c2(_N, _E);
     } else {
         hud_c4(_C, _U, _S, _T); hud_c2(_O, _M);
     }
@@ -57,11 +61,11 @@ void hud_print_preset_name(int p) {
 
 void hud_print_design_tag(uint d) {
     if (d == 1u) {
-        hud_c4(_C, _O, _O, _K); print_char(_E);
+        hud_c4(_V, _I, _N, _T); hud_c4(_minus, _G, _L, _S);
     } else if (d == 2u) {
         hud_c4(_A, _N, _A, _M); hud_c4(_minus, _C, _Y, _L);
     } else {
-        hud_c4(_D, _B, _L, _minus); hud_c4(_G, _A, _U, _S); print_char(_S);
+        hud_c4(_S, _T, _D, _minus); hud_c4(_P, _R, _I, _M); print_char(_E);
     }
 }
 
@@ -103,7 +107,7 @@ void render_camera_hud(inout vec3 srgb, ivec2 texel, int hud_mode) {
     hud_c2(_space, _space);
     print_float(clamp(camera_state.focal_length_mm, 8.0, 400.0));
     hud_c4(_m, _m, _space, _open_bracket);
-    print_int(int(round(clamp(camera_state.sensor_crop_w_mm, 12.0, 90.0))));
+    print_int(int(round(clamp(camera_state.sensor_crop_w_mm, 12.0, 180.0))));
     print_char(_x);
     print_int(int(round(clamp(camera_state.sensor_height_mm, 8.0, 80.0))));
     print_char(_close_bracket);
