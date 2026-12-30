@@ -400,14 +400,10 @@ vec3 blend_layers_with_fog(
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
 
-    // Sample textures
+    // Sample textures (defer colortex2/3/13 until needed to keep Wave64 VGPRs <= 64)
 
     float front_depth = texelFetch(depthtex0, texel, 0).x;
     float back_depth = texelFetch(depthtex1, texel, 0).x;
-
-    vec4 refraction_data = texelFetch(colortex3, texel, 0);
-    vec4 glass_filter_data = texelFetch(colortex2, texel, 0);
-    vec4 translucent_color = texelFetch(colortex13, texel, 0);
 
     // LoD mod support
 
@@ -429,9 +425,6 @@ void main() {
 
     bool is_translucent = front_depth != back_depth;
     bool is_sky = back_depth == 1.0 && back_depth_lod == 1.0;
-    bool is_glass_filter = is_translucent && glass_filter_data.a > 0.5;
-    bool is_water_surface
-        = is_translucent && glass_filter_data.a < 0.1 && refraction_data != vec4(0.0);
 
     // Space conversions
 
@@ -450,14 +443,24 @@ void main() {
         front_is_lod_terrain
     );
     vec3 front_position_scene = view_to_scene_space(front_position_view);
+#if !defined VL || defined LOD_MOD_ACTIVE
     vec3 front_position_world = front_position_scene + cameraPosition;
+#else
+    vec3 front_position_world = vec3(0.0);
+#endif
 
     vec3 back_position_screen
         = vec3(uv, back_is_lod_terrain ? back_depth_lod : back_depth);
     vec3 back_position_view
         = screen_to_view_space(back_position_screen, !still_sky, back_is_lod_terrain);
+    float back_view_dist = length(back_position_view);
+    float back_linear_z = max0(-back_position_view.z);
+#if !defined VL || defined LOD_MOD_ACTIVE
     vec3 back_position_world
         = view_to_scene_space(back_position_view) + cameraPosition;
+#else
+    vec3 back_position_world = vec3(0.0);
+#endif
 
     vec3 direction_world;
     float view_distance;
@@ -472,11 +475,7 @@ void main() {
     float froxel_z_far = froxel_current_max_dist(far, isEyeInWater);
     float front_linear_z = max0(-front_position_view.z);
     float neg_view_dir_z = max(front_linear_z * rcp(max(length(front_position_view), 1e-4)), 1e-4);
-    float z_dither = texelFetch(
-        stbn_tex,
-        ivec3(texel & 63, frameCounter & 63),
-        0
-    ).r;
+    float z_dither = 0.0;
     // Always use exact 8-tap trilinear Z-interpolation in the integrated froxel
     // volume: Z-slice blue-noise dithering causes harsh grain on thick (>50 m)
     // slices in motion and dotty patterns up close.
@@ -496,25 +495,33 @@ void main() {
         fog_transmittance,
         fog_scattering
     );
+#endif
 
-    vec3 back_fog_trans = fog_transmittance;
-    vec3 back_fog_scat = fog_scattering;
+    vec4 refraction_data = is_translucent ? texelFetch(colortex3, texel, 0) : vec4(0.0);
+    vec4 glass_filter_data = is_translucent ? texelFetch(colortex2, texel, 0) : vec4(1.0, 1.0, 1.0, 0.0);
+    bool is_water_surface
+        = is_translucent && glass_filter_data.a < 0.1 && refraction_data != vec4(0.0);
+
+#if defined VL
+    f16vec3 back_fog_trans_h = f16vec3(min(fog_transmittance, vec3(65504.0)));
+    f16vec3 back_fog_scat_h = f16vec3(min(fog_scattering, vec3(65504.0)));
     if (is_translucent && !(is_water_surface && isEyeInWater != 1 && glass_filter_data.a < 0.1) && !back_is_hand) {
-        float back_linear_z = max0(-back_position_view.z);
-        float back_ray_dist = length(back_position_view);
+        vec3 bft, bfs;
         sample_froxel_fog_with_far(
             uv,
             back_linear_z,
-            back_ray_dist,
+            back_view_dist,
             neg_view_dir_z,
             direction_world,
             is_sky,
             froxel_z_far,
             z_dither,
             froxel_use_trilinear,
-            back_fog_trans,
-            back_fog_scat
+            bft,
+            bfs
         );
+        back_fog_trans_h = f16vec3(min(bft, vec3(65504.0)));
+        back_fog_scat_h = f16vec3(min(bfs, vec3(65504.0)));
     }
 #endif
 
@@ -530,7 +537,7 @@ void main() {
     vec2 fb_max = (vec2(full_active) - 0.5) / vec2(full_size);
 
     vec2 refracted_uv = uv;
-    float layer_dist = abs(view_distance - length(back_position_view));
+    float layer_dist = abs(view_distance - back_view_dist);
 
 #if REFRACTION != REFRACTION_OFF
     if (is_translucent && refraction_data != vec4(0.0)) {
@@ -587,6 +594,7 @@ void main() {
     vec2 refracted_fb_uv
         = clamp(refracted_uv * taau_render_scale, fb_min, fb_max);
     fragment_color = texture(colortex0, refracted_fb_uv).rgb;
+    vec4 translucent_color = texelFetch(colortex13, texel, 0);
     // Deferred shading already integrated clouds over the opaque surface.
     // Keep its background premultiplied by cloud transmission, separating
     // only the foreground source while blending water, glass and fog.
@@ -713,8 +721,8 @@ void main() {
         ,
         fog_transmittance,
         fog_scattering,
-        back_fog_trans,
-        back_fog_scat
+        vec3(back_fog_trans_h),
+        vec3(back_fog_scat_h)
 #endif
     );
 

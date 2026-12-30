@@ -254,14 +254,24 @@ void froxel_sample_xy_bilinear(
     ivec2 x01 = clamp(ivec2(i0.x, i0.x + 1), ivec2(0), ivec2(FROXEL_X - 1));
     ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(FROXEL_Y - 1));
 
-    vec3 s00, t00, s10, t10, s01, t01, s11, t11;
-    froxel_load_integrated(ivec3(x01.x, y01.x, iz), s00, t00);
-    froxel_load_integrated(ivec3(x01.y, y01.x, iz), s10, t10);
-    froxel_load_integrated(ivec3(x01.x, y01.y, iz), s01, t01);
-    froxel_load_integrated(ivec3(x01.y, y01.y, iz), s11, t11);
+    vec3 s, t;
+    float w00 = (1.0 - f.x) * (1.0 - f.y);
+    float w10 = f.x * (1.0 - f.y);
+    float w01 = (1.0 - f.x) * f.y;
+    float w11 = f.x * f.y;
 
-    out_scatter = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
-    out_trans = mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
+    froxel_load_integrated(ivec3(x01.x, y01.x, iz), s, t);
+    out_scatter = s * w00;
+    out_trans = t * w00;
+    froxel_load_integrated(ivec3(x01.y, y01.x, iz), s, t);
+    out_scatter += s * w10;
+    out_trans += t * w10;
+    froxel_load_integrated(ivec3(x01.x, y01.y, iz), s, t);
+    out_scatter += s * w01;
+    out_trans += t * w01;
+    froxel_load_integrated(ivec3(x01.y, y01.y, iz), s, t);
+    out_scatter += s * w11;
+    out_trans += t * w11;
 }
 
 // Read integrated froxel fog at frustum UV and positive linear view depth (-view_pos.z).
