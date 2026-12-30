@@ -1,11 +1,13 @@
-// Full-Res Wave32 Path-Traced Water Specular Reflections (composite1_a).
+// Full-Res Wave32 Path-Traced Translucent Specular Reflections (composite1_a).
 //
-// Runs immediately after gbuffers_water and before c1_blend_layers:
-//   - 0 overdraw & 0 helper-lane waste (front-most visible water pixels only)
-//   - Wave32 (8x4) occupancy matching deferred4_a (~112 VGPR / 0 spills)
+// Handles ALL reflective gbuffers_water surfaces (water, clear/stained/tinted
+// glass, translucent ice, honey, slime) immediately after gbuffers_water and
+// before c1_blend_layers:
+//   - 0 overdraw & 0 helper-lane waste (front-most visible translucent pixels)
+//   - Wave32 (8x4) occupancy (~96 VGPR / 0 spills)
 //   - PT-first across the full voxel clipmap (X-cross plants + alpha-cutout
-//     leaves/vines/bamboo + 2-bounce glossy hits), with 1-ray smooth SSR + sky
-//     fallback strictly on clipmap exit so distant mountains/trees never clip.
+//     leaves/vines/bamboo + U4-B water/glass + U6 godrays/halos), with 1-ray
+//     smooth SSR + roof-checked sky fallback strictly on clipmap exit.
 //   - Composites directly into colorimg13 (colortex13, RGBA16F, 0 new images).
 
 #include "/include/global.glsl"
@@ -19,11 +21,9 @@ layout(rgba16f) uniform image2D colorimg13;
 
 uniform sampler2D noisetex;
 uniform sampler2D block_atlas;
-uniform sampler2D colortex2; // stained glass / water optical filter
-uniform sampler2D colortex3; // water refraction normal (non-zero = water)
 uniform sampler2D colortex4; // sky map & light/ambient colors
 uniform sampler2D colortex5; // previous frame scene color (for distant SSR fallback)
-uniform sampler2D colortex7; // water reflection G-buffer from gbuffers_water
+uniform sampler2D colortex7; // translucent reflection G-buffer from gbuffers_water (cleared at frame start)
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
 uniform sampler2D colortex8; // cloud shadow map
 #endif
@@ -128,18 +128,20 @@ vec3 light_color;
 #define VOXEL_FACE_CACHE_READONLY
 #include "/include/lighting/rt/pt_reflections.glsl"
 
-// Lightweight 1-ray smooth distant SSR fallback for water PT rays that escape
-// the voxel clipmap without hitting a voxel (catches distant mountains/islands/
-// bamboo and DH/Voxy horizon, falling back cleanly to colortex4 sky).
-// Strips baked camera->hit Froxel fog from colortex5 and applies exact
-// reflected-segment analytic fog (water->hit) so PT and SSR match 1:1 with
-// zero double-fogged milky sheet.
-vec3 water_distant_ssr_fallback(
+// Lightweight 1-ray smooth distant SSR fallback for translucent PT rays that
+// escape the voxel clipmap or lie beyond the PT pixel horizon. Strips baked
+// camera->hit Froxel fog from colortex5 and applies exact reflected-segment
+// analytic fog so PT and SSR match 1:1. Uses the physically roof-checked
+// `sky_fallback` (from pt_refl_trace when traced, or colortex4 sky beyond PT
+// horizon) so indoor windows looking out doorways keep true sky while sealed
+// caves stay leak-free.
+vec3 translucent_distant_ssr_fallback(
     vec3 screen_pos,
     vec3 view_pos,
     vec3 scene_pos,
     vec3 ray_dir,
     float skylight,
+    vec3 sky_fallback,
     ivec2 texel
 ) {
 #ifdef ENVIRONMENT_REFLECTIONS
@@ -220,14 +222,7 @@ vec3 water_distant_ssr_fallback(
                     return ssr_col;
                 }
 #ifdef SKY_REFLECTIONS
-#if defined WORLD_OVERWORLD
-                vec3 sky = bicubic_filter(colortex4, project_sky(ray_dir)).rgb
-                    * pow12(linear_step(0.0, 0.75, skylight));
-#else
-                vec3 sky = texture(colortex4, project_sky(ray_dir)).rgb;
-#endif
-                sky = (!any(isnan(sky)) && !any(isinf(sky))) ? max0(sky) : vec3(0.0);
-                return mix(sky, ssr_col, border);
+                return mix(sky_fallback, ssr_col, border);
 #else
                 return ssr_col * border;
 #endif
@@ -236,6 +231,14 @@ vec3 water_distant_ssr_fallback(
     }
 #endif
 
+#ifdef SKY_REFLECTIONS
+    return sky_fallback;
+#else
+    return vec3(0.0);
+#endif
+}
+
+vec3 translucent_far_sky(vec3 ray_dir, float skylight) {
 #ifdef SKY_REFLECTIONS
 #if defined WORLD_OVERWORLD
     vec3 sky = bicubic_filter(colortex4, project_sky(ray_dir)).rgb
@@ -268,13 +271,10 @@ void main() {
         return;
     }
 
-    // Validate current-frame water surface (colortex3 & colortex2 are cleared in
-    // deferred4.fsh; colortex7 holds hardware-depth-tested water reflection data).
-    if (texelFetch(colortex3, texel, 0) == vec4(0.0)
-        || texelFetch(colortex2, texel, 0).a > 0.5) {
-        return;
-    }
-
+    // colortex7 is hardware-cleared to 0 at frame start and written with blend=off
+    // by gbuffers_water (water, glass, tinted glass, ice, honey, slime), so the
+    // front-most reflective translucent surface always wins cleanly even when
+    // water and stained glass overlap.
     vec4 wd = texelFetch(colortex7, texel, 0);
     if (wd.z <= 1e-4) {
         return;
@@ -297,11 +297,12 @@ void main() {
     length_normalize(position_scene - eye_scene, direction_world, view_dist);
 
     vec3 normal = decode_unit_vector(wd.xy);
-    uint packed_fs = uint(round(max0(wd.w)));
-    uint face = min(packed_fs >> 4u, 5u);
-    float skylight = float(packed_fs & 15u) * (1.0 / 15.0);
+    uint packed_meta = uint(round(max0(wd.w)));
+    float skylight = float(packed_meta & 15u) * (1.0 / 15.0);
+    uint face = min((packed_meta >> 4u) & 7u, 5u);
+    float roughness = max(float((packed_meta >> 7u) & 7u) * 0.05, 0.02);
+    bool is_water_surf = ((packed_meta >> 10u) & 1u) != 0u;
     vec3 flat_normal = voxel_face_normal(face);
-    float roughness = (face == 2u || face == 3u) ? 0.02 : 0.10;
 
     vec3 pt_ray_dir = reflect(direction_world, normal);
     if (dot(flat_normal, pt_ray_dir) <= 0.0) {
@@ -314,18 +315,29 @@ void main() {
     uint weight_sl_p = packHalf2x16(vec2(wd.z, skylight));
     uint ray_dir_p = packUnorm2x16(clamp01(encode_unit_vector(pt_ray_dir)));
 
-    float water_pt_pixel_dist = min(float(rt_voxel_dim) * 0.5 - 4.0, float(PT_REFL_WATER_DISTANCE));
-    float water_pt_ray_dist = min(float(rt_voxel_dim) * 0.5 - 4.0, float(max(PT_REFL_WATER_DISTANCE, PT_REFL_RAY_DISTANCE)));
+    float clipmap_half = float(rt_voxel_dim) * 0.5 - 4.0;
+    float pt_pixel_dist = min(
+        clipmap_half,
+        float(is_water_surf ? PT_REFL_WATER_DISTANCE : PT_REFL_DISTANCE)
+    );
+    float pt_ray_dist = min(
+        clipmap_half,
+        float(is_water_surf
+            ? max(PT_REFL_WATER_DISTANCE, PT_REFL_RAY_DISTANCE)
+            : PT_REFL_RAY_DISTANCE)
+    );
     vec3 refl_rad = vec3(0.0);
     float pt_hit_dist = pt_refl_sky_distance;
+    bool pt_traced = false;
     bool pt_hit_surface = false;
 
-    if (view_dist <= water_pt_pixel_dist) {
+    if (view_dist <= pt_pixel_dist) {
+        pt_traced = true;
         vec3 origin_voxel = scene_to_voxel_space(position_scene) + flat_normal * 0.05;
         refl_rad = pt_refl_trace(
             origin_voxel,
             pt_ray_dir,
-            water_pt_ray_dist,
+            pt_ray_dist,
             roughness,
             light_dir,
             skylight,
@@ -366,31 +378,37 @@ void main() {
             refl_rad = refl_rad * refl_fog[1] + refl_fog[0];
         }
 #endif
-        // Smooth 8-block crossfade into distant SSR at the edge of the water PT
-        // pixel horizon so there is never a hard horizontal seam across a bay.
+        // Smooth 8-block crossfade into distant SSR at the edge of the PT pixel
+        // horizon so there is never a hard seam across a lake or glass facade.
         float ssr_blend = smoothstep(
-            water_pt_pixel_dist - 8.0,
-            water_pt_pixel_dist,
+            pt_pixel_dist - 8.0,
+            pt_pixel_dist,
             post_view_dist
         );
         if (ssr_blend > 1e-3) {
-            vec3 ssr_rad = water_distant_ssr_fallback(
+            vec3 far_sky = translucent_far_sky(post_ray_dir, ws.y);
+            vec3 ssr_rad = translucent_distant_ssr_fallback(
                 post_screen,
                 post_view,
                 post_scene,
                 post_ray_dir,
                 ws.y,
+                far_sky,
                 out_texel
             );
             refl_rad = mix(refl_rad, ssr_rad, ssr_blend);
         }
     } else {
-        refl_rad = water_distant_ssr_fallback(
+        // On PT clipmap escape, refl_rad already contains the physically
+        // roof-checked sky + U6 godrays/halos (no indoor skylight-zero clip!).
+        vec3 sky_fb = pt_traced ? refl_rad : translucent_far_sky(post_ray_dir, ws.y);
+        refl_rad = translucent_distant_ssr_fallback(
             post_screen,
             post_view,
             post_scene,
             post_ray_dir,
             ws.y,
+            sky_fb,
             out_texel
         );
     }

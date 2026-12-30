@@ -238,16 +238,17 @@ Material material_from(
     //   Vanilla hardcoded materials (balanced roughness, F0, metalness, porosity)
     // -------------------------------------------------------------------------
     if ((80u <= material_mask && material_mask <= 96u)
+        || material_mask == 99u
         || (64u <= material_mask && material_mask < 80u)) {
-        // Clear glass, stained glass, honey and slime
+        // Clear glass, stained glass, tinted glass
 #ifdef HARDCODED_SPECULAR
-        material.f0 = vec3(0.04);
-        material.roughness = 0.02;
+        material.f0 = vec3(material_mask == 99u ? 0.045 : 0.04);
+        material.roughness = (material_mask == 99u) ? 0.025 : 0.02;
         material.porosity = 0.0;
         material.ssr_multiplier = 1.0;
 #endif
 #ifdef HARDCODED_SSS
-        material.sss_amount = (material_mask == 80u) ? 0.0 : 0.2;
+        material.sss_amount = (material_mask == 80u || material_mask == 99u) ? 0.0 : 0.2;
 #endif
         return material;
     }
@@ -1071,6 +1072,19 @@ Material material_from(
             material.porosity = 0.82;
             break;
 
+        case 156u:
+            // Translucent viscous gels (honey_block, slime_block)
+#ifdef HARDCODED_SPECULAR
+            material.roughness = 0.16;
+            material.f0 = vec3(0.04);
+            material.porosity = 0.0;
+            material.ssr_multiplier = 0.90;
+#endif
+#ifdef HARDCODED_SSS
+            material.sss_amount = 0.65;
+#endif
+            break;
+
         default:
             break;
     }
@@ -1095,6 +1109,7 @@ void material_vanilla_pbr_summary(
     }
 
     if ((80u <= material_mask && material_mask <= 96u)
+        || material_mask == 99u
         || (64u <= material_mask && material_mask < 80u)) {
         out_rough = 0.04;
         return;
@@ -1137,6 +1152,7 @@ void material_vanilla_pbr_summary(
         case 150u: out_rough = 0.64; break; // Terracotta
         case 153u: out_rough = 0.52; break; // Snow
         case 154u: out_rough = 0.32; break; // Wet mud
+        case 156u: out_rough = 0.16; break; // Honey / slime gel
         default:   break;
     }
 #endif

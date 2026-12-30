@@ -389,9 +389,16 @@ void main() {
 
     bool is_water = material_mask == MATERIAL_WATER;
     bool is_nether_portal = material_mask == MATERIAL_NETHER_PORTAL;
-#ifdef PROGRAM_GBUFFERS_WATER
-    bool is_glass = 80u <= material_mask && material_mask <= 96u;
-#endif
+    bool is_clear_glass = material_mask == 80u;
+    bool is_tinted_glass = material_mask == 99u;
+    bool is_stained_glass = 81u <= material_mask && material_mask <= 96u;
+    bool is_glass = is_clear_glass || is_stained_glass || is_tinted_glass;
+    bool is_ice = material_mask == 8u;
+    bool is_gel = material_mask == 156u;
+
+    float raw_alpha = 1.0;
+    vec3 raw_albedo_srgb = vec3(1.0);
+    bool has_pbr_normal = false;
 
     vec2 adjusted_light_levels = light_levels;
 
@@ -531,9 +538,16 @@ void main() {
             = mix(fragment_color.rgb, entityColor.rgb, entityColor.a);
 #endif
 
-        if (fragment_color.a < 0.1) {
+        raw_alpha = fragment_color.a;
+        raw_albedo_srgb = fragment_color.rgb;
+
+        if (!is_clear_glass && fragment_color.a < 0.1) {
             discard;
             return;
+        }
+        if (is_clear_glass && raw_alpha < 0.1) {
+            fragment_color.rgb = vec3(1.0);
+            raw_albedo_srgb = vec3(1.0);
         }
 
 #if defined IRIS_INLINE_GLINT
@@ -565,6 +579,7 @@ void main() {
         float material_ao;
         decode_normal_map(normal_map, normal_tangent, material_ao);
 
+        has_pbr_normal = dot(normal_tangent.xy, normal_tangent.xy) > 1e-4;
         normal = tbn * normal_tangent;
 #endif
 
@@ -573,12 +588,25 @@ void main() {
 #endif
     }
 
-#ifdef PROGRAM_GBUFFERS_WATER
+    float glass_frost = 0.0;
     if (is_glass) {
-        // Glass absorbs transmitted light; it has no diffuse scattering lobe.
+        // Glass absorbs/transmits light; only clear-glass frosted rims and
+        // white/light-gray milk glass carry a subtle diffuse frost lobe.
         material.sss_amount = 0.0;
+        if (is_clear_glass) {
+            glass_frost = (raw_alpha >= 0.1) ? raw_alpha * 0.50 : 0.0;
+            if (glass_frost > eps) {
+                material.roughness = mix(
+                    material.roughness,
+                    max(material.roughness, 0.14),
+                    glass_frost
+                );
+            }
+        } else if (is_stained_glass) {
+            glass_frost = smoothstep(0.55, 0.95, min_of(raw_albedo_srgb))
+                * raw_alpha * 0.30;
+        }
     }
-#endif
 
     // Shadows
 
@@ -642,14 +670,41 @@ void main() {
     vec3 shadows = vec3(water_shadow);
 #endif
 
-    // Glass tint belongs to transmission, not diffuse surface lighting.
+    // Glass tint belongs to transmission, not diffuse surface lighting
+    // (only clear-glass frosted borders & milky white glass scatter diffusely).
 
-#ifdef PROGRAM_GBUFFERS_WATER
-    if (is_water || is_glass) {
+    float glass_f0 = (isEyeInWater == 1 && !is_water)
+        ? material.f0.x * 0.15
+        : material.f0.x;
+    float glass_fresnel = fresnel_dielectric(NoV, glass_f0).x;
+
+    if (is_water) {
         fragment_color.rgb = material.emission * fragment_color.a;
-    } else
+    } else if (is_glass) {
+        fragment_color.rgb = material.emission * raw_alpha;
+        if (glass_frost > eps) {
+            fragment_color.rgb += get_diffuse_lighting(
+                    material,
+                    position_scene,
+                    normal,
+                    tbn[2],
+                    tbn[2],
+                    shadows,
+                    adjusted_light_levels,
+                    1.0,
+                    sss_depth,
+#ifdef CLOUD_SHADOWS
+                    cloud_shadows,
 #endif
-    {
+                    shadow_distance_fade,
+                    NoL,
+                    NoV,
+                    NoH,
+                    LoV
+                )
+                * (glass_frost * (1.0 - glass_fresnel));
+        }
+    } else {
         fragment_color.rgb
             = get_diffuse_lighting(
                   material,
@@ -684,18 +739,23 @@ void main() {
 #endif
 
     // Specular reflections
-    // When PT_REFLECTIONS is active, above-water reflections are deferred to
+    // When PT_REFLECTIONS is active, reflective gbuffers_water surfaces
+    // (water, clear/stained/tinted glass, ice, honey, slime) are deferred to
     // the Wave32 compute pass composite1_a.csh via colortex7 (0 overdraw, 0
     // helper-lane waste, full clipmap PT + distant SSR fallback).
 
-#if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS || defined SNELLS_WINDOW
+#if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS || defined SNELLS_WINDOW || defined PT_REFLECTIONS
 #if defined PROGRAM_GBUFFERS_WATER && defined PT_REFLECTIONS
-    bool defer_water_pt_refl = is_water && !underwater_tir;
+    float eff_pt_rough = clamp(material.roughness * PT_REFL_ROUGHNESS_SCALE, 0.002, 1.0);
+    bool defer_translucent_pt_refl = !underwater_tir
+        && material.ssr_multiplier > eps
+        && (is_water || is_glass || is_ice || is_gel)
+        && eff_pt_rough <= PT_REFL_MAX_ROUGHNESS;
 #else
-    const bool defer_water_pt_refl = false;
+    const bool defer_translucent_pt_refl = false;
 #endif
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
-    if (!defer_water_pt_refl && material.ssr_multiplier > eps) {
+    if (!defer_translucent_pt_refl && material.ssr_multiplier > eps) {
 #else
     if (underwater_tir && material.ssr_multiplier > eps) {
 #endif
@@ -726,14 +786,29 @@ void main() {
 
     // Blending
 
-#if defined PROGRAM_GBUFFERS_WATER
     if (is_glass) {
-        vec3 transmittance = pow(clamp01(material.albedo), vec3(fragment_color.a));
-        glass_filter_data = vec4(transmittance, 1.0);
-
-        fragment_color.a = fresnel_dielectric(NoV, material.f0.x).x;
+#if defined PROGRAM_GBUFFERS_WATER
+        if (is_clear_glass) {
+            // 100% clear optical transmittance; alpha 0.25 marks non-water so
+            // c1_blend_layers keeps behind-air volumetric fog active while
+            // multiplicatively preserving any water/stained glass behind it.
+            glass_filter_data = vec4(1.0, 1.0, 1.0, 0.25);
+        } else if (is_tinted_glass) {
+            // Store linear Rec.709 transmittance in colortex2 so hardware
+            // DST_COLOR ZERO multiplies stacked panes without Rec.2020 drift.
+            vec3 alb709 = clamp01(srgb_eotf_inv(raw_albedo_srgb));
+            vec3 transmittance = pow(alb709, vec3(max(raw_alpha, 0.45) * 1.35)) * 0.45;
+            glass_filter_data = vec4(transmittance, 1.0);
+        } else {
+            vec3 alb709 = clamp01(srgb_eotf_inv(raw_albedo_srgb));
+            vec3 transmittance = pow(alb709, vec3(raw_alpha));
+            glass_filter_data = vec4(transmittance, 1.0);
+        }
+#endif
+        fragment_color.a = glass_fresnel + (1.0 - glass_fresnel) * glass_frost;
     }
 
+#if defined PROGRAM_GBUFFERS_WATER
     vec3 water_transmittance = vec3(1.0);
     float water_filter_alpha = 0.0;
     if (is_water) {
@@ -795,28 +870,95 @@ void main() {
     if (is_water) {
         refraction_data.xy = split_2x8(normal_tangent.x * 0.5 + 0.5);
         refraction_data.zw = split_2x8(normal_tangent.y * 0.5 + 0.5);
-        // Water RGB Beer-Lambert transmittance (alpha = 0.0 for water volumes,
-        // 0.25 for thin waterfall curtains with air behind them; <= 0.5 preserves
-        // stained-glass marker).
-        glass_filter_data = vec4(water_transmittance, water_filter_alpha);
-#ifdef PT_REFLECTIONS
-        if (!underwater_tir && material.ssr_multiplier > eps) {
-            float refl_weight = fresnel_dielectric(NoV, material.f0.x).x
-                * material.ssr_multiplier * fog.a;
-            vec3 fn_abs = abs(tbn[2]);
-            uint face = (fn_abs.x >= fn_abs.y && fn_abs.x >= fn_abs.z)
-                ? (tbn[2].x >= 0.0 ? 1u : 0u)
-                : ((fn_abs.y >= fn_abs.z)
-                    ? (tbn[2].y >= 0.0 ? 3u : 2u)
-                    : (tbn[2].z >= 0.0 ? 5u : 4u));
-            uint sl_q = uint(clamp(round(light_levels.y * 15.0), 0.0, 15.0));
-            water_refl_data = vec4(
-                encode_unit_vector(normal),
-                refl_weight,
-                float((face << 4u) | sl_q)
-            );
-        }
-#endif
+        // Water RGB Beer-Lambert transmittance in linear Rec.709 (matches
+        // stained glass colortex2 basis so stacked water + glass multiply
+        // cleanly; alpha = 0.0 volume, 0.25 waterfall curtain).
+        vec3 wt709 = clamp01(water_transmittance * rec2020_to_rec709);
+        glass_filter_data = vec4(wt709, water_filter_alpha);
+    } else if (is_ice || is_gel || is_nether_portal) {
+        // Non-water translucent: mark alpha = 0.25 so behind-air fog stays
+        // active when refraction_data is written under REFRACTION_ALL.
+        glass_filter_data = vec4(1.0, 1.0, 1.0, 0.25);
     }
+
+#if REFRACTION == REFRACTION_ALL
+    if (!is_water && (is_glass || is_ice || is_gel || is_nether_portal)) {
+        // Physical 3D Snell's Law slab refraction + PBR / procedural surface
+        // micro-curvature projected into exact screen-space UV offset.
+        float eta = is_ice ? (1.0 / 1.31)
+                  : (is_gel ? (1.0 / 1.49)
+                  : (is_nether_portal ? (1.0 / 1.45) : (1.0 / 1.50)));
+        float max_thick = is_ice ? 0.42
+                        : (is_gel ? 0.46
+                        : (is_nether_portal ? 0.55 : 0.26));
+
+        vec3 refract_n = normal;
+        if (!has_pbr_normal) {
+            vec2 face_uv = (abs(tbn[2].y) > 0.5)
+                ? world_pos.xz
+                : ((abs(tbn[2].x) > 0.5) ? world_pos.zy : world_pos.xy);
+            vec2 perturb = vec2(0.0);
+            if (is_glass) {
+                // Subtle architectural float-glass waviness + gentle edge bevel.
+                vec2 wave = textureLod(noisetex, face_uv * 0.014, 0.0).rg * 2.0 - 1.0;
+                vec2 local_f = fract(face_uv) - 0.5;
+                vec2 bevel = sign(local_f) * smoothstep(0.42, 0.50, abs(local_f));
+                perturb = wave * 0.045 + bevel * 0.035;
+            } else if (is_ice) {
+                // Crystalline frozen ice ripples.
+                vec2 w0 = textureLod(noisetex, face_uv * 0.055, 0.0).rg * 2.0 - 1.0;
+                vec2 w1 = textureLod(noisetex, face_uv * 0.17, 0.0).rg * 2.0 - 1.0;
+                perturb = w0 * 0.16 + w1 * 0.07;
+            } else if (is_gel) {
+                // Viscous honey/slime gel wobble.
+                vec2 w0 = textureLod(noisetex, face_uv * 0.045, 0.0).rg * 2.0 - 1.0;
+                perturb = w0 * 0.18;
+            } else {
+                // Animated nether portal vortex distortion.
+                vec2 drift = vec2(sin(frameTimeCounter * 0.7), cos(frameTimeCounter * 0.5)) * 0.03;
+                vec2 w0 = textureLod(noisetex, face_uv * 0.05 + drift, 0.0).rg * 2.0 - 1.0;
+                perturb = w0 * 0.30;
+            }
+            refract_n = normalize(tbn[2] + tbn[0] * perturb.x + tbn[1] * perturb.y);
+        }
+
+        vec3 r_in = refract(direction_world, refract_n, eta);
+        vec3 delta_view = mat3(gbufferModelView) * (r_in - direction_world);
+        float eff_thick = min(layer_dist, max_thick) * smoothstep(0.0, 0.08, layer_dist);
+        vec2 screen_delta = delta_view.xy
+            * vec2(gbufferProjection[0][0], gbufferProjection[1][1])
+            * (0.5 * eff_thick);
+        float c1_scale = max(min(layer_dist, 8.0) * 0.1, 0.02);
+        vec2 packed_refract = clamp(screen_delta * rcp(c1_scale), vec2(-1.0), vec2(1.0));
+        refraction_data.xy = split_2x8(packed_refract.x * 0.5 + 0.5);
+        refraction_data.zw = split_2x8(packed_refract.y * 0.5 + 0.5);
+    }
+#endif
+
+#ifdef PT_REFLECTIONS
+    if (defer_translucent_pt_refl) {
+        float refl_f0 = (isEyeInWater == 1 && !is_water)
+            ? material.f0.x * 0.15
+            : material.f0.x;
+        float rough_env = cube(1.0 - eff_pt_rough);
+        float refl_weight = fresnel_dielectric(NoV, refl_f0).x
+            * rough_env * material.ssr_multiplier * fog.a;
+        vec3 fn_abs = abs(tbn[2]);
+        uint face = (fn_abs.x >= fn_abs.y && fn_abs.x >= fn_abs.z)
+            ? (tbn[2].x >= 0.0 ? 1u : 0u)
+            : ((fn_abs.y >= fn_abs.z)
+                ? (tbn[2].y >= 0.0 ? 3u : 2u)
+                : (tbn[2].z >= 0.0 ? 5u : 4u));
+        uint sl_q = uint(clamp(round(light_levels.y * 15.0), 0.0, 15.0));
+        uint r_q = uint(clamp(round(eff_pt_rough * 20.0), 0.0, 7.0));
+        uint w_bit = is_water ? 1u : 0u;
+        // 11-bit bitfield (0..2015) is 100% exact in IEEE 754 FP16 (RGBA16F).
+        water_refl_data = vec4(
+            encode_unit_vector(normal),
+            refl_weight,
+            float((w_bit << 10u) | (r_q << 7u) | (face << 4u) | sl_q)
+        );
+    }
+#endif
 #endif
 }

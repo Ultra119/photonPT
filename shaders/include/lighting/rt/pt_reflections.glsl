@@ -614,11 +614,13 @@ vec3 pt_refl_trace(
         VoxelSample sample_data = unpack_voxel_data(hit.payload);
         float total_seg_dist = seg_dist + hit.distance;
 
-        // U4-B: Water surfaces (1u) & clear glass panes/blocks (80u) inside
-        // mirrors and puddles: apply physical Fresnel reflection + submerged
-        // water absorption / crisp glass transmission, then continue tracing.
-        if (sample_data.block_id == 1u || sample_data.block_id == 80u) {
-            bool is_w = (sample_data.block_id == 1u);
+        // U4-B: Water surfaces (1u) & clear/stained/tinted glass (80..96, 99)
+        // inside mirrors, water, and windows: apply physical Fresnel reflection
+        // + submerged water absorption / crisp glass transmission, then continue.
+        bool is_w = (sample_data.block_id == 1u);
+        bool is_g = (sample_data.block_id >= 80u && sample_data.block_id <= 96u)
+            || sample_data.block_id == 99u;
+        if (is_w || is_g) {
             accum += throughput * max0(hit.passed_emission);
             throughput *= hit.transmittance;
             if (is_w) {
@@ -646,11 +648,29 @@ vec3 pt_refl_trace(
                 }
             } else {
                 float NoV_g = clamp01(dot(hit_normal, -cur_dir));
-                float fg = fresnel_dielectric(max(NoV_g, 0.02), 0.04).x;
+                float fg = fresnel_dielectric(
+                    max(NoV_g, 0.02),
+                    sample_data.block_id == 99u ? 0.045 : 0.04
+                ).x;
                 vec3 g_refl = reflect(cur_dir, hit_normal);
                 vec3 g_sky = pt_refl_sky_fallback(g_refl, hit_voxel, receiver_skylight);
                 accum += throughput * g_sky * (fg * 0.72);
-                throughput *= (1.0 - fg * 0.85);
+                if (sample_data.block_id == 99u) {
+                    vec3 amb_g = max0(texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb);
+                    vec3 t_tint = vec3(0.22, 0.16, 0.26) * rec709_to_rec2020;
+                    accum += throughput * t_tint * amb_g
+                        * (0.10 * (1.0 - fg) * smoothstep(0.05, 0.45, receiver_skylight));
+                    throughput *= (1.0 - fg * 0.85) * vec3(0.28, 0.22, 0.32);
+                } else if (sample_data.block_id != 80u) {
+                    vec3 g_tint = clamp01(voxel_tint_color(sample_data.block_id - 81u) * rec709_to_rec2020);
+                    vec3 g_trans = mix(vec3(1.0), pow(max(g_tint, vec3(0.02)), vec3(0.55)), 0.85);
+                    vec3 amb_g = max0(texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb);
+                    accum += throughput * g_tint * amb_g
+                        * (0.14 * (1.0 - fg) * smoothstep(0.05, 0.45, receiver_skylight));
+                    throughput *= (1.0 - fg * 0.85) * g_trans;
+                } else {
+                    throughput *= (1.0 - fg * 0.85);
+                }
             }
 
             float step_eps = is_w ? 0.045 : 0.03;

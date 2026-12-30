@@ -538,10 +538,12 @@ VoxelHit trace_voxel_segment(
                 uint block_id = voxel_block_id(payload);
                 bool empty = (mode == voxel_ray_specular)
                     ? (block_id == 0u || block_id == 63u
-                        || ((block_id == 1u || block_id == 80u) && step == 0))
+                        || ((block_id == 1u
+                            || (80u <= block_id && block_id <= 96u)
+                            || block_id == 99u) && step == 0))
                     : voxel_empty_for_transport(block_id);
                 if (!empty) {
-                    bool glass = 81u <= block_id && block_id <= 96u;
+                    bool glass = (81u <= block_id && block_id <= 96u) && mode != voxel_ray_specular;
                     bool leaf = block_id == 5u && mode != voxel_ray_ao && mode != voxel_ray_specular
                         && max_of(vec3(tr)) > 0.20;
                     bool porous = (block_id == 31u || block_id == 126u)
@@ -562,7 +564,10 @@ VoxelHit trace_voxel_segment(
                                 }
                             }
                             if (hits_glass) {
-                                tr *= f16vec3(clamp01(voxel_tint_color(block_id - 81u) * rec709_to_rec2020));
+                                // Accumulate Beer-Lambert transmittance in linear Rec.709
+                                // (converted once to Rec.2020 on exit) to prevent Rec.2020
+                                // off-diagonal cross-talk on multi-layer glass stacks.
+                                tr *= f16vec3(voxel_tint_color(block_id - 81u));
                             }
                         }
                     } else if (leaf) {
@@ -574,7 +579,7 @@ VoxelHit trace_voxel_segment(
                             vec3 leaf_hue = leaf_peak > 0.01
                                 ? mix(vec3(1.0), leaf_albedo / leaf_peak, 0.14)
                                 : vec3(0.92, 1.0, 0.90);
-                            tr *= f16vec3(clamp01((0.76 * leaf_hue) * rec709_to_rec2020));
+                            tr *= f16vec3(clamp01(0.76 * leaf_hue));
                             leaf_tinted = true;
                         } else {
                             tr *= f16(0.76);
@@ -589,7 +594,8 @@ VoxelHit trace_voxel_segment(
                         bool thin = voxel_thin_plant_emitter(block_id);
                         if (thin && mode != voxel_ray_ao && mode != voxel_ray_specular) {
                             if (mode == voxel_ray_path) {
-                                em += f16vec3(min(vec3(tr) * get_voxel_emission(payload), vec3(65000.0)));
+                                vec3 tr_work = max0(vec3(tr) * rec709_to_rec2020);
+                                em += f16vec3(min(tr_work * get_voxel_emission(payload), vec3(65000.0)));
                             }
                         } else {
                             vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal));
@@ -678,7 +684,7 @@ VoxelHit trace_voxel_segment(
         result.status = voxel_step_limit;
         result.distance = t;
     }
-    result.transmittance = vec3(tr);
+    result.transmittance = max0(vec3(tr) * rec709_to_rec2020);
     result.passed_emission = vec3(em);
     return result;
 }
@@ -753,7 +759,7 @@ VoxelHit trace_voxel_visibility_compact(
                             }
                         }
                         if (hits_glass) {
-                            tr *= f16vec3(clamp01(voxel_tint_color(block_id - 81u) * rec709_to_rec2020));
+                            tr *= f16vec3(voxel_tint_color(block_id - 81u));
                         }
                     } else if (block_id == 5u && max_of(vec3(tr)) > 0.20) {
                         if (!leaf_tinted) {
@@ -762,7 +768,7 @@ VoxelHit trace_voxel_visibility_compact(
                             vec3 leaf_hue = leaf_peak > 0.01
                                 ? mix(vec3(1.0), leaf_albedo / leaf_peak, 0.14)
                                 : vec3(0.92, 1.0, 0.90);
-                            tr *= f16vec3(clamp01((0.76 * leaf_hue) * rec709_to_rec2020));
+                            tr *= f16vec3(clamp01(0.76 * leaf_hue));
                             leaf_tinted = true;
                         } else {
                             tr *= f16(0.76);
@@ -830,7 +836,7 @@ VoxelHit trace_voxel_visibility_compact(
         result.status = voxel_step_limit;
         result.distance = t;
     }
-    result.transmittance = vec3(tr);
+    result.transmittance = max0(vec3(tr) * rec709_to_rec2020);
     return result;
 }
 
@@ -1026,12 +1032,14 @@ void trace_sun_voxel_cone(
                                 if (voxel_sun_fast_skip(payload) && voxel_sun_fast_skip(payload1)
                                     && voxel_sun_fast_skip(payload2) && voxel_sun_fast_skip(payload3)) {
                                     if (crossing3 >= end) {
+                                        transmittance = max0(transmittance * rec709_to_rec2020);
                                         hit_dist = glass_dist;
                                         return;
                                     }
                                     bvec3 axes3 = equal(boundary3, vec3(crossing3));
                                     cell = cell3 + ivec3(axes3) * istep;
                                     if (!all(lessThan(uvec3(cell), uvec3(rt_voxel_size)))) {
+                                        transmittance = max0(transmittance * rec709_to_rec2020);
                                         hit_dist = glass_dist;
                                         return;
                                     }
@@ -1048,12 +1056,14 @@ void trace_sun_voxel_cone(
 #endif
                 if (voxel_sun_fast_skip(payload) && voxel_sun_fast_skip(payload1)) {
                     if (crossing1 >= end) {
+                        transmittance = max0(transmittance * rec709_to_rec2020);
                         hit_dist = glass_dist;
                         return;
                     }
                     bvec3 axes1 = equal(boundary1, vec3(crossing1));
                     cell = cell1 + ivec3(axes1) * istep;
                     if (!all(lessThan(uvec3(cell), uvec3(rt_voxel_size)))) {
+                        transmittance = max0(transmittance * rec709_to_rec2020);
                         hit_dist = glass_dist;
                         return;
                     }
@@ -1088,7 +1098,7 @@ void trace_sun_voxel_cone(
                     }
                 }
                 if (hits_g && (step > 0 || gd > 0.02)) {
-                    transmittance *= max0(voxel_tint_color(block_id - 81u) * rec709_to_rec2020);
+                    transmittance *= voxel_tint_color(block_id - 81u);
                     if (glass_dist >= max_distance) {
                         glass_dist = max(gd, 0.05);
                     }
@@ -1117,12 +1127,14 @@ void trace_sun_voxel_cone(
             }
         }
         if (crossing >= end) {
+            transmittance = max0(transmittance * rec709_to_rec2020);
             hit_dist = glass_dist;
             return;
         }
         bvec3 axes = equal(boundary, vec3(crossing));
         cell += ivec3(axes) * istep;
         if (!is_inside_voxel_grid(cell)) {
+            transmittance = max0(transmittance * rec709_to_rec2020);
             hit_dist = glass_dist;
             return;
         }
@@ -1131,6 +1143,7 @@ void trace_sun_voxel_cone(
         t = max(t, crossing);
     }
 
+    transmittance = max0(transmittance * rec709_to_rec2020);
     hit_dist = glass_dist;
 }
 

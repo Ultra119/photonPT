@@ -296,12 +296,20 @@ vec3 blend_air_and_cloud(
 }
 #endif
 
+vec3 apply_optical_filter_709(vec3 background_color, vec3 filter_709) {
+    if (min_of(filter_709) >= 0.999) {
+        return background_color;
+    }
+    vec3 bg709 = max0(background_color * rec2020_to_rec709);
+    return max0((bg709 * filter_709) * rec709_to_rec2020);
+}
+
 vec3 apply_glass_filter(vec3 background_color, vec4 glass_filter_data) {
     if (glass_filter_data.a <= 0.5) {
         return background_color;
     }
 
-    return background_color * glass_filter_data.rgb;
+    return apply_optical_filter_709(background_color, glass_filter_data.rgb);
 }
 
 vec3 blend_layers_with_fog(
@@ -379,9 +387,10 @@ vec3 blend_layers_with_fog(
             + translucent_color.rgb;
     }
 
-    // Apply RGB Beer-Lambert water transmittance from colortex2 (default 1.0).
+    // Apply RGB Beer-Lambert water transmittance from colortex2 (linear Rec.709).
     if (is_translucent) {
-        background_color *= glass_filter_data.rgb;
+        background_color
+            = apply_optical_filter_709(background_color, glass_filter_data.rgb);
     }
 
     return background_color * (1.0 - translucent_color.a)
@@ -422,7 +431,7 @@ void main() {
     bool is_sky = back_depth == 1.0 && back_depth_lod == 1.0;
     bool is_glass_filter = is_translucent && glass_filter_data.a > 0.5;
     bool is_water_surface
-        = is_translucent && !is_glass_filter && refraction_data != vec4(0.0);
+        = is_translucent && glass_filter_data.a < 0.1 && refraction_data != vec4(0.0);
 
     // Space conversions
 
@@ -524,8 +533,7 @@ void main() {
     float layer_dist = abs(view_distance - length(back_position_view));
 
 #if REFRACTION != REFRACTION_OFF
-    if (is_translucent && !is_glass_filter
-        && refraction_data != vec4(0.0)) {
+    if (is_translucent && refraction_data != vec4(0.0)) {
         vec2 normal_tangent = vec2(
             unsplit_2x8(refraction_data.xy) * 2.0 - 1.0,
             unsplit_2x8(refraction_data.zw) * 2.0 - 1.0

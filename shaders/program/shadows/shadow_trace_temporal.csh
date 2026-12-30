@@ -336,9 +336,19 @@ vec3 evaluate_pt_shadow_residual(
         }
 #ifdef SHADOW_COLOR
         else if (!voxel_has_glass && max_of(sc.rgb) > eps) {
-            // Distant or non-voxel stained-glass fallback (zero double-tinting
-            // when trace_sun_voxel_cone() already accumulated glass transmittance).
-            res *= mix(vec3(1.0), clamp01(sc.rgb * 4.0), color_caustics_weight);
+            // Distant or non-voxel stained-glass fallback: skip near-field
+            // shadow-map texels already resolved with exact 3D voxel geometry
+            // by trace_sun_voxel_cone() so rotated shadow-map edges never paint
+            // sawtooth colored fringes alongside nearby stained glass.
+            float d_glass = max0(tap_screen.z - tap_d0) * depth_to_world;
+            bool near_voxel_resolved = is_receiver_exact_voxel
+                && d_glass < (rt_primary_max_distance - 2.0)
+                && is_inside_voxel_grid(ivec3(floor(
+                    scene_to_voxel_space(scene_pos + light_dir * d_glass)
+                )));
+            if (!near_voxel_resolved) {
+                res *= mix(vec3(1.0), clamp01(sc.rgb * 4.0), color_caustics_weight);
+            }
         }
 #endif
     }

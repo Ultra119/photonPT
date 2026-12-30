@@ -62,7 +62,7 @@ uint get_voxel_fixed_shape(uint block_id, out bool is_fixed_shape) {
     if (block_id == 1u || block_id == 5u || block_id == 6u || block_id == 7u || block_id == 8u
         || block_id == 11u || block_id == 12u || block_id == 13u || block_id == 17u
         || (block_id >= 19u && block_id <= 27u)
-        || block_id == 29u || block_id == 103u) {
+        || block_id == 29u || block_id == 99u || block_id == 103u) {
         return VOXEL_SHAPE_CUBE;
     }
     is_fixed_shape = false;

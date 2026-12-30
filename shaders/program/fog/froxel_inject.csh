@@ -513,12 +513,12 @@ vec3 froxel_emitter_visibility(
     for (int step = 0; step < budget; ++step) {
         float crossing = min_of(boundary);
         if (crossing >= max_t) {
-            return trans;
+            return max0(trans * rec709_to_rec2020);
         }
         bvec3 axes = equal(boundary, vec3(crossing));
         cell += ivec3(axes) * istep;
         if (cell == target_cell || !is_inside_voxel_grid(cell)) {
-            return trans;
+            return max0(trans * rec709_to_rec2020);
         }
         boundary += vec3(axes) * delta_t;
         t = crossing;
@@ -527,7 +527,7 @@ vec3 froxel_emitter_visibility(
         if (payload != 0u && (payload >> 31u) == 0u) {
             uint block_id = (payload >> 24u) & 0x7Fu;
             if (81u <= block_id && block_id <= 96u) {
-                trans *= max0(voxel_tint_color(block_id - 81u) * rec709_to_rec2020);
+                trans *= voxel_tint_color(block_id - 81u);
                 if (max_of(trans) <= 1e-3) {
                     return vec3(0.0);
                 }
@@ -553,7 +553,7 @@ vec3 froxel_emitter_visibility(
             }
         }
     }
-    return trans;
+    return max0(trans * rec709_to_rec2020);
 }
 
 // Local 2x2x2 Level-2 (32^3) antithetic-stratified sampling of placed emitters

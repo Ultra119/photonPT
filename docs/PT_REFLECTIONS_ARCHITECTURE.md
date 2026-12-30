@@ -1,7 +1,7 @@
 # Path-Traced Specular Reflections (`PT_REFLECTIONS`)
 
-**Status:** Implemented & Verified (including Phase 4 Wave32 Water PT, Alpha-Cutout Foliage/Bamboo/X-Cross Plants, Vanilla+LabPBR/OldPBR Material Overhaul, Section A Complete, `U3` 384×216 Sky/Cloud/Celestial Parity, `U4-B` Water & Clear Glass in Mirrors, and `U6` Reflected Volumetric Godrays & Emitter Halos)  
-**Scope:** Native full-resolution (`1.0×1.0`) textured voxel Path-Traced specular reflections across **all 3 dimensions** (`world0`, `world-1`, `world1`), covering opaque glossy/rough terrain (metals, copper oxidation, polished stones, glazed terracotta, quartz, gems, ores, obsidian, ice, concrete, bricks, wood, rain puddles, LabPBR 1.3 & OldPBR packs), **held blocks/items in hand (`is_hand`)**, and **above-water surfaces (`composite1_a.csh`)**, extending up to `96` blocks with near-field & rough SSR disabled (distant SSR kept strictly as a far-field fallback for smooth mirrors & water).
+**Status:** Implemented & Verified (including Phase 4 Wave32 Water/Glass/Translucent PT, Alpha-Cutout Foliage/Bamboo/X-Cross Plants, Vanilla+LabPBR/OldPBR Material Overhaul, Section A Complete, `U3` 384×216 Sky/Cloud/Celestial Parity, `U4-B` Water & Clear/Stained/Tinted Glass in Mirrors, `U6` Reflected Volumetric Godrays & Emitter Halos, and Full Translucent Glass/Ice/Gel/Portal Snell Refraction)  
+**Scope:** Native full-resolution (`1.0×1.0`) textured voxel Path-Traced specular reflections across **all 3 dimensions** (`world0`, `world-1`, `world1`), covering opaque glossy/rough terrain (metals, copper oxidation, polished stones, glazed terracotta, quartz, gems, ores, obsidian, ice, concrete, bricks, wood, rain puddles, LabPBR 1.3 & OldPBR packs), **held blocks/items in hand (`is_hand`)**, and **all translucent reflective surfaces (`composite1_a.csh`: water, clear glass, stained glass, tinted glass, translucent ice, honey & slime)**, extending up to `96` blocks with near-field & rough SSR disabled (distant SSR kept strictly as a far-field fallback for smooth mirrors & translucents).
 
 ---
 
@@ -31,9 +31,12 @@
    - `deferred4_b.csh` (`pt_refl_temporal.csh`, Wave32 `8×4`, `64 VGPR / 16W / 0 spill`): workgroup-level `wg_has_rough` gate skips the `10×6` LDS halo on matte/mirror tiles; reconstructs `pt_refl_untraced` sub-res pixels from LDS + history; smooth continuous `cam_motion` scaling (no motion-onset noise spike); surface-first reprojection with smoothed-`hit_dist` virtual reflection parallax (`roughness < 0.22`).
    - `deferred4_c.csh` & `deferred4_d.csh` (`pt_refl_filter.csh`, Wave32 `8×4`, `32 VGPR / 16W / 0 spill`): zero-blur bypass on mirrors (`<= 0.03`); 2-pass cascaded geometry-only SVGF in **Reinhard tone-mapped space** (Pass 0 dense `3×3`, Pass 1 13-tap 2-ring À-Trous with history-adaptive center weight and contact hardening).
    - `deferred4.fsh`: single coalesced 1-tap `pt_refl_load(0, texel, full_size)` + full-res demodulated Fresnel/albedo weight (`* PT_REFL_INTENSITY`); near-field SSR completely disabled inside PT range (`0..pt_refl_max_distance - 12.0`), and distant SSR restricted strictly to smooth mirrors (`roughness < 0.22`) & far water.
-5. **Full-Res Wave32 Water Pipeline (`gbuffers_water.fsh` → `colortex7` → `composite1_a.csh` → `colorimg13`, `0` new custom `image.*`):**
-   - `gbuffers_water.fsh` skips above-water raytracing and packs wave normal, `Fresnel × ssr_multiplier × fog.a`, flat face ID, and skylight into `colortex7`.
-   - `composite1_a.csh` (`pt_refl_water.csh`, Wave32 `8×4`, `96 VGPR / 10W / 0 spill / 0 scratch`) runs once per front-most visible above-water pixel (`PT_REFL_WATER_FAST`, horizon controlled by `PT_REFL_WATER_DISTANCE` up to full clipmap), applies matching Overworld `air_fog_analytic()` on PT hits, and hands off clipmap misses / far crossfade seamlessly to distant SSR (`colortex5` with Froxel fog subtraction).
+5. **Full-Res Wave32 Translucent Pipeline — Water, Glass, Ice & Gels (`gbuffers_water.fsh` → `colortex7` → `composite1_a.csh` → `colorimg13`, `0` new custom `image.*`):**
+   - `layer.translucent = glass glass_pane` moves clear glass & panes into `gbuffers_water` (eliminating cutout opaque border shadows and giving clear glass panes full Fresnel reflections, specular glints, frosted rims, and refraction); `tinted_glass` (`block.10099`) blocks 100% of PT light/shadows while rendering as dark amethyst reflective glass; `honey_block` & `slime_block` (`block.10156`) receive proper diffuse + SSS + viscous gel reflections instead of clear-glass overrides; brown stained-glass tint (`voxel_tint_color(3)`) corrected to `(0.6, 0.3, 0.1)`.
+   - `colortex7` is hardware-cleared at frame start (`colortex7Clear = true`) and written with `blend = off` by `gbuffers_water`, packing perturbed normal, Fresnel/roughness weight, skylight, face ID, quantized roughness, and water flag into an exact 11-bit FP16 field (`0..2015`) — eliminating the old water-over-stained-glass reflection dropout.
+   - `composite1_a.csh` (`pt_refl_water.csh`, Wave32 `8×4`, `96 VGPR / 10W / 0 spill / 0 scratch`) runs once per front-most visible translucent pixel (water uses `PT_REFL_WATER_DISTANCE`, glass/ice/gels use `PT_REFL_DISTANCE`), preserves roof-checked PT sky fallback on indoor clipmap escapes (no `pow12(skylight)` clipping), applies matching Overworld `air_fog_analytic()` on PT hits, and hands off clipmap misses / far crossfade seamlessly to distant SSR.
+   - In `voxel_dda.glsl` (`voxel_ray_specular`) and `pt_reflections.glsl`, clear (`80u`), stained (`81u..96u`), and tinted (`99u`) glass all skip self-intersection at `step == 0` (preventing self-tinting on stained glass reflectors) and produce physical Fresnel glints + calibrated colored transmission when seen inside mirrors, water, and other windows.
+   - **Unified Physical Screen-Space Refraction (`REFRACTION_ALL`, `gbuffers_all_translucent.fsh` → `colortex3` → `c1_blend_layers.fsh`):** Water keeps wave-normal refraction; clear/stained/tinted glass (`IOR 1.50`), translucent ice (`IOR 1.31`), honey/slime (`IOR 1.49`), and nether portals (`IOR 1.45`) write exact view-space projected 3D Snell's Law slab displacement + PBR normal-map / subtle optical micro-curvature (`~0.00 ms` extra pass cost, contact-hardened to `0` at touching blocks, depth-validated in `c1_blend_layers.fsh` while keeping behind-air volumetric fog active via `colortex2.a >= 0.25`).
 6. **Menu Options (`screen.reflections`, 2 columns) & Profiles:**
    - Toggles: `PT_REFLECTIONS` (ON on `high`/`ultra`/`screenshot`; OFF on `low`/`medium`), `PT_REFL_SECOND_BOUNCE` (ON by default).
    - Distance sliders (`32..256 m`, `256 = Max (Clipmap)` auto-clamped to `RT_CLIPMAP_SIZE / 2 - 4`): `PT_REFL_DISTANCE` (`64 / 96 / 128`), `PT_REFL_RAY_DISTANCE` (`48 / 64 / 96`), `PT_REFL_WATER_DISTANCE` (`48 / 64 / 96`, **realtime**).
@@ -41,28 +44,18 @@
 
 ---
 
-## 2. Roadmap — Remaining Improvements & Known Gaps
+## 2. Remaining Improvements
 
-### A. Materials & Vanilla Block Coverage — DONE
-1. **Stairs, Slabs & Walls Material Preservation — DONE:**
-   - Decoupled `(shape_code << 8) | material_id` encoding in `block.properties`, `gbuffers_all_solid.vsh`, `gbuffers_all_translucent.vsh`, `shadow.vsh`, and `voxel_update.glsl` preserves both exact voxel geometry (1-vertex/quad fast path for stairs/slabs; auto-AABB via `shape_code=27` for walls/fences/carpets/shulkers) and real PBR material IDs in `colortex1` & `bufferObject.7` U1 metadata.
-2. **Complete Vanilla MC 26.4.1 Block Coverage — DONE:**
-   - Extracted all `1,313` vanilla blockstates directly from `26.4.1/minecraft-client.jar` (`tools/shadercheck/audit_blocks.py` + `tools/shadercheck/update_block_properties.py`) and classified all remaining blocks (poplar, calcite, packed/brittle/frosted ice, icicles, snow bricks, cinnabar, sulfur, soulshale, respawn anchor, ender chest, heavy core, vault, conduit, crafter, shulker boxes, honeycomb, decorated pot, unlit furnaces/mechanisms, farmland, walls, double slabs) with `0` duplicates.
-3. **Rain Wetness Film Across All Surfaces — DONE:**
-   - `rain_puddles.glsl` applies continuous sky-exposed top & wall moisture darkening and `(1 - porosity)²` gloss without double-darkening puddles.
+1. **Dynamic Entities & Player in Reflections:**
+   - Hybrid near-field screen-space check against `depthtex0` (entity layer) or lightweight entity proxy cards so players, mobs, and minecarts appear in nearby mirrors and water.
+2. **Optional Full Removal of Distant Opaque SSR:**
+   - Near-field & rough SSR are already disabled (`0..pt_refl_max_distance - 12`); optionally drop distant smooth-mirror opaque SSR once distant sky/LOD fallback covers far mirrors cleanly.
 
-### B. Path-Traced Reflection Transport & Parity
-5. **PT → Distant Fallback Seam & Full Near-SSR Elimination — DONE (Phase 1):**
-   - `PT_REFL_DISTANCE` extended to `96`m (`up to 256`m / full clipmap), decoupled from `PT_REFL_RAY_DISTANCE` (`64`m), near-field SSR (`0..84 m`) completely disabled, and distant opaque SSR restricted strictly to smooth mirrors (`roughness < 0.22`). Future: optional full removal of opaque distant SSR once distant sky/LOD fallback covers far mirrors cleanly.
-6. **`U4-B` — Water Surfaces & Clear Glass Visible Inside Mirrors & Puddles — DONE:**
-   - `voxel_update.glsl` voxelizes water (`1u`, 1-vertex/quad fast path, exact `14/16 = 0.875` height in `voxel_dda.glsl`, 0 `bufferObject.7` slots) and clear glass (`80u`, auto-AABB pane support) while `voxel_empty_for_transport()` keeps RTGI/AO/shadows 100% unchanged.
-   - `pt_reflections.glsl` evaluates physical `air → water` Fresnel (`F0 = 0.02`) + sky/scatter + submerged Beer-Lambert absorption with continuation to the riverbed, and grazing clear-glass Fresnel (`F0 = 0.04`) with crisp transmission (`+0.013 ms` voxelization, `0` VGPR increase).
-7. **`U3` — `colortex4` (`d0_sky_map`) 1:1 Sky, Cloud & Celestial Parity — DONE:**
-   - Upgraded `colortex4` from `192×108` to `384×216` (`4×` pixels) via single shared constants (`sky_map_width`, `sky_map_height`, `sky_meta_x`) in `projection.glsl` with zero hardcoded `191` literals remaining.
-   - Synced `d0_sky_map` to directional `atmosphere_cloud_sky_lobes()` (`CLOUD_HAS_SKY_RADIANCE`) + aurora lobes matching `d1_clouds_setup.csh` 1:1, enabled moon & Nyquist-filtered reflection stars in `colortex4`, and added analytic 2nd-bounce sun disc (`bounce >= 1`) in `pt_reflections.glsl` (`+0.08–0.12 ms` live @ 2400 MHz).
-8. **`U6` — Reflected Volumetric Godrays & Emitter Halos from Froxel Fog — DONE:**
-   - Post-loop `pt_refl_volumetric_fog()` in `pt_reflections.glsl` (`#ifdef VL`, 0 VGPR overlap with DDA: `deferred4_a` stays `112 VGPR / 9W / 0 spill`, `composite1_a` stays `96 VGPR / 10W / 0 spill`) marches 3 jittered sunbeam steps (`colortex8` + `shadowtex1` + `SHADOW_COLOR`) along `[0, min(hit_dist, 48)]` and evaluates 1 analytic local emitter mist halo from `bufferObject.4` (`pt_refl_segment_phase_atten()` + 1-tap wall occlusion; `+0.006 ms` opaque / `+0.128 ms` full-screen water lake).
-9. **Stained & Clear Glass PT Reflections (`gbuffers_water.fsh`):**
-   - Migrate glass panels from legacy SSR to the deferred/PT reflection stack so windows reflect off-screen rooms and foliage without SSR edge holes.
-10. **Dynamic Entities & Player in Reflections:**
-    - Hybrid near-field screen-space check against `depthtex0` (entity layer) or lightweight entity proxy cards so players, mobs, and minecarts appear in nearby mirrors and water.
+---
+
+## 3. Completed Log
+
+- **Core Opaque & Water PT Pipeline:** Full-res Wave32 `deferred4_a..d.csh` (`112 VGPR / 9W / 0 spill`) with adaptive high-roughness sub-res (`PT_REFL_ROUGH_SUBRES`), `96`-block horizon (`PT_REFL_DISTANCE` / `PT_REFL_RAY_DISTANCE`), near-SSR removal, held-item (`is_hand`) reflections, and Wave32 `composite1_a.csh` (`96 VGPR / 10W / 0 spill`) water PT.
+- **Materials & Full MC 26.4.1 Coverage (Section A):** Decoupled `(shape_code << 8) | material_id` preserving exact PBR materials across all 102 stairs, 106 slabs (bottom/top/double), and 37 walls; all 1,313 vanilla 26.4.1 blockstates audited (`0` duplicates); volcanic-glass obsidian tuning (`F0 = 0.038`, `r = 0.24..0.54`); all-surface rain wetness film (`rain_puddles.glsl`); full LabPBR 1.3 & OldPBR support.
+- **Untextured-Block & Dark-Cave Safeguards:** Unloaded solid blocks (`!is_textured`) keep occlusion without reflecting flat colorless albedo; Overworld cold-`WorldCache` `fallback_gi` gated by `receiver_skylight` (no fake light in dark caves).
+- **Cross-Module PT Coupling (`U1`–`U6`):** `U1` 2nd-bounce PBR metadata (`bufferObject.7`), `U2` instant `WorldCache` invalidation, `U3` `384×216` 1:1 sky/cloud/moon/stars parity (`+0.08–0.12 ms`), `U4-B` water (`1u`, `14/16` height) & clear glass (`80u`) inside mirrors, `U6` post-loop volumetric godrays & `bufferObject.4` emitter mist halos (`0` VGPR increase).
