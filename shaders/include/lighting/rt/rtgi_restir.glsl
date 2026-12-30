@@ -213,6 +213,23 @@ bool restir_trace_visibility_cell(
     return true;
 }
 
+// Returns 0 (occluded), 1 (visible untinted), or 2 (visible tinted) by value.
+int restir_trace_visibility_tinted(
+    usampler3D grid, vec3 origin, ivec3 cell,
+    vec3 light_normal, vec3 delta, float distance_sq
+) {
+    float dist = sqrt(distance_sq);
+    vec3 direction = delta / dist;
+    float tol = max(voxel_endpoint_epsilon, 1e-4 * dist);
+    float end = min(dist + tol, rt_primary_max_distance);
+    VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility);
+    if (hit.status != voxel_hit_surface || hit.cell != cell
+        || hit.normal != light_normal || abs(hit.distance - dist) > tol) {
+        return 0;
+    }
+    return any(lessThan(hit.transmittance, vec3(0.999))) ? 2 : 1;
+}
+
 bool restir_trace_visibility(
     usampler3D grid, vec3 origin, RestirSample s,
     vec3 light_normal, vec3 delta, float distance_sq, out vec3 transmittance
@@ -236,12 +253,15 @@ bool restir_update(
     return false;
 }
 
-// Initial RIS pass: draw num_candidates proposals from the emitter
-// tree, pick one winner by area-measure target PDF, and test visibility once.
-RestirReservoir restir_sample_initial(
+// Initial RIS pass returning a packed uvec4 reservoir directly: keeping winner
+// state bit-packed inside the loop and before the visibility DDA minimizes VGPRs.
+uvec4 restir_sample_initial_packed(
     usampler3D grid, vec3 origin, vec3 normal, uint seed, bool two_sided, int num_candidates
 ) {
-    RestirReservoir r = restir_empty_reservoir();
+    uint best_r0 = 0u;
+    uint best_uv = 0u;
+    float w_sum = 0.0;
+    float best_pdf = 0.0;
     vec3 best_delta = vec3(0.0);
     vec3 tree_normal = two_sided ? vec3(0.0) : normal;
     EmitterLocalCache lcache = build_emitter_local_cache(
@@ -288,9 +308,6 @@ RestirReservoir restir_sample_initial(
         uint uq = 1u + min(uint(random_dimension(cseed, EMITTER_ROOT_LEVEL + 2) * 1022.0), 1021u);
         uint vq = 1u + min(uint(random_dimension(cseed, EMITTER_ROOT_LEVEL + 3) * 1022.0), 1021u);
         vec2 suv = vec2(float(uq), float(vq)) * (1.0 / 1023.0);
-        RestirSample cand = RestirSample(
-            selected.cell, restir_encode_face(axis, sides[axis]), suv, true
-        );
 
         // Evaluate geometry directly from the already-fetched block_id and box
         // instead of re-fetching voxel_grid inside restir_eval_geometry.
@@ -320,37 +337,58 @@ RestirReservoir restir_sample_initial(
             continue;
         }
         float ris_w = p_hat / p_area;
-        float choose_u = random_dimension(cseed, EMITTER_ROOT_LEVEL + 4);
-        if (restir_update(r, cand, ris_w, p_hat, choose_u)) {
-            best_delta = delta;
+        if (ris_w > 0.0 && rtgi_finite(vec4(ris_w, p_hat, 0.0, 0.0))) {
+            w_sum += ris_w;
+            float choose_u = random_dimension(cseed, EMITTER_ROOT_LEVEL + 4);
+            if (choose_u * w_sum < ris_w) {
+                uint face = restir_encode_face(axis, sides[axis]);
+                best_r0 = (uint(selected.cell.x) & 1023u)
+                    | ((uint(selected.cell.y) & 255u) << 10u)
+                    | ((uint(selected.cell.z) & 1023u) << 18u)
+                    | ((face & 7u) << 28u)
+                    | (1u << 31u);
+                best_uv = (uq & 1023u) | ((vq & 1023u) << 10u);
+                best_pdf = p_hat;
+                best_delta = delta;
+            }
         }
     }
 
-    r.count = uint(num_candidates);
-    if (r.sample_data.valid && r.target_pdf > 0.0 && r.w_sum > 0.0) {
-        int b_ax;
-        float b_sd;
-        restir_decode_face(r.sample_data.face, b_ax, b_sd);
-        vec3 best_light_normal = vec3(0.0);
-        best_light_normal[b_ax] = b_sd;
-        vec3 trans;
-        if (restir_trace_visibility(grid, origin, r.sample_data, best_light_normal,
-                                    best_delta, dot(best_delta, best_delta), trans)) {
-            r.weight = r.w_sum / (float(r.count) * r.target_pdf);
-            r.tinted = any(lessThan(trans, vec3(0.999)));
-        } else {
-            r.sample_data = restir_empty_sample();
-            r.weight = 0.0;
-            r.target_pdf = 0.0;
-            r.tinted = false;
+    uint count_packed = min(uint(num_candidates), 2047u);
+    uint empty_y = count_packed << 20u;
+    if ((best_r0 >> 31u) != 0u && best_pdf > 0.0 && w_sum > 0.0 && count_packed > 0u) {
+        float cand_weight = w_sum / (float(num_candidates) * best_pdf);
+        if (rtgi_finite(vec4(cand_weight, best_pdf, 0.0, 0.0)) && cand_weight > 0.0) {
+            ivec3 best_cell = ivec3(
+                int(best_r0 & 1023u),
+                int((best_r0 >> 10u) & 255u),
+                int((best_r0 >> 18u) & 1023u)
+            );
+            uint best_face = (best_r0 >> 28u) & 7u;
+            int b_ax;
+            float b_sd;
+            restir_decode_face(best_face, b_ax, b_sd);
+            vec3 best_light_normal = vec3(0.0);
+            best_light_normal[b_ax] = b_sd;
+            int vis = restir_trace_visibility_tinted(
+                grid, origin, best_cell, best_light_normal,
+                best_delta, dot(best_delta, best_delta)
+            );
+            if (vis > 0) {
+                uint r1 = best_uv | empty_y | (vis == 2 ? (1u << 31u) : 0u);
+                return uvec4(best_r0, r1, floatBitsToUint(cand_weight), floatBitsToUint(best_pdf));
+            }
         }
-    } else {
-        r.sample_data = restir_empty_sample();
-        r.weight = 0.0;
-        r.target_pdf = 0.0;
-        r.tinted = false;
     }
-    return r;
+    return uvec4(0u, empty_y, 0u, 0u);
+}
+
+RestirReservoir restir_sample_initial(
+    usampler3D grid, vec3 origin, vec3 normal, uint seed, bool two_sided, int num_candidates
+) {
+    return restir_unpack(restir_sample_initial_packed(
+        grid, origin, normal, seed, two_sided, num_candidates
+    ));
 }
 
 RestirReservoir restir_sample_initial(
