@@ -147,6 +147,13 @@ void froxel_load_local(
     ext_per_m = b * FROXEL_LOCAL_INV_SCALE;
 }
 
+vec3 froxel_load_local_scatter(uint bank_offset, ivec3 c) {
+    uint base = bank_offset + froxel_brick_index(c) * 3u;
+    vec2 p0 = unpackHalf2x16(froxel_data[base]);
+    vec2 p1 = unpackHalf2x16(froxel_data[base + 1u]);
+    return vec3(p0.x, p0.y, p1.x) * FROXEL_LOCAL_INV_SCALE;
+}
+
 #ifdef FROXEL_FOG_SSBO_RW
 void froxel_store_local(
     uint bank_offset,

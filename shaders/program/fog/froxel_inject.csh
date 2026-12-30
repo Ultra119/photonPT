@@ -152,7 +152,9 @@ layout(std430, binding = 4) readonly buffer RtgiEmitterIndexBuffer {
 #include "/include/fog/overworld/constants.glsl"
 #include "/include/fog/overworld/lighting.glsl"
 #include "/include/fog/overworld/parameters.glsl"
-#include "/include/weather/fog.glsl"
+#include "/include/sky/clouds/base.glsl"
+#define CLOUD_D1_SETUP_SSBO
+#include "/include/sky/clouds/scatter_clipmap.glsl"
 #ifdef CLOUD_SHADOWS
 #include "/include/lighting/cloud_shadows.glsl"
 #endif
@@ -228,21 +230,23 @@ float froxel_voxel_sky_visibility(vec3 scene_pos, vec4 stbn, float opaque_shadow
         return mix(0.05, 0.35, opaque_shadow) * (1.0 - biome_cave);
     }
 
-    // 1. Zenith roof probe: dense near-roof checks (1..9 blocks) catch 1-block and
+    // 1. Zenith roof probe: dense near-roof checks (1..5 blocks) catch 1-block and
     //    slab roofs on 100% of frames with zero flicker, plus stratified tall-cave taps up to +62.
     float zenith_open = 1.0;
     float jz = stbn.w;
-    if (froxel_is_opaque_terrain_voxel(vc + ivec3(0, 1, 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, 2, 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, 3, 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, 4, 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, 5, 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(6.0 + 2.0 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(8.5 + 3.5 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(13.0 + 6.0 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(21.0 + 9.0 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(33.0 + 12.0 * jz), 0))
-        || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(48.0 + 14.0 * jz), 0))) {
+    for (int dy = 1; dy <= 5 + int(frameCounter < -1); ++dy) {
+        if (froxel_is_opaque_terrain_voxel(vc + ivec3(0, dy, 0))) {
+            zenith_open = 0.0;
+            break;
+        }
+    }
+    if (zenith_open > 0.5
+        && (froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(6.0 + 2.0 * jz), 0))
+            || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(8.5 + 3.5 * jz), 0))
+            || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(13.0 + 6.0 * jz), 0))
+            || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(21.0 + 9.0 * jz), 0))
+            || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(33.0 + 12.0 * jz), 0))
+            || froxel_is_opaque_terrain_voxel(vc + ivec3(0, int(48.0 + 14.0 * jz), 0)))) {
         zenith_open = 0.0;
     }
 
@@ -257,21 +261,16 @@ float froxel_voxel_sky_visibility(vec3 scene_pos, vec4 stbn, float opaque_shadow
     float r2 = 13.0 + 6.5 * stbn.w;
     float r3 = 23.0 + 11.0 * stbn.y;
 
-    vec3 d0 = vec3(horiz.x * r0, r0, horiz.y * r0);
-    vec3 d1 = vec3(horiz.x * r1, r1, horiz.y * r1);
-    vec3 d2 = vec3(horiz.x * r2, r2, horiz.y * r2);
-    vec3 d3 = vec3(horiz.x * r3, r3, horiz.y * r3);
-
-    if (froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + d0)))
-        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + d1)))
-        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + d2)))
-        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + d3)))) {
+    if (froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(horiz.x * r0, r0, horiz.y * r0))))
+        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(horiz.x * r1, r1, horiz.y * r1))))
+        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(horiz.x * r2, r2, horiz.y * r2))))
+        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(horiz.x * r3, r3, horiz.y * r3))))) {
         side_a = 0.0;
     }
-    if (froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(-d0.x, d0.y, -d0.z))))
-        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(-d1.x, d1.y, -d1.z))))
-        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(-d2.x, d2.y, -d2.z))))
-        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(-d3.x, d3.y, -d3.z))))) {
+    if (froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(-horiz.x * r0, r0, -horiz.y * r0))))
+        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(-horiz.x * r1, r1, -horiz.y * r1))))
+        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(-horiz.x * r2, r2, -horiz.y * r2))))
+        || froxel_is_opaque_terrain_voxel(ivec3(floor(vpos + vec3(-horiz.x * r3, r3, -horiz.y * r3))))) {
         side_b = 0.0;
     }
 
@@ -314,7 +313,7 @@ float froxel_open_water_basin(vec3 scene_pos, vec4 stbn) {
         float base_ang = stbn.x * (0.25 * pi);
         float ring_r = mix(6.5, 9.5, stbn.y);
         float open_hits = 0.0;
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < 8 + int(frameCounter < -1); ++i) {
             float a = base_ang + float(i) * (0.25 * pi);
             ivec3 off = ivec3(int(round(cos(a) * ring_r)), 0, int(round(sin(a) * ring_r)));
             ivec3 rc = wc + off;
@@ -354,7 +353,7 @@ float froxel_open_water_basin(vec3 scene_pos, vec4 stbn) {
     // Beyond the voxel clipmap: 5-tap wide cross (radius 8 blocks) in shadowcolor0
     int shadow_res = int(float(shadowMapResolution) * MC_SHADOW_QUALITY);
     float hits = 0.0;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 5 + int(frameCounter < -1); ++i) {
         float s = ((i & 1) != 0) ? 8.0 : -8.0;
         vec2 c_off = (i == 0) ? vec2(0.0) : ((i <= 2) ? vec2(s, 0.0) : vec2(0.0, s));
         vec3 p_s = water_scene + vec3(c_off.x, 0.0, c_off.y);
@@ -433,13 +432,13 @@ float froxel_emitter_phase(float cos_theta) {
 // Analytic average of phase(cos_theta) / (r(s)^2 + r0^2) over the clamped
 // froxel ray segment [d0, d1], split at closest approach into front/back parts
 // so distant thick Z-slices preserve lamp halos without missing the peak.
-float froxel_segment_phase_atten(
+// Returns vec2(seg_atten, dist_near) by value to avoid SPIR-V OpUndef OpPhi.
+vec2 froxel_segment_phase_atten(
     vec3 to_emit,
     vec3 world_dir,
     float d0,
     float d1,
-    float d_sample,
-    out float dist_near
+    float d_sample
 ) {
     float ds = max(d1 - d0, 1e-4);
     float t_rel = dot(to_emit, world_dir);
@@ -448,7 +447,7 @@ float froxel_segment_phase_atten(
 
     float s_near = clamp(t_rel, d0 - d_sample, d1 - d_sample);
     float dn_sq = perp_sq + sqr(s_near - t_rel);
-    dist_near = sqrt(max(dn_sq, 1e-6));
+    float dist_near = sqrt(max(dn_sq, 1e-6));
 
     // Smooth core radius that stays vivid near lamps while avoiding 12px blobs
     float r0_sq = max(0.70, 0.10 * ds * ds);
@@ -476,7 +475,7 @@ float froxel_segment_phase_atten(
         sum += int_b * froxel_emitter_phase(cos_b);
     }
 
-    return max0(sum) * (inv_h * rcp(ds));
+    return vec2(max0(sum) * (inv_h * rcp(ds)), dist_near);
 }
 
 uint froxel_load_emitter_word(int word) {
@@ -513,12 +512,12 @@ vec3 froxel_emitter_visibility(
     for (int step = 0; step < budget; ++step) {
         float crossing = min_of(boundary);
         if (crossing >= max_t) {
-            return max0(trans * rec709_to_rec2020);
+            break;
         }
         bvec3 axes = equal(boundary, vec3(crossing));
         cell += ivec3(axes) * istep;
         if (cell == target_cell || !is_inside_voxel_grid(cell)) {
-            return max0(trans * rec709_to_rec2020);
+            break;
         }
         boundary += vec3(axes) * delta_t;
         t = crossing;
@@ -529,7 +528,8 @@ vec3 froxel_emitter_visibility(
             if (81u <= block_id && block_id <= 96u) {
                 trans *= voxel_tint_color(block_id - 81u);
                 if (max_of(trans) <= 1e-3) {
-                    return vec3(0.0);
+                    trans = vec3(0.0);
+                    break;
                 }
             } else if (block_id == 5u) {
                 trans *= 0.72;
@@ -538,7 +538,8 @@ vec3 froxel_emitter_visibility(
                 if (shape == VOXEL_SHAPE_CUBE
                     || shape == VOXEL_SHAPE_STAIRS_B_N
                     || shape >= VOXEL_SHAPE_STAIRS_B_E) {
-                    return vec3(0.0);
+                    trans = vec3(0.0);
+                    break;
                 } else if (shape == VOXEL_SHAPE_SLAB_BOTTOM
                     || shape == VOXEL_SHAPE_SLAB_TOP) {
                     float t_exit = min(min_of(boundary), max_t);
@@ -547,7 +548,8 @@ vec3 froxel_emitter_visibility(
                     if (shape == VOXEL_SHAPE_SLAB_TOP
                         ? (max(y_a, y_b) >= 0.5)
                         : (min(y_a, y_b) <= 0.5)) {
-                        return vec3(0.0);
+                        trans = vec3(0.0);
+                        break;
                     }
                 }
             }
@@ -561,7 +563,8 @@ vec3 froxel_emitter_visibility(
 // is guaranteed inside the 2x2x2 L2 window (exact C^1 seam-free). Traces visibility
 // strictly from the depth-clamped froxel point vpos so indoor lights never leak
 // through roofs or thin walls, while letting outdoor lamps dramatically light fog.
-vec3 froxel_local_emitter_scattering(
+// Returns vec4(scatter_contrib, has_nearby_emitters ? 1.0 : 0.0) by value.
+vec4 froxel_local_emitter_scattering(
     ivec3 cell,
     vec3 scene_pos,
     vec3 world_dir,
@@ -570,23 +573,22 @@ vec3 froxel_local_emitter_scattering(
     float d_sample,
     vec3 medium_scatter_coeff,
     vec3 medium_ext_coeff,
-    bool inside_solid,
-    out bool has_nearby_emitters
+    bool inside_solid
 ) {
-    has_nearby_emitters = false;
+    bool has_nearby_emitters = false;
     if (EMISSION_STRENGTH <= 0.0
         || inside_solid
         || max_of(medium_scatter_coeff) <= 1e-6) {
-        return vec3(0.0);
+        return vec4(0.0);
     }
     if (froxel_load_emitter_word(emitter_level_offset(EMITTER_ROOT_LEVEL)) == 0u) {
-        return vec3(0.0);
+        return vec4(0.0);
     }
 
     vec3 vpos = scene_to_voxel_space(scene_pos);
     float border_dist = min(min_of(vpos), min_of(rt_voxel_size_f - vpos));
     if (border_dist <= 0.0) {
-        return vec3(0.0);
+        return vec4(0.0);
     }
     float border_fade = clamp01(border_dist * 0.125);
 
@@ -693,7 +695,7 @@ vec3 froxel_local_emitter_scattering(
 
         if (!found) {
             if (s == 0) {
-                return vec3(0.0);
+                return vec4(0.0);
             }
             samples_taken++;
             continue;
@@ -779,10 +781,11 @@ vec3 froxel_local_emitter_scattering(
 
                 vec3 to_emit = target_pos - vpos;
                 float dist_sq = dot(to_emit, to_emit);
-                float dist_near;
-                float seg_atten = froxel_segment_phase_atten(
-                    to_emit, world_dir, d0, d1, d_sample, dist_near
+                vec2 seg_res = froxel_segment_phase_atten(
+                    to_emit, world_dir, d0, d1, d_sample
                 );
+                float seg_atten = seg_res.x;
+                float dist_near = seg_res.y;
                 if (dist_near < FROXEL_EMIT_MAX_DIST && dist_sq < sqr(FROXEL_EMIT_MAX_DIST + 4.0)) {
                     float dist = sqrt(max(dist_sq, 1e-6));
                     vec3 to_emit_dir = (dist > 1e-3) ? (to_emit / dist) : vec3(0.0, 1.0, 0.0);
@@ -818,7 +821,8 @@ vec3 froxel_local_emitter_scattering(
         }
     }
 
-    return (samples_taken > 0) ? (total_contrib / float(samples_taken)) : vec3(0.0);
+    vec3 res = (samples_taken > 0) ? (total_contrib / float(samples_taken)) : vec3(0.0);
+    return vec4(res, has_nearby_emitters ? 1.0 : 0.0);
 }
 #endif
 
@@ -827,12 +831,13 @@ vec2 froxel_overworld_avg_density(
     float y0,
     float y1,
     vec3 world_pos,
-    OverworldFogParameters fog_params,
+    vec2 falloff_start,
+    vec2 falloff_half_life,
     float wind_speed_01
 ) {
-    vec2 mul = -rcp(fog_params.falloff_half_life);
-    vec2 add = -mul * fog_params.falloff_start;
-    vec2 H = fog_params.falloff_half_life * rcp(log(2.0));
+    vec2 mul = -rcp(falloff_half_life);
+    vec2 add = -mul * falloff_start;
+    vec2 H = falloff_half_life * rcp(log(2.0));
 
     float y_lo = min(y0, y1);
     float y_hi = max(y0, y1);
@@ -842,9 +847,9 @@ vec2 froxel_overworld_avg_density(
     if (dy < 1e-4) {
         avg_density = exp2(min(0.5 * (y0 + y1) * mul + add, 0.0));
     } else {
-        vec2 below = clamp(fog_params.falloff_start - y_lo, 0.0, dy);
-        vec2 ya = max(vec2(y_lo), fog_params.falloff_start);
-        vec2 yb = max(vec2(y_hi), fog_params.falloff_start);
+        vec2 below = clamp(falloff_start - y_lo, 0.0, dy);
+        vec2 ya = max(vec2(y_lo), falloff_start);
+        vec2 yb = max(vec2(y_hi), falloff_start);
         vec2 above = (exp2(ya * mul + add) - exp2(yb * mul + add)) * H;
         avg_density = clamp((below + above) * rcp(dy), vec2(0.0), vec2(1.0));
     }
@@ -869,12 +874,13 @@ vec2 froxel_overworld_avg_density(
 vec2 froxel_overworld_sun_airmass(
     float y,
     float mu_light,
-    OverworldFogParameters fog_params
+    vec2 falloff_start,
+    vec2 falloff_half_life
 ) {
-    vec2 H = fog_params.falloff_half_life * rcp(log(2.0));
-    vec2 below = max0(fog_params.falloff_start - y);
-    vec2 above = max0(y - fog_params.falloff_start);
-    vec2 col = (below + H * exp2(-above * rcp(fog_params.falloff_half_life)))
+    vec2 H = falloff_half_life * rcp(log(2.0));
+    vec2 below = max0(falloff_start - y);
+    vec2 above = max0(y - falloff_start);
+    vec2 col = (below + H * exp2(-above * rcp(falloff_half_life)))
         * (0.5 * OVERWORLD_FOG_INTENSITY);
     return min(col * rcp(max(mu_light, 0.04)), vec2(80.0));
 }
@@ -915,7 +921,7 @@ vec3 froxel_end_emission(vec3 world_pos) {
 }
 #endif
 
-// Trilinear sample from previous frame's local history bank
+// Trilinear sample from previous frame's local history bank (low-VGPR streaming accumulation)
 void froxel_sample_prev_local(
     uint prev_bank_offset,
     vec3 prev_uvw,
@@ -929,25 +935,21 @@ void froxel_sample_prev_local(
     ivec2 y01 = clamp(ivec2(i0.y, i0.y + 1), ivec2(0), ivec2(FROXEL_Y - 1));
     ivec2 z01 = clamp(ivec2(i0.z, i0.z + 1), ivec2(0), ivec2(FROXEL_Z - 1));
 
-    vec3 s000, e000, s100, e100, s010, e010, s110, e110;
-    froxel_load_local(prev_bank_offset, ivec3(x01.x, y01.x, z01.x), s000, e000);
-    froxel_load_local(prev_bank_offset, ivec3(x01.y, y01.x, z01.x), s100, e100);
-    froxel_load_local(prev_bank_offset, ivec3(x01.x, y01.y, z01.x), s010, e010);
-    froxel_load_local(prev_bank_offset, ivec3(x01.y, y01.y, z01.x), s110, e110);
-
-    vec3 s001, e001, s101, e101, s011, e011, s111, e111;
-    froxel_load_local(prev_bank_offset, ivec3(x01.x, y01.x, z01.y), s001, e001);
-    froxel_load_local(prev_bank_offset, ivec3(x01.y, y01.x, z01.y), s101, e101);
-    froxel_load_local(prev_bank_offset, ivec3(x01.x, y01.y, z01.y), s011, e011);
-    froxel_load_local(prev_bank_offset, ivec3(x01.y, y01.y, z01.y), s111, e111);
-
-    vec3 sx0 = mix(mix(s000, s100, f.x), mix(s010, s110, f.x), f.y);
-    vec3 sx1 = mix(mix(s001, s101, f.x), mix(s011, s111, f.x), f.y);
-    vec3 ex0 = mix(mix(e000, e100, f.x), mix(e010, e110, f.x), f.y);
-    vec3 ex1 = mix(mix(e001, e101, f.x), mix(e011, e111, f.x), f.y);
-
-    out_scatter = mix(sx0, sx1, f.z);
-    out_ext = mix(ex0, ex1, f.z);
+    out_scatter = vec3(0.0);
+    out_ext = vec3(0.0);
+    for (int zi = 0; zi < 2; ++zi) {
+        int zc = (zi == 0) ? z01.x : z01.y;
+        float wz = (zi == 0) ? (1.0 - f.z) : f.z;
+        for (int yi = 0; yi < 2; ++yi) {
+            int yc = (yi == 0) ? y01.x : y01.y;
+            float wyz = wz * ((yi == 0) ? (1.0 - f.y) : f.y);
+            vec3 s0, e0, s1, e1;
+            froxel_load_local(prev_bank_offset, ivec3(x01.x, yc, zc), s0, e0);
+            froxel_load_local(prev_bank_offset, ivec3(x01.y, yc, zc), s1, e1);
+            out_scatter += mix(s0, s1, f.x) * wyz;
+            out_ext += mix(e0, e1, f.x) * wyz;
+        }
+    }
 }
 
 void main() {
@@ -1142,8 +1144,7 @@ void main() {
     } else if (isEyeInWater == 0) {
 #if defined WORLD_OVERWORLD
         // ---- Overworld Air Volumetric Fog + Light Volumetric Cave Fog ----
-        Weather ow_weather = get_weather();
-        OverworldFogParameters fog_params = get_fog_parameters(ow_weather);
+        // Frame-uniform fog & weather parameters precomputed once in deferred2_b.csh
         float cloud_base_y = SEA_LEVEL + CLOUDS_VOLUMETRIC_ALTITUDE * rcp(CLOUDS_SCALE);
         float volume_top = max(air_fog_volume_top, cloud_base_y + 24.0);
 
@@ -1162,10 +1163,6 @@ void main() {
         float outdoor_cave_mask = 1.0
             - biome_cave * smoothstep(SEA_LEVEL, SEA_LEVEL - 5.0, y_mid);
         if (min(y0, y1) <= volume_top && outdoor_cave_mask > 1e-4) {
-            vec2 density = froxel_overworld_avg_density(
-                y0, y1, world_pos, fog_params, ow_weather.wind
-            ) * outdoor_cave_mask;
-
             vec3 shadow_pos = project_ortho(
                 shadowProjection,
                 transform(shadowModelView, scene_pos)
@@ -1209,17 +1206,73 @@ void main() {
             vec3 shadow = vec3(opaque_shadow);
 #endif
 
+            // Purely world-space 3D sky-hemisphere visibility (zero camera-position
+            // eye_skylight / biome_cave dependence so fog never pulses as you walk).
+            float voxel_sky_vis = 1.0;
+            if (!inside_solid && y_mid <= SEA_LEVEL + 160.0) {
+                voxel_sky_vis = froxel_voxel_sky_visibility(scene_pos, stbn, opaque_shadow);
+            }
+
+            float sky_vis = inside_solid ? 0.0 : voxel_sky_vis;
+            float enclosed_atten = clamp01(max(voxel_sky_vis, opaque_shadow));
+            float air_ext_scale = mix(0.02, 1.0, enclosed_atten);
+
+            // Morning evaporation mist hovering over open rivers, lakes, and oceans
+            // (skips small puddles; clings to water surface y = SEA_LEVEL..+20 m).
+            float ow_weather_wind = cloud_d1_fog_rayleigh.w;
+            float water_mist_ext = 0.0;
+            float is_morning = smoothstep(-0.05, 0.15, sun_dir.x);
+            float morning_elev = smoothstep(-0.10, 0.02, sun_dir.y)
+                * (1.0 - smoothstep(0.16, 0.36, sun_dir.y));
+            float morning_time = max(time_sunrise, is_morning * morning_elev);
+            float morning_water_w = morning_time
+                * mix(0.35, 1.0, 1.0 - smoothstep(0.25, 0.85, ow_weather_wind))
+                * (1.0 - 0.70 * biome_arid)
+                * (1.0 - 0.75 * rainStrength)
+                * clamp(WEATHER_FOG_INTENSITY, 0.0, 1.5);
+            if (morning_water_w > 0.01
+                && !inside_solid
+                && sky_vis > 0.15
+                && y_mid >= SEA_LEVEL - 0.5
+                && y_mid <= SEA_LEVEL + 24.0) {
+                float basin = froxel_open_water_basin(scene_pos, stbn);
+                if (basin > 0.005) {
+                    float h_above_water = max0(y_mid - SEA_LEVEL);
+                    float v_prof = exp2(-h_above_water * (1.0 / 5.5))
+                        * (1.0 - smoothstep(16.0, 24.0, h_above_water));
+                    vec2 wm_drift = clouds_wind_dir * ((2.0 + 7.0 * ow_weather_wind) * world_age);
+                    vec2 wm_p = world_pos.xz - wm_drift;
+                    float wn0 = textureLod(noisetex, wm_p * 0.0014 + vec2(0.13, 0.41), 0.0).r;
+                    float wn1 = textureLod(noisetex, wm_p * 0.0036 + vec2(h_above_water * 0.015, -0.27), 0.0).g;
+                    float w_wisps = mix(0.55, 1.55, clamp01(0.65 * wn0 + 0.35 * wn1));
+                    water_mist_ext = 0.0095 * morning_water_w * basin * v_prof * w_wisps
+                        * (0.5 * OVERWORLD_FOG_INTENSITY);
+                }
+            }
+
+            // Load precomputed Overworld fog parameters locally after heavy branches
+            // so their SGPRs are never held across shadow/voxel/water-basin loops.
+            vec4 fog_falloff = cloud_d1_fog_falloff;
+            vec2 density = froxel_overworld_avg_density(
+                y0, y1, world_pos, fog_falloff.xy, fog_falloff.zw, ow_weather_wind
+            ) * outdoor_cave_mask;
+            vec2 sun_am = froxel_overworld_sun_airmass(
+                y_mid, light_dir.y, fog_falloff.xy, fog_falloff.zw
+            );
+
+            vec3 rayleigh_coeff = cloud_d1_fog_rayleigh.rgb;
+            vec4 mie_scat_pack = cloud_d1_fog_mie_scat;
+            vec3 mie_ext_coeff = cloud_d1_fog_mie_ext.rgb;
+
+            vec3 sun_fog_trans = exp(
+                -0.75 * (rayleigh_coeff * sun_am.x + mie_ext_coeff * sun_am.y)
+            );
+
 #ifdef CLOUD_SHADOWS
             float step_cloud_shadow = get_cloud_shadows_fast(colortex8, scene_pos);
 #else
             const float step_cloud_shadow = 1.0;
 #endif
-
-            vec2 sun_am = froxel_overworld_sun_airmass(y_mid, light_dir.y, fog_params);
-            vec3 sun_fog_trans = exp(
-                -0.75 * (fog_params.rayleigh_scattering_coeff * sun_am.x
-                         + fog_params.mie_extinction_coeff * sun_am.y)
-            );
 
             // 4-order multiple scattering phase sums
             float LoV = dot(world_dir, light_dir);
@@ -1236,52 +1289,8 @@ void main() {
                 anisotropy *= 0.7;
             }
 
-            vec3 rayleigh_s = fog_params.rayleigh_scattering_coeff * density.x;
-            vec3 mie_s = fog_params.mie_scattering_coeff * density.y;
-
-            // Purely world-space 3D sky-hemisphere visibility (zero camera-position
-            // eye_skylight / biome_cave dependence so fog never pulses as you walk).
-            float voxel_sky_vis = 1.0;
-            if (!inside_solid && y_mid <= SEA_LEVEL + 160.0) {
-                voxel_sky_vis = froxel_voxel_sky_visibility(scene_pos, stbn, opaque_shadow);
-            }
-
-            float sky_vis = inside_solid ? 0.0 : voxel_sky_vis;
-            float enclosed_atten = clamp01(max(voxel_sky_vis, opaque_shadow));
-            float air_ext_scale = mix(0.02, 1.0, enclosed_atten);
-
-            // Morning evaporation mist hovering over open rivers, lakes, and oceans
-            // (skips small puddles; clings to water surface y = SEA_LEVEL..+20 m).
-            float water_mist_ext = 0.0;
-            float is_morning = smoothstep(-0.05, 0.15, sun_dir.x);
-            float morning_elev = smoothstep(-0.10, 0.02, sun_dir.y)
-                * (1.0 - smoothstep(0.16, 0.36, sun_dir.y));
-            float morning_time = max(time_sunrise, is_morning * morning_elev);
-            float morning_water_w = morning_time
-                * mix(0.35, 1.0, 1.0 - smoothstep(0.25, 0.85, ow_weather.wind))
-                * (1.0 - 0.70 * biome_arid)
-                * (1.0 - 0.75 * rainStrength)
-                * clamp(WEATHER_FOG_INTENSITY, 0.0, 1.5);
-            if (morning_water_w > 0.01
-                && !inside_solid
-                && sky_vis > 0.15
-                && y_mid >= SEA_LEVEL - 0.5
-                && y_mid <= SEA_LEVEL + 24.0) {
-                float basin = froxel_open_water_basin(scene_pos, stbn);
-                if (basin > 0.005) {
-                    float h_above_water = max0(y_mid - SEA_LEVEL);
-                    float v_prof = exp2(-h_above_water * (1.0 / 5.5))
-                        * (1.0 - smoothstep(16.0, 24.0, h_above_water));
-                    vec2 wm_drift = clouds_wind_dir * ((2.0 + 7.0 * ow_weather.wind) * world_age);
-                    vec2 wm_p = world_pos.xz - wm_drift;
-                    float wn0 = textureLod(noisetex, wm_p * 0.0014 + vec2(0.13, 0.41), 0.0).r;
-                    float wn1 = textureLod(noisetex, wm_p * 0.0036 + vec2(h_above_water * 0.015, -0.27), 0.0).g;
-                    float w_wisps = mix(0.55, 1.55, clamp01(0.65 * wn0 + 0.35 * wn1));
-                    water_mist_ext = 0.0095 * morning_water_w * basin * v_prof * w_wisps
-                        * (0.5 * OVERWORLD_FOG_INTENSITY);
-                    mie_s += vec3(0.92 * water_mist_ext);
-                }
-            }
+            vec3 rayleigh_s = rayleigh_coeff * density.x;
+            vec3 mie_s = mie_scat_pack.rgb * density.y + vec3(0.92 * water_mist_ext);
 
             vec3 sun_term = (rayleigh_s * rayleigh_ms_phase + mie_s * mie_ms_phase)
                 * light_color * shadow * step_cloud_shadow * sun_fog_trans;
@@ -1293,7 +1302,7 @@ void main() {
 #ifdef CLOUD_SHADOWS
             float sunset_shaft = linear_step(0.0, 0.9, exp(-110.0 * sqr(sun_dir.y - 0.05)))
                 * smoothstep(-0.01, 0.03, sun_dir.y);
-            float humid_shaft = clamp01(0.55 * ow_weather.background_humidity + 0.35 * rainStrength);
+            float humid_shaft = clamp01(0.55 * mie_scat_pack.w + 0.35 * rainStrength);
             float shaft_amount = clamp01(
                 max(sunset_shaft, humid_shaft) + 0.35 * sunset_shaft * humid_shaft
             ) * (1.0 - 0.65 * rainStrength) * smoothstep(0.005, 0.03, light_dir.y);
@@ -1311,7 +1320,7 @@ void main() {
 
             // Weather-gated rose-gold twilight air glow (rich on clear/cumulus/stratiform
             // sunsets, fading smoothly out in heavy rain/storms)
-            float heavy_overcast = smoothstep(0.0022, 0.0050, max_of(fog_params.mie_extinction_coeff));
+            float heavy_overcast = smoothstep(0.0022, 0.0050, max_of(mie_ext_coeff));
             float twilight_band = smoothstep(-0.085, -0.015, sun_dir.y)
                 * (1.0 - smoothstep(0.025, 0.11, sun_dir.y));
             float twilight_clear = (1.0 - 0.85 * rainStrength) * (1.0 - 0.55 * heavy_overcast);
@@ -1319,8 +1328,8 @@ void main() {
             vec3 twilight_tint = mix(vec3(1.0), vec3(1.14, 0.94, 1.03), twilight_band * twilight_clear);
             air_scatter *= twilight_tint * (1.0 + twilight_glow) * vis_fade;
 
-            ext_per_m += (fog_params.rayleigh_scattering_coeff * density.x
-                + fog_params.mie_extinction_coeff * density.y
+            ext_per_m += (rayleigh_coeff * density.x
+                + mie_ext_coeff * density.y
                 + vec3(water_mist_ext)) * air_ext_scale;
             scatter_per_m += air_scatter;
 
@@ -1422,7 +1431,7 @@ void main() {
         bool inside_solid_emit = (d_sample_emit == d_sample)
             ? inside_solid
             : froxel_inside_solid_voxel(scene_pos_emit);
-        scatter_per_m += froxel_local_emitter_scattering(
+        vec4 emit_res = froxel_local_emitter_scattering(
             cell,
             scene_pos_emit,
             world_dir,
@@ -1431,9 +1440,10 @@ void main() {
             d_sample_emit,
             local_emit_scatter_coeff,
             ext_per_m,
-            inside_solid_emit,
-            has_nearby_emitters
+            inside_solid_emit
         );
+        scatter_per_m += emit_res.rgb;
+        has_nearby_emitters = emit_res.w > 0.5;
     }
 #endif
 

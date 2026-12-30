@@ -100,6 +100,11 @@ layout(std430, binding = 5) readonly buffer CloudScatterState {
     vec4 cloud_d1_org;       // clouds_params.organization
     vec4 cloud_d1_opt;       // clouds_params.optics
     vec4 cloud_d1_high;      // clouds_params.high_and_rays
+    // Per-frame Overworld fog parameters published by deferred2_b.csh
+    vec4 cloud_d1_fog_rayleigh; // rgb = rayleigh_scattering_coeff, a = weather.wind
+    vec4 cloud_d1_fog_mie_scat; // rgb = mie_scattering_coeff, a = weather.background_humidity
+    vec4 cloud_d1_fog_mie_ext;  // rgb = mie_extinction_coeff, a = reserved
+    vec4 cloud_d1_fog_falloff;  // xy = falloff_start, zw = falloff_half_life
 };
 
 void sample_coarse_ssbo_nearest(vec3 uv, out vec4 field, out vec4 moment, out vec2 sky_h) {

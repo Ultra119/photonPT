@@ -64,6 +64,7 @@ uniform float desert_sandstorm;
 #include "/include/sky/atmosphere.glsl"
 #include "/include/sky/aurora_colors.glsl"
 #include "/include/weather/clouds.glsl"
+#include "/include/weather/fog.glsl"
 #endif
 
 void main() {
@@ -121,5 +122,12 @@ void main() {
     cloud_d1_org       = clouds_params.organization;
     cloud_d1_opt       = clouds_params.optics;
     cloud_d1_high      = clouds_params.high_and_rays;
+
+    Weather ow_weather = get_weather();
+    OverworldFogParameters fog_params = get_fog_parameters(ow_weather);
+    cloud_d1_fog_rayleigh = vec4(fog_params.rayleigh_scattering_coeff, ow_weather.wind);
+    cloud_d1_fog_mie_scat = vec4(fog_params.mie_scattering_coeff, ow_weather.background_humidity);
+    cloud_d1_fog_mie_ext  = vec4(fog_params.mie_extinction_coeff, 0.0);
+    cloud_d1_fog_falloff  = vec4(fog_params.falloff_start, fog_params.falloff_half_life);
 #endif
 }
