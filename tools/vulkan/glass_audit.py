@@ -117,17 +117,45 @@ def offline_stack_audit():
         )
 
 
-def live_scene_audit():
+def live_scene_audit(row_y=None):
     print("\n=== LIVE SCENE AUDIT (Viewfinder) ===")
     vf = Viewfinder()
+    c0 = vf.tool("inspect_texture", name="colortex0", samples=1, x=0, y=0)
+    w = int(c0.get("width", 1920))
+    h = int(c0.get("height", 1006))
+    print(f"Framebuffer: {w}x{h}")
+
+    if row_y is not None:
+        print(f"\n--- Horizontal strip at y = {row_y} (from x=0.45w to 0.95w) ---")
+        print(f"{'x/w':>5} {'x_px':>5} | {'colortex0 (709)':<24} | {'colortex2 (filter)':<24} | {'colortex13 (transl)':<26} | {'c7.z,w (refl)':<14} | {'d0 / d1'}")
+        for frac in [0.45, 0.50, 0.52, 0.55, 0.58, 0.60, 0.63, 0.66, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95]:
+            x = int(w * frac)
+            y = row_y
+            p0 = vf.tool("inspect_texture", name="colortex0", x=x, y=y, samples=1)
+            p2 = vf.tool("inspect_texture", name="colortex2", x=x, y=y, samples=1)
+            p13 = vf.tool("inspect_texture", name="colortex13", x=x, y=y, samples=1)
+            p7 = vf.tool("inspect_texture", name="colortex7", x=x, y=y, samples=1)
+            pd0 = vf.tool("inspect_texture", name="depthtex0", x=x, y=y, samples=1)
+            pd1 = vf.tool("inspect_texture", name="depthtex1", x=x, y=y, samples=1)
+            v0 = p0.get("requestedPixel", {}).get("value", [])
+            v2 = p2.get("requestedPixel", {}).get("value", [])
+            v13 = p13.get("requestedPixel", {}).get("value", [])
+            v7 = p7.get("requestedPixel", {}).get("value", [])
+            vd0 = pd0.get("requestedPixel", {}).get("value", [])
+            vd1 = pd1.get("requestedPixel", {}).get("value", [])
+            c709 = mat3_mul(REC2020_TO_709, (v0[0], v0[1], v0[2])) if len(v0) >= 3 else (0, 0, 0)
+            s0 = f"({c709[0]:+.3f},{c709[1]:+.3f},{c709[2]:+.3f})"
+            s2 = f"({v2[0]:.3f},{v2[1]:.3f},{v2[2]:.3f},a={v2[3]:.2f})" if len(v2) >= 4 else str(v2)
+            s13 = f"({v13[0]:.3f},{v13[1]:.3f},{v13[2]:.3f},a={v13[3]:.2f})" if len(v13) >= 4 else str(v13)
+            s7 = f"({v7[2]:.3f},{v7[3]:.0f})" if len(v7) >= 4 else str(v7)
+            sd = f"{vd0[0]:.5f}/{vd1[0]:.5f}" if (len(vd0) >= 1 and len(vd1) >= 1) else "?"
+            print(f"{frac:5.2f} {x:5d} | {s0:<24} | {s2:<24} | {s13:<26} | {s7:<14} | {sd}")
+        return
+
     vox = vf.tool("inspect_texture", name="voxel_img", voxelSummary=True)
     print("voxel_img summary:", json.dumps(vox.get("voxelSummary", vox), indent=2)[:2000])
 
     c0 = vf.tool("inspect_texture", name="colortex0", samples=4096)
-    w = c0.get("width", 1920)
-    h = c0.get("height", 1006)
-    print(f"Framebuffer: {w}x{h}")
-
     p0_sample = vf.tool("inspect_texture", name="colortex0", x=w // 2, y=h // 2)
     print("Sample inspect_texture response keys:", list(p0_sample.keys()))
     print("Sample response:", json.dumps(p0_sample, indent=2)[:600])
@@ -145,34 +173,44 @@ def live_scene_audit():
 
     # Probe vertical strip across the wall & ceiling glass at x = w//2
     print("\n--- Vertical strip at x = w/2 (y from bottom=0.15h to top=0.95h) ---")
-    print(f"{'y/h':>5} {'y_px':>5} | {'colortex0 (Rec.2020 -> 709)':<42} | {'colortex2 (glass filter)':<30}")
+    print(f"{'y/h':>5} {'y_px':>5} | {'colortex0 (709)':<24} | {'colortex2 (filter)':<24} | {'colortex13 (transl)':<26} | {'c7.z,w (refl)':<14} | {'d0 / d1'}")
     x = w // 2
     for frac in [0.15, 0.25, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95]:
         y = int(h * frac)
-        p0 = vf.tool("inspect_texture", name="colortex0", x=x, y=y)
-        p2 = vf.tool("inspect_texture", name="colortex2", x=x, y=y)
+        p0 = vf.tool("inspect_texture", name="colortex0", x=x, y=y, samples=1)
+        p2 = vf.tool("inspect_texture", name="colortex2", x=x, y=y, samples=1)
+        p13 = vf.tool("inspect_texture", name="colortex13", x=x, y=y, samples=1)
+        p7 = vf.tool("inspect_texture", name="colortex7", x=x, y=y, samples=1)
+        pd0 = vf.tool("inspect_texture", name="depthtex0", x=x, y=y, samples=1)
+        pd1 = vf.tool("inspect_texture", name="depthtex1", x=x, y=y, samples=1)
         v0 = p0.get("requestedPixel", {}).get("value", [])
         v2 = p2.get("requestedPixel", {}).get("value", [])
+        v13 = p13.get("requestedPixel", {}).get("value", [])
+        v7 = p7.get("requestedPixel", {}).get("value", [])
+        vd0 = pd0.get("requestedPixel", {}).get("value", [])
+        vd1 = pd1.get("requestedPixel", {}).get("value", [])
         if isinstance(v0, list) and len(v0) >= 3:
             c709 = mat3_mul(REC2020_TO_709, (v0[0], v0[1], v0[2]))
-            s0 = f"({v0[0]:.3f},{v0[1]:.3f},{v0[2]:.3f})->({c709[0]:+.3f},{c709[1]:+.3f},{c709[2]:+.3f})"
+            s0 = f"({c709[0]:+.3f},{c709[1]:+.3f},{c709[2]:+.3f})"
         else:
             s0 = str(v0)
-        if isinstance(v2, list) and len(v2) >= 4:
-            s2 = f"({v2[0]:.3f},{v2[1]:.3f},{v2[2]:.3f},a={v2[3]:.2f})"
-        else:
-            s2 = str(v2)
-        print(f"{frac:5.2f} {y:5d} | {s0:<42} | {s2:<30}")
+        s2 = f"({v2[0]:.3f},{v2[1]:.3f},{v2[2]:.3f},a={v2[3]:.2f})" if len(v2) >= 4 else str(v2)
+        s13 = f"({v13[0]:.3f},{v13[1]:.3f},{v13[2]:.3f},a={v13[3]:.2f})" if len(v13) >= 4 else str(v13)
+        s7 = f"({v7[2]:.3f},{v7[3]:.0f})" if len(v7) >= 4 else str(v7)
+        sd = f"{vd0[0]:.5f}/{vd1[0]:.5f}" if (len(vd0) >= 1 and len(vd1) >= 1) else "?"
+        print(f"{frac:5.2f} {y:5d} | {s0:<24} | {s2:<24} | {s13:<26} | {s7:<14} | {sd}")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--offline-only", action="store_true")
+    ap.add_argument("--row", type=int, default=None, help="Probe horizontal strip at pixel y (OpenGL bottom-up)")
     args = ap.parse_args()
-    offline_stack_audit()
+    if args.row is None:
+        offline_stack_audit()
     if not args.offline_only:
         try:
-            live_scene_audit()
+            live_scene_audit(row_y=args.row)
         except Exception as e:
             print(f"Live scene audit skipped: {e}")
 

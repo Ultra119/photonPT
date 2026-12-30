@@ -537,6 +537,7 @@ void main() {
     vec2 fb_max = (vec2(full_active) - 0.5) / vec2(full_size);
 
     vec2 refracted_uv = uv;
+    ivec2 transl_texel = texel;
     float layer_dist = abs(view_distance - back_view_dist);
 
 #if REFRACTION != REFRACTION_OFF
@@ -584,8 +585,35 @@ void main() {
                     : 1e6;
             }
 
-            if (z_refracted >= -front_position_view.z) {
+            float front_z = -front_position_view.z;
+            bool valid_refract = z_refracted >= front_z;
+            if (valid_refract && !is_water_surface) {
+                // Prevent distant sky/ocean pixels behind glass from pulling
+                // adjacent near window frames/walls across the silhouette edge.
+                float back_z = is_sky ? 1e6 : back_linear_z;
+                if (z_refracted < back_z * 0.5 && z_refracted < front_z + 2.5) {
+                    valid_refract = false;
+                }
+            }
+            if (valid_refract) {
                 refracted_uv = candidate_uv;
+                if (!is_water_surface) {
+                    // Keep behind-glass translucent layers (water reflections &
+                    // Beer-Lambert absorption in colortex13/colortex2) locked to
+                    // the refracted background when staying on the same glass pane.
+                    float depth_front_ref = texelFetch(depthtex0, refracted_texel, 0).x;
+                    bool ref_front_hand;
+                    fix_hand_depth(depth_front_ref, ref_front_hand);
+                    if (!ref_front_hand && depth_front_ref < depth_refracted) {
+                        float z_front_ref = screen_to_view_space_depth(
+                            gbufferProjectionInverse,
+                            depth_front_ref
+                        );
+                        if (abs(z_front_ref - front_z) < 0.35 + 0.08 * front_z) {
+                            transl_texel = refracted_texel;
+                        }
+                    }
+                }
             }
         }
     }
@@ -594,7 +622,10 @@ void main() {
     vec2 refracted_fb_uv
         = clamp(refracted_uv * taau_render_scale, fb_min, fb_max);
     fragment_color = texture(colortex0, refracted_fb_uv).rgb;
-    vec4 translucent_color = texelFetch(colortex13, texel, 0);
+    vec4 translucent_color = texelFetch(colortex13, transl_texel, 0);
+    if (transl_texel != texel) {
+        glass_filter_data = texelFetch(colortex2, transl_texel, 0);
+    }
     // Deferred shading already integrated clouds over the opaque surface.
     // Keep its background premultiplied by cloud transmission, separating
     // only the foreground source while blending water, glass and fog.

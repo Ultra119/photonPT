@@ -786,6 +786,9 @@ void main() {
 
     // Blending
 
+#if defined PROGRAM_GBUFFERS_WATER
+    vec3 glass_tint_709 = vec3(1.0);
+#endif
     if (is_glass) {
 #if defined PROGRAM_GBUFFERS_WATER
         if (is_clear_glass) {
@@ -798,10 +801,12 @@ void main() {
             // DST_COLOR ZERO multiplies stacked panes without Rec.2020 drift.
             vec3 alb709 = clamp01(srgb_eotf_inv(raw_albedo_srgb));
             vec3 transmittance = pow(alb709, vec3(max(raw_alpha, 0.45) * 1.35)) * 0.45;
+            glass_tint_709 = transmittance;
             glass_filter_data = vec4(transmittance, 1.0);
         } else {
             vec3 alb709 = clamp01(srgb_eotf_inv(raw_albedo_srgb));
             vec3 transmittance = pow(alb709, vec3(raw_alpha));
+            glass_tint_709 = transmittance;
             glass_filter_data = vec4(transmittance, 1.0);
         }
 #endif
@@ -883,15 +888,17 @@ void main() {
 
 #if REFRACTION == REFRACTION_ALL
     if (!is_water && (is_glass || is_ice || is_gel || is_nether_portal)) {
-        // Physical 3D Snell's Law slab refraction + PBR / procedural surface
-        // micro-curvature projected into exact screen-space UV offset.
+        // Exact perspective-correct 3D Snell's Law slab displacement (scales as
+        // 1 / back_dist so distant ocean/sky never shifts wildly through a close
+        // window) + surface-curvature / PBR-normal angular deflection.
         float eta = is_ice ? (1.0 / 1.31)
                   : (is_gel ? (1.0 / 1.49)
                   : (is_nether_portal ? (1.0 / 1.45) : (1.0 / 1.50)));
-        float max_thick = is_ice ? 0.42
-                        : (is_gel ? 0.46
-                        : (is_nether_portal ? 0.55 : 0.26));
+        float slab_thick = is_ice ? 0.12
+                         : (is_gel ? 0.16
+                         : (is_nether_portal ? 0.08 : 0.045));
 
+        vec3 flat_n = (dot(direction_world, tbn[2]) > 0.0) ? -tbn[2] : tbn[2];
         vec3 refract_n = normal;
         if (!has_pbr_normal) {
             vec2 face_uv = (abs(tbn[2].y) > 0.5)
@@ -899,37 +906,56 @@ void main() {
                 : ((abs(tbn[2].x) > 0.5) ? world_pos.zy : world_pos.xy);
             vec2 perturb = vec2(0.0);
             if (is_glass) {
-                // Subtle architectural float-glass waviness + gentle edge bevel.
+                // Subtle organic float-glass waviness without block-seam jumps.
                 vec2 wave = textureLod(noisetex, face_uv * 0.014, 0.0).rg * 2.0 - 1.0;
-                vec2 local_f = fract(face_uv) - 0.5;
-                vec2 bevel = sign(local_f) * smoothstep(0.42, 0.50, abs(local_f));
-                perturb = wave * 0.045 + bevel * 0.035;
+                perturb = wave * 0.018;
             } else if (is_ice) {
                 // Crystalline frozen ice ripples.
                 vec2 w0 = textureLod(noisetex, face_uv * 0.055, 0.0).rg * 2.0 - 1.0;
                 vec2 w1 = textureLod(noisetex, face_uv * 0.17, 0.0).rg * 2.0 - 1.0;
-                perturb = w0 * 0.16 + w1 * 0.07;
+                perturb = w0 * 0.14 + w1 * 0.06;
             } else if (is_gel) {
                 // Viscous honey/slime gel wobble.
                 vec2 w0 = textureLod(noisetex, face_uv * 0.045, 0.0).rg * 2.0 - 1.0;
-                perturb = w0 * 0.18;
+                perturb = w0 * 0.16;
             } else {
                 // Animated nether portal vortex distortion.
                 vec2 drift = vec2(sin(frameTimeCounter * 0.7), cos(frameTimeCounter * 0.5)) * 0.03;
                 vec2 w0 = textureLod(noisetex, face_uv * 0.05 + drift, 0.0).rg * 2.0 - 1.0;
-                perturb = w0 * 0.30;
+                perturb = w0 * 0.28;
             }
             refract_n = normalize(tbn[2] + tbn[0] * perturb.x + tbn[1] * perturb.y);
         }
 
-        vec3 r_in = refract(direction_world, refract_n, eta);
-        vec3 delta_view = mat3(gbufferModelView) * (r_in - direction_world);
-        float eff_thick = min(layer_dist, max_thick) * smoothstep(0.0, 0.08, layer_dist);
-        vec2 screen_delta = delta_view.xy
-            * vec2(gbufferProjection[0][0], gbufferProjection[1][1])
-            * (0.5 * eff_thick);
-        float c1_scale = max(min(layer_dist, 8.0) * 0.1, 0.02);
-        vec2 packed_refract = clamp(screen_delta * rcp(c1_scale), vec2(-1.0), vec2(1.0));
+        vec3 oriented_n = (dot(direction_world, refract_n) > 0.0) ? -refract_n : refract_n;
+        vec3 r_flat = refract(direction_world, flat_n, eta);
+        if (dot(r_flat, r_flat) < 1e-4) {
+            r_flat = direction_world;
+        }
+        vec3 r_pert = refract(direction_world, oriented_n, eta);
+        if (dot(r_pert, r_pert) < 1e-4) {
+            r_pert = r_flat;
+        }
+
+        float back_dist = max(length(view_back_pos), view_dist + 0.05);
+        float contact_fade = smoothstep(0.0, 0.25, layer_dist);
+        vec2 proj_scale = vec2(gbufferProjection[0][0], gbufferProjection[1][1]) * 0.5;
+
+        // Parallel slab shift projects by 1 / back_dist; surface curvature bends
+        // the exit ray over min(layer_dist, 6.0) / back_dist.
+        vec3 slab_view = mat3(gbufferModelView) * (r_flat - direction_world);
+        vec3 curve_view = mat3(gbufferModelView) * (r_pert - r_flat);
+        vec2 target_uv_delta = (
+            slab_view.xy * min(layer_dist, slab_thick)
+            + curve_view.xy * min(layer_dist, 6.0)
+        ) * proj_scale * (contact_fade * rcp(back_dist));
+        target_uv_delta = clamp(target_uv_delta, vec2(-0.025), vec2(0.025));
+
+        // Match c1_blend_layers.fsh's exact UV reconstruction scale.
+        float c1_factor = rcp(max(view_dist, 1.0)) * min(layer_dist, 8.0) * 0.1;
+        vec2 packed_refract = (c1_factor > 1e-4)
+            ? clamp(target_uv_delta * rcp(c1_factor), vec2(-1.0), vec2(1.0))
+            : vec2(0.0);
         refraction_data.xy = split_2x8(packed_refract.x * 0.5 + 0.5);
         refraction_data.zw = split_2x8(packed_refract.y * 0.5 + 0.5);
     }
@@ -952,12 +978,63 @@ void main() {
         uint sl_q = uint(clamp(round(light_levels.y * 15.0), 0.0, 15.0));
         uint r_q = uint(clamp(round(eff_pt_rough * 20.0), 0.0, 7.0));
         uint w_bit = is_water ? 1u : 0u;
+        uint meta_bits = (w_bit << 10u) | (r_q << 7u) | (face << 4u) | sl_q;
+
+#ifdef SKY_REFLECTIONS
+        // Deposit a quantized 1-tap sky reflection fallback into colortex13 for
+        // water so water seen behind glass/ice/gel never loses its reflection
+        // when the front pane overwrites colortex7. When water is the front-most
+        // surface, composite1_a.csh subtracts this exact fallback before adding
+        // the full PT + SSR reflection.
+        if (is_water) {
+            vec3 q_normal = decode_unit_vector(encode_unit_vector(normal));
+            vec3 q_flat = (face == 0u) ? vec3(-1.0, 0.0, 0.0)
+                : ((face == 1u) ? vec3(1.0, 0.0, 0.0)
+                : ((face == 2u) ? vec3(0.0, -1.0, 0.0)
+                : ((face == 3u) ? vec3(0.0, 1.0, 0.0)
+                : ((face == 4u) ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 0.0, 1.0)))));
+            vec3 q_refl_dir = reflect(direction_world, q_normal);
+            if (dot(q_flat, q_refl_dir) <= 0.0) {
+                q_refl_dir = reflect(direction_world, q_flat);
+            }
+            float q_sl = float(sl_q) * (1.0 / 15.0);
+            vec3 water_sky_fb = max0(get_sky_reflection(q_refl_dir, q_sl));
+            float fb_lum = dot(water_sky_fb, luminance_weights);
+            if (fb_lum > 14.0) {
+                water_sky_fb *= (14.0 + 4.0 * log2(1.0 + (fb_lum - 14.0) * 0.25)) / fb_lum;
+            }
+            water_sky_fb = purkinje_shift(
+                water_sky_fb * (refl_weight * PT_REFL_INTENSITY),
+                vec2(0.0, q_sl)
+            );
+            if (!any(isnan(water_sky_fb)) && !any(isinf(water_sky_fb))) {
+                fragment_color.rgb += max0(water_sky_fb);
+            }
+        }
+#endif
+
         // 11-bit bitfield (0..2015) is 100% exact in IEEE 754 FP16 (RGBA16F).
-        water_refl_data = vec4(
-            encode_unit_vector(normal),
-            refl_weight,
-            float((w_bit << 10u) | (r_q << 7u) | (face << 4u) | sl_q)
-        );
+        // For flat stained/tinted glass (!has_pbr_normal), normal == flat_normal
+        // from `face`, so xy carries linear Rec.709 glass transmittance (R5G5 +
+        // full FP16 B) flagged by negative w so composite1_a.csh can tint any
+        // behind-glass water/translucent layer before adding the untinted front
+        // glass PT reflection.
+        if ((is_stained_glass || is_tinted_glass) && !has_pbr_normal) {
+            uint tr5 = uint(clamp(round(glass_tint_709.r * 31.0), 0.0, 31.0));
+            uint tg5 = uint(clamp(round(glass_tint_709.g * 31.0), 0.0, 31.0));
+            water_refl_data = vec4(
+                float(tr5 | (tg5 << 5u)),
+                glass_tint_709.b,
+                refl_weight,
+                -(float(meta_bits) + 1.0)
+            );
+        } else {
+            water_refl_data = vec4(
+                encode_unit_vector(normal),
+                refl_weight,
+                float(meta_bits)
+            );
+        }
     }
 #endif
 #endif

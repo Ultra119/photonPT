@@ -42,10 +42,7 @@ uniform sampler2D colortex7;  // Full-res analytic highlight bokeh splats
 uniform sampler2D colortex15; // G: scene history guide on the resolved lattice
 #endif // LoD declares colortex15 in lod_mod_support.glsl.
 uniform sampler2D colortex1; // G-buffer, or TAAU minimum color and flat normal
-
-#ifdef TAAU
-uniform sampler2D colortex2; // TAA max color
-#endif
+uniform sampler2D colortex2; // Optical glass filter (!TAAU), or TAAU max color
 
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;

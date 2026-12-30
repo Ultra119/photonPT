@@ -307,13 +307,16 @@ void main() {
     float view_dist;
     length_normalize(position_scene - eye_scene, direction_world, view_dist);
 
-    vec3 normal = decode_unit_vector(wd.xy);
-    uint packed_meta = uint(round(max0(wd.w)));
+    bool has_packed_glass_tint = wd.w < -0.5;
+    uint packed_meta = has_packed_glass_tint
+        ? uint(round(-wd.w - 1.0))
+        : uint(round(max0(wd.w)));
     float skylight = float(packed_meta & 15u) * (1.0 / 15.0);
     uint face = min((packed_meta >> 4u) & 7u, 5u);
     float roughness = max(float((packed_meta >> 7u) & 7u) * 0.05, 0.02);
-    bool is_water_surf = ((packed_meta >> 10u) & 1u) != 0u;
+    bool is_water_surf = !has_packed_glass_tint && (((packed_meta >> 10u) & 1u) != 0u);
     vec3 flat_normal = voxel_face_normal(face);
+    vec3 normal = has_packed_glass_tint ? flat_normal : decode_unit_vector(wd.xy);
 
     vec3 pt_ray_dir = reflect(direction_world, normal);
     if (dot(flat_normal, pt_ray_dir) <= 0.0) {
@@ -448,6 +451,39 @@ void main() {
     out_refl = purkinje_shift(out_refl, vec2(0.0, ws.y));
     if (!any(isnan(out_refl)) && !any(isinf(out_refl))) {
         vec4 cur = imageLoad(colorimg13, out_texel);
+        vec4 wd_post = texelFetch(colortex7, out_texel, 0);
+        if (wd_post.w < -0.5) {
+            // Front surface is stained/tinted glass: tint any behind-glass
+            // translucent layer (water reflection/scatter, ice, portals) in
+            // linear Rec.709 before adding the untinted front glass reflection.
+            if (cur.a > ws.x * 1.15 + 0.005) {
+                uint rg = uint(round(max0(wd_post.x)));
+                vec3 glass_tint_709 = vec3(
+                    float(rg & 31u) * (1.0 / 31.0),
+                    float((rg >> 5u) & 31u) * (1.0 / 31.0),
+                    clamp01(wd_post.y)
+                );
+                vec3 cur709 = max0(cur.rgb * rec2020_to_rec709);
+                cur.rgb = max0((cur709 * glass_tint_709) * rec709_to_rec2020);
+            }
+        } else if (((uint(round(max0(wd_post.w))) >> 10u) & 1u) != 0u) {
+#ifdef SKY_REFLECTIONS
+            // Replace the 1-tap behind-glass water sky fallback with the full
+            // Wave32 PT + SSR reflection when water is the front-most layer.
+            vec3 water_sky_fb = translucent_far_sky(post_ray_dir, ws.y);
+            float fb_lum = dot(water_sky_fb, luminance_weights);
+            if (fb_lum > 14.0) {
+                water_sky_fb *= (14.0 + 4.0 * log2(1.0 + (fb_lum - 14.0) * 0.25)) / fb_lum;
+            }
+            water_sky_fb = purkinje_shift(
+                water_sky_fb * (ws.x * PT_REFL_INTENSITY),
+                vec2(0.0, ws.y)
+            );
+            if (!any(isnan(water_sky_fb)) && !any(isinf(water_sky_fb))) {
+                cur.rgb = max0(cur.rgb - max0(water_sky_fb));
+            }
+#endif
+        }
         cur.rgb += max0(out_refl);
         imageStore(colorimg13, out_texel, cur);
     }
