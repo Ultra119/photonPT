@@ -110,17 +110,22 @@ void main() {
 
         float age = force_reset ? 1.0 : min(prev_age + 1.0, world_cache_max_age);
         float alpha = 1.0 / age;
-        if (!force_reset && prev_age >= 2.0 && used_count >= 2u) {
+        if (!force_reset && prev_age >= 2.0 && used_count >= 16u) {
             float lum_old = dot(prev_rad, luminance_weights);
             float lum_new = dot(frame_mean, luminance_weights);
-            if (abs(lum_new - lum_old) > max(0.004, 0.40 * max(lum_new, lum_old))) {
+            if (abs(lum_new - lum_old) > max(0.04, 0.55 * max(lum_new, lum_old))) {
                 alpha = max(alpha, 0.50);
                 age = min(age, 2.0);
-            } else if (lum_old > 0.001 && lum_new < lum_old * 0.78) {
-                // Break closed-room bounce-echo stalls cleanly down to zero.
-                alpha = max(alpha, 0.35);
-                age = min(age, 3.0);
+            } else if (lum_old > 0.001 && lum_old < 0.08 && lum_new < lum_old * 0.70) {
+                // Break closed-room bounce-echo stalls cleanly down to zero
+                // without destabilizing sunlit/bright cells.
+                alpha = max(alpha, 0.25);
+                age = min(age, 4.0);
             }
+        } else if (!force_reset && prev_age >= 4.0 && used_count < 4u) {
+            // Dampen low-sample Monte Carlo variance on distant/grazing faces
+            // so water reflections and hand GI stay flicker-free.
+            alpha *= float(used_count) * 0.25;
         }
         vec3 new_rad = clamp(mix(prev_rad, frame_mean, alpha), vec3(0.0), vec3(65504.0));
         if (max_of(new_rad) < 5e-4 && max_of(frame_mean) < 1e-4) {

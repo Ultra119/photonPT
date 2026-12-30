@@ -332,9 +332,18 @@ void voxel_face_cache_deposit(
                 continue;
             }
             // Newly claimed slot: write geometry & atlas metadata cleanly.
+            // Leave auto-AABB bit-31 shapes at 0u for opaque passes so
+            // deferred_a (voxel_face_reinject) writes the authoritative
+            // converged 4-vertex voxel_shape_img once without triggering a
+            // spurious frame-0 geom_changed invalidation.
+#ifdef PROGRAM_GBUFFERS_WATER
+            uint init_shape = packed_shape;
+#else
+            uint init_shape = ((packed_shape & (1u << 31u)) != 0u) ? 0u : packed_shape;
+#endif
             voxel_face_slots[idx].w0.y = voxel_face_pack_coord_face(world_cell, face);
             voxel_face_slots[idx].w0.z = packed_voxel;
-            voxel_face_slots[idx].w0.w = packed_shape;
+            voxel_face_slots[idx].w0.w = init_shape;
             voxel_face_slots[idx].w1 = uvec4(min_p, ext_p, meta, desired_state);
             return;
         }
@@ -344,7 +353,7 @@ void voxel_face_cache_deposit(
         uint cur_state = voxel_face_slots[idx].w1.w;
         uint prev_voxel = voxel_face_slots[idx].w0.z;
         bool same_geom = prev_voxel == packed_voxel
-            && (packed_shape == 0u || voxel_face_slots[idx].w0.w == packed_shape);
+            && (packed_shape == 0u || voxel_face_slots[idx].w0.w != 0u);
         if (same_geom && cur_state >= desired_state) {
             return;
         }
@@ -356,11 +365,14 @@ void voxel_face_cache_deposit(
         // Always keep voxel/shape up to date, and guard atlas UV writes with
         // atomicMax(w1.w, desired_state) so multi-quad blocks (stairs, slabs,
         // ladders) pick the exact same sub-quad deterministically every frame.
+        // Never overwrite an already-converged w0.w with Vertex 0's partial
+        // auto-AABB shape (deferred_a owns syncing converged voxel_shape_img).
         voxel_face_slots[idx].w0.y = voxel_face_pack_coord_face(world_cell, face);
         if (packed_voxel > prev_voxel) {
             voxel_face_slots[idx].w0.z = packed_voxel;
         }
-        if (packed_shape != 0u) {
+        if (packed_shape != 0u && voxel_face_slots[idx].w0.w == 0u
+            && ((packed_shape & (1u << 31u)) == 0u)) {
             voxel_face_slots[idx].w0.w = packed_shape;
         }
         uint prev_state = atomicMax(voxel_face_slots[idx].w1.w, desired_state);

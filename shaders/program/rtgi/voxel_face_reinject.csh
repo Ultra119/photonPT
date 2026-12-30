@@ -129,19 +129,43 @@ void main() {
     }
 
     if (seen) {
-        // Refreshed this frame by shadow or gbuffers_terrain: sync latest
-        // voxel_img/voxel_shape_img, clear seen bit, and detect geometry/emitter
-        // edits for U2 instant WorldCache invalidation + U1 LabPBR meta capture.
+        // Refreshed this frame by shadow/gbuffers_terrain (or by gbuffers_water
+        // at the end of the previous frame, after deferred_a). Sync latest
+        // voxel_img/voxel_shape_img, clear seen bit, and detect real geometry
+        // or emitter edits for U2 WorldCache invalidation + U1 LabPBR capture.
         uint live_vox = imageLoad(voxel_img, voxel_cell).r;
         uint live_shape = imageLoad(voxel_shape_img, voxel_cell).r;
-        bool geom_changed = (live_vox != 0u && ((live_vox >> 24u) != (w0.z >> 24u)))
-            || (live_shape != w0.w);
-        bool emitter_changed = ((w0.z >> 31u) != (live_vox >> 31u));
-        if (live_vox != 0u && live_vox != w0.z) {
+        voxel_face_slots[idx].w1.w = 0u;
+
+        // Slots written by gbuffers_water on the previous frame (stained glass,
+        // glass panes) run after deferred_a, so live_vox may be 0u here until
+        // gbuffers_water runs later this frame: re-inject cleanly without
+        // wiping w0.w or firing a spurious WorldCache invalidation.
+        if (live_vox == 0u) {
+            if (w0.z != 0u) {
+                imageAtomicMax(voxel_img, voxel_cell, w0.z);
+                if (w0.w != 0u && live_shape == 0u) {
+                    imageAtomicMax(voxel_shape_img, voxel_cell, w0.w);
+                }
+            }
+            return;
+        }
+
+        uint old_bid = (w0.z >> 24u) & 0x7Fu;
+        uint live_bid = (live_vox >> 24u) & 0x7Fu;
+        bool is_translucent_slot = (old_bid == 1u || (old_bid >= 80u && old_bid <= 96u) || old_bid == 99u)
+            || (live_bid == 1u || (live_bid >= 80u && live_bid <= 96u) || live_bid == 99u);
+        bool id_changed = (live_vox >> 24u) != (w0.z >> 24u);
+        bool shape_changed = !is_translucent_slot
+            && live_shape != 0u && w0.w != 0u && live_shape != w0.w;
+        bool geom_changed = id_changed || shape_changed;
+        bool emitter_changed = id_changed && ((w0.z >> 31u) != (live_vox >> 31u));
+        if (live_vox != w0.z) {
             voxel_face_slots[idx].w0.z = live_vox;
         }
-        voxel_face_slots[idx].w0.w = live_shape;
-        voxel_face_slots[idx].w1.w = 0u;
+        if (live_shape != 0u || id_changed) {
+            voxel_face_slots[idx].w0.w = live_shape;
+        }
 
 #ifdef RTGI_WORLD_CACHE
         if (geom_changed) {
@@ -221,11 +245,17 @@ void main() {
     // Guarded by cur_voxel == 0u so live visible partial blocks (torches/fences)
     // whose front face rendered this frame are never falsely evicted.
     if (cur_voxel == 0u) {
+        uint slot_bid = (w0.z >> 24u) & 0x7Fu;
+        bool is_translucent_glass = (slot_bid >= 80u && slot_bid <= 96u) || slot_bid == 99u;
+        bool is_non_solid_plant = (slot_bid >= 2u && slot_bid <= 4u)
+            || slot_bid == 14u || slot_bid == 15u
+            || slot_bid == 58u || slot_bid == 102u || slot_bid == 127u;
         ivec2 px;
         float center_z, scene_z;
         vec3 center_scene = voxel_to_scene_space(vec3(voxel_cell) + vec3(0.5));
         bool evicted = false;
-        if (project_scene_to_depth(center_scene, px, center_z, scene_z)
+        if ((!is_translucent_glass || stale >= 2u)
+            && project_scene_to_depth(center_scene, px, center_z, scene_z)
             && scene_z > center_z + 0.20) {
             evicted = true;
         } else if (was_emitter && face != 2u) {
@@ -238,7 +268,9 @@ void main() {
             voxel_face_slots[idx].w0 = uvec4(0u);
             voxel_face_slots[idx].w1 = uvec4(0u);
 #ifdef RTGI_WORLD_CACHE
-            world_cache_invalidate_neighborhood(world_cell, was_emitter, frameCounter);
+            if (!is_non_solid_plant) {
+                world_cache_invalidate_neighborhood(world_cell, was_emitter, frameCounter);
+            }
 #endif
             return;
         }

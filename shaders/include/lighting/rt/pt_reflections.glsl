@@ -560,6 +560,7 @@ vec3 pt_refl_trace(
     vec3 sun_light_dir,
     float receiver_skylight,
     uint texel_p,
+    bool skip_water,
     out float hit_dist
 ) {
     uvec2 accum_hd_p = uvec2(packHalf2x16(vec2(0.0)), packHalf2x16(vec2(0.0, pt_refl_sky_distance)));
@@ -575,11 +576,12 @@ vec3 pt_refl_trace(
     int cutout_skips = 0;
     float rem_dist = max_dist;
     float seg_dist = 0.0;
+    int dda_mode = skip_water ? voxel_ray_specular_water : voxel_ray_specular;
 
     int max_iters = 5 + int(frameCounter < -1);
     for (int iter = 0; iter < max_iters; ++iter) {
         VoxelHit hit = trace_voxel_segment(
-            voxel_sampler, cur_origin, cur_dir, rem_dist, voxel_ray_specular
+            voxel_sampler, cur_origin, cur_dir, rem_dist, dda_mode
         );
         vec3 accum = vec3(unpackHalf2x16(accum_hd_p.x), unpackHalf2x16(accum_hd_p.y).x);
         float hd = unpackHalf2x16(accum_hd_p.y).y;
