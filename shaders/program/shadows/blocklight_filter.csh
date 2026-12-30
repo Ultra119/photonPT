@@ -154,79 +154,109 @@ void main() {
     luma_floor = max(luma_floor, 2.5 * scale_y * young_edge_w);
     float luma_denom = rcp(max(phi_luma * min(center_sigma_abs, 1.25 * scale_y), luma_floor));
 
-    vec3 rad_sum = vec3(0.0);
-    float var_sum = 0.0;
-    float var_w_sum = 0.0;
-    float w_sum = 0.0;
-
-    int nb_n = 9 + int(frameCounter < -1);
-    for (int ni = 0; ni < nb_n; ++ni) {
-        int dx = (ni % 3) - 1;
-        int dy = (ni / 3) - 1;
-        float k = sigma_gauss3_weight(dx, dy);
-
-        if (dx == 0 && dy == 0) {
-            float cvar = center_sigma_abs * center_sigma_abs;
-            rad_sum += k * center_rad;
-            var_sum += (k * k) * cvar;
-            var_w_sum += k * cvar;
-            w_sum += k;
-            continue;
-        }
-
-        ivec2 offset = ivec2(round(float(dx) * axis_major + float(dy) * axis_minor));
-        if (offset == ivec2(0)) {
-            offset = ivec2(dx, dy);
-        }
-        ivec2 tap = texel + offset;
-        if (!rtgi_in_bounds(tap, full_active)) {
-            continue;
-        }
-
-        uint tap_g = shadow_load_guide_raw(tap, full_size, bank);
-        float tap_z, tap_nc;
-        sigma_unpack_guide(tap_g, tap_z, tap_nc);
-        if (tap_z <= 0.0) {
-            continue;
-        }
-
-        vec3 tap_normal = decode_unit_vector(unpack_unorm_2x8(tap_nc));
-        float n_dot = dot(center_normal, tap_normal);
-        if (n_dot < 0.85) {
-            continue;
-        }
-        float w_n = pow32(n_dot);
-
-        vec3 tap_view = sigma_filter_view_pos(
-            tap, full_size, jitter, tap_z, gbufferProjectionInverse
-        );
-        float plane_dist = abs(dot(tap_view - center_view, center_normal_view));
-        float w_z = exp(-plane_dist / plane_tol);
+    float cvar = center_sigma_abs * center_sigma_abs;
+    vec3 rad_sum = 0.25 * center_rad;
+    float var_sum = (0.25 * 0.25) * cvar;
+    float var_w_sum = 0.25 * cvar;
+    float w_sum = 0.25;
 
 #if BLOCKLIGHT_FILTER_PASS == 1
-        bool tap_ok;
-        vec4 th = bl_load_history_tap(tap, full_size, bank, tap_ok);
-        if (!tap_ok) {
-            continue;
-        }
-        vec3 tap_rad = th.rgb;
-        float tap_luma = sigma_luma(tap_rad);
-        float tap_sig = th.a * max(tap_luma, 0.01);
+    const float sym_floor = 0.08;
 #else
-        vec4 tap_a = bl_load_spatial_a(tap, full_size, prev_bank);
-        vec3 tap_rad = max0(tap_a.rgb);
-        float tap_luma = sigma_luma(tap_rad);
-        float tap_sig = max0(tap_a.a);
+    const float sym_floor = 0.20;
 #endif
-        float diff_c = max(abs(tap_luma - center_luma), 0.5 * length(tap_rad - center_rad));
-        float w_l = exp(-diff_c * luma_denom);
-        float w = k * w_n * w_z * w_l;
 
-        float tap_var = tap_sig * tap_sig;
-        rad_sum += w * tap_rad;
-        var_sum += (w * w) * tap_var;
-        var_w_sum += w * tap_var;
-        w_sum += w;
+    // Process the 4 opposite elliptical pairs so unpaired taps perpendicular to
+    // a 90-degree inner corner do not pull bright direct light into the crease.
+    int pair_n = 4 + int(frameCounter < -1);
+    for (int p = 0; p < pair_n; ++p) {
+        int dx = (p == 0) ? -1 : ((p == 1) ? 0 : ((p == 2) ? 1 : -1));
+        int dy = (p == 3) ? 0 : -1;
+        float k = (p == 1 || p == 3) ? 0.125 : 0.0625;
+
+        ivec2 off_a = ivec2(round(float(dx) * axis_major + float(dy) * axis_minor));
+        if (off_a == ivec2(0)) {
+            off_a = ivec2(dx, dy);
+        }
+        ivec2 tap_a = texel + off_a;
+        ivec2 tap_b = texel - off_a;
+        bool in_a = rtgi_in_bounds(tap_a, full_active);
+        bool in_b = rtgi_in_bounds(tap_b, full_active);
+
+        float g_a = 0.0;
+        if (in_a) {
+            uint tap_g = shadow_load_guide_raw(tap_a, full_size, bank);
+            float tap_z, tap_nc;
+            sigma_unpack_guide(tap_g, tap_z, tap_nc);
+            if (tap_z > 0.0) {
+                vec3 tap_normal = decode_unit_vector(unpack_unorm_2x8(tap_nc));
+                float n_dot = dot(center_normal, tap_normal);
+                if (n_dot >= 0.85) {
+                    vec3 tap_view = sigma_filter_view_pos(
+                        tap_a, full_size, jitter, tap_z, gbufferProjectionInverse
+                    );
+                    float plane_dist = abs(dot(tap_view - center_view, center_normal_view));
+                    g_a = pow32(n_dot) * exp(-plane_dist / plane_tol);
+                }
+            }
+        }
+
+        float g_b = 0.0;
+        if (in_b) {
+            uint tap_g = shadow_load_guide_raw(tap_b, full_size, bank);
+            float tap_z, tap_nc;
+            sigma_unpack_guide(tap_g, tap_z, tap_nc);
+            if (tap_z > 0.0) {
+                vec3 tap_normal = decode_unit_vector(unpack_unorm_2x8(tap_nc));
+                float n_dot = dot(center_normal, tap_normal);
+                if (n_dot >= 0.85) {
+                    vec3 tap_view = sigma_filter_view_pos(
+                        tap_b, full_size, jitter, tap_z, gbufferProjectionInverse
+                    );
+                    float plane_dist = abs(dot(tap_view - center_view, center_normal_view));
+                    g_b = pow32(n_dot) * exp(-plane_dist / plane_tol);
+                }
+            }
+        }
+
+        for (int side = 0; side < 2; ++side) {
+            float g_cur = (side == 0) ? g_a : g_b;
+            if (g_cur <= 0.0) {
+                continue;
+            }
+            bool opp_in = (side == 0) ? in_b : in_a;
+            float sym_w = 1.0;
+            if (opp_in) {
+                float g_opp = (side == 0) ? g_b : g_a;
+                sym_w = mix(sym_floor, 1.0, clamp01(g_opp / max(g_cur, 1e-4)));
+            }
+            ivec2 tap = (side == 0) ? tap_a : tap_b;
+
+#if BLOCKLIGHT_FILTER_PASS == 1
+            bool tap_ok;
+            vec4 th = bl_load_history_tap(tap, full_size, bank, tap_ok);
+            if (!tap_ok) {
+                continue;
+            }
+            vec3 tap_rad = th.rgb;
+            float tap_luma = sigma_luma(tap_rad);
+            float tap_sig = th.a * max(tap_luma, 0.01);
+#else
+            vec4 tap_a_val = bl_load_spatial_a(tap, full_size, prev_bank);
+            vec3 tap_rad = max0(tap_a_val.rgb);
+            float tap_luma = sigma_luma(tap_rad);
+            float tap_sig = max0(tap_a_val.a);
+#endif
+            float diff_c = max(abs(tap_luma - center_luma), 0.5 * length(tap_rad - center_rad));
+            float w_l = exp(-diff_c * luma_denom);
+            float w = k * g_cur * sym_w * w_l;
+
+            float tap_var = tap_sig * tap_sig;
+            rad_sum += w * tap_rad;
+            var_sum += (w * w) * tap_var;
+            var_w_sum += w * tap_var;
+            w_sum += w;
+        }
     }
 
     float inv_w = rcp(max(w_sum, eps));
