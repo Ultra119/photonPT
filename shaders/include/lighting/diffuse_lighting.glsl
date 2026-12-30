@@ -171,10 +171,10 @@ vec3 sample_hand_world_cache(vec3 flat_normal, float skylight, vec3 fallback) {
     //   2..5  : 4 cardinal floor neighbors (+Y)
     //   6..9  : 4 eye-level adjacent walls (+/-X, +/-Z inward)
     //   10..11: overhead ceiling (-Y)
-    vec3 rad_sum = vec3(0.0);
-    float w_sum = 0.0;
-    float geom_w_sum = 0.0;
-    float sky_aniso = smoothstep(0.10, 0.80, skylight);
+    f16vec3 rad_sum = f16vec3(0.0);
+    f16 w_sum = f16(0.0);
+    f16 geom_w_sum = f16(0.0);
+    f16 sky_aniso = f16(smoothstep(0.10, 0.80, skylight));
     int n_probes = 12 + int(frameCounter < -1);
     for (int i = 0; i < n_probes; ++i) {
         ivec3 probe_offset;
@@ -203,31 +203,32 @@ vec3 sample_hand_world_cache(vec3 flat_normal, float skylight, vec3 fallback) {
             probe_normal = vec3(0.0, -1.0, 0.0);
             dist_w = 0.75;
         }
-        vec3 rad;
-        float age;
+        vec3 rad = vec3(0.0);
+        float age = 0.0;
         if (world_cache_query_with_age(cam_cell + probe_offset, probe_normal, rad, age)) {
-            float age_w = min(age * 0.25, 1.0);
-            float nd = dot(flat_normal, probe_normal);
-            float align = 0.45 + 0.55 * max0(nd);
+            f16 age_w = f16(min(age * 0.25, 1.0));
+            f16 nd = f16(dot(flat_normal, probe_normal));
+            f16 align = f16(0.45) + f16(0.55) * max(nd, f16(0.0));
             // Outdoors, upward +Y floor probes carry full zenith sky irradiance;
             // smoothly preserve hemisphere contrast on vertical/underside faces
             // while keeping indoor colored emitters isotropic.
-            float hemi_scale = (probe_normal.y > 0.5)
-                ? mix(1.0, 0.65 + 0.35 * clamp(nd, -1.0, 1.0), sky_aniso)
-                : 1.0;
-            float w = align * dist_w * age_w;
-            rad_sum += (w * hemi_scale) * rad;
+            f16 hemi_scale = (probe_normal.y > 0.5)
+                ? mix(f16(1.0), f16(0.65) + f16(0.35) * clamp(nd, f16(-1.0), f16(1.0)), sky_aniso)
+                : f16(1.0);
+            f16 dw = f16(dist_w);
+            f16 w = align * dw * age_w;
+            rad_sum += (w * hemi_scale) * f16vec3(min(rad, vec3(65000.0)));
             w_sum += w;
-            geom_w_sum += dist_w * age_w;
+            geom_w_sum += dw * age_w;
         }
     }
-    if (w_sum <= 1e-4) {
+    if (w_sum <= f16(1e-4)) {
         return fallback;
     }
-    vec3 cached = rad_sum / w_sum;
+    vec3 cached = vec3(rad_sum) / float(w_sum);
     // Normal-independent confidence so all faces of a held block blend evenly
     // with zero angle-dependent jumps across yaw/pitch rotation.
-    float conf = clamp01(geom_w_sum * 0.55);
+    float conf = clamp01(float(geom_w_sum) * 0.55);
     return mix(fallback, cached, conf);
 }
 #endif
@@ -261,156 +262,173 @@ vec3 sample_rtgi_diffuse(
     bool need_occlusion, out float contact_occlusion
 ) {
     contact_occlusion = 1.0;
-    vec3 fallback = rtgi_fallback_radiance(light_levels, flat_normal, cloud_shadows, sun_visibility);
+    float coverage = 0.0;
+    bool has_traced = false;
+    vec3 traced = vec3(0.0);
+
     if (kind == rtgi_hand) {
+        vec3 fallback = rtgi_fallback_radiance(light_levels, flat_normal, cloud_shadows, sun_visibility);
 #ifdef RTGI_WORLD_CACHE
         return sample_hand_world_cache(flat_normal, light_levels.y, fallback);
 #else
         return fallback;
 #endif
     }
-    if (kind != rtgi_world || !rtgi_finite(vec4(scene_pos, view_pos.z)) || view_pos.z >= 0.0) {
-        return fallback;
-    }
 
-    vec3 local = scene_to_voxel_space(scene_pos);
-    vec3 edge = min(local, rt_voxel_size_f - local);
-    float fade_xz = clamp(0.10 * rt_voxel_size_f.x, 12.0, 24.0);
-    float fade_y = min(12.0, 0.25 * rt_voxel_size_f.y);
-    float coverage = smoothstep(0.0, fade_xz, min(edge.x, edge.z))
-        * smoothstep(0.0, fade_y, edge.y);
-    RtgiGrid grid = rtgi_grid(full_size, textureSize(rtgi_filtered_sampler, 0));
-    if (coverage <= 0.0 || !rtgi_in_bounds(pixel, grid.full_active)
-        || any(equal(grid.gi_active, ivec2(0)))) {
-        return fallback;
-    }
-
-    vec2 jitter = rtgi_raster_jitter(taa_offset, full_size);
-    vec3 normal = mat3(gbufferModelView) * flat_normal;
-    float footprint = rtgi_view_footprint(-view_pos.z, grid.gi_active, gbufferProjection);
-    float grazing = max(abs(dot(normal, normalize(view_pos))), 0.02);
-    float max_chord = min(6.0, 0.05 + 2.5 * footprint / grazing);
-    bool even = (frameCounter & 1) == 0;
+    if (kind == rtgi_world && rtgi_finite(vec4(scene_pos, view_pos.z)) && view_pos.z < 0.0) {
+        vec3 local = scene_to_voxel_space(scene_pos);
+        vec3 edge = min(local, rt_voxel_size_f - local);
+        float fade_xz = clamp(0.10 * rt_voxel_size_f.x, 12.0, 24.0);
+        float fade_y = min(12.0, 0.25 * rt_voxel_size_f.y);
+        coverage = smoothstep(0.0, fade_xz, min(edge.x, edge.z))
+            * smoothstep(0.0, fade_y, edge.y);
+        RtgiGrid grid = rtgi_grid(full_size, textureSize(rtgi_filtered_sampler, 0));
+        if (coverage > 0.0 && rtgi_in_bounds(pixel, grid.full_active)
+            && !any(equal(grid.gi_active, ivec2(0)))) {
+            vec2 jitter = rtgi_raster_jitter(taa_offset, full_size);
+            vec3 normal = mat3(gbufferModelView) * flat_normal;
+            float footprint = rtgi_view_footprint(-view_pos.z, grid.gi_active, gbufferProjection);
+            float grazing = max(abs(dot(normal, normalize(view_pos))), 0.02);
+            float max_chord = min(6.0, 0.05 + 2.5 * footprint / grazing);
+            bool even = (frameCounter & 1) == 0;
 
 #if RTGI_RESOLUTION == 2
-    float weight = rtgi_upsample_weight(pixel, grid, jitter, even, view_pos,
-                                        normal, material, footprint, max_chord);
-    if (weight > 0.0) {
-        vec4 sample_value = texelFetch(rtgi_filtered_sampler, pixel, 0);
-        if (sample_value.a >= 0.0) {
-            return mix(fallback, sample_value.rgb, coverage);
-        }
-    }
+            float weight = rtgi_upsample_weight(pixel, grid, jitter, even, view_pos,
+                                                normal, material, footprint, max_chord);
+            if (weight > 0.0) {
+                vec4 sample_value = texelFetch(rtgi_filtered_sampler, pixel, 0);
+                if (sample_value.a >= 0.0) {
+                    traced = sample_value.rgb;
+                    has_traced = true;
+                }
+            }
 #if defined RTGI_WORLD_CACHE && defined INCLUDE_UTILITY_CAMERA_MOTION
-    ivec3 wc_cell = ivec3(floor(local - 0.02 * flat_normal));
-    vec3 cached_rad;
-    float cache_age;
-    if (is_inside_voxel_grid(wc_cell)
-        && world_cache_query_with_age(world_cache_cell_from_voxel(wc_cell),
-                                      flat_normal, cached_rad, cache_age)
-        && rtgi_finite(vec4(cached_rad, cache_age))) {
-        return mix(fallback, cached_rad, coverage);
-    }
+            if (!has_traced) {
+                ivec3 wc_cell = ivec3(floor(local - 0.02 * flat_normal));
+                vec3 cached_rad = vec3(0.0);
+                float cache_age = 0.0;
+                if (is_inside_voxel_grid(wc_cell)
+                    && world_cache_query_with_age(world_cache_cell_from_voxel(wc_cell),
+                                                  flat_normal, cached_rad, cache_age)
+                    && rtgi_finite(vec4(cached_rad, cache_age))) {
+                    traced = cached_rad;
+                    has_traced = true;
+                }
+            }
 #endif
 #else
-    vec2 center = vec2(pixel) + 0.5;
-    ivec2 base;
-    vec2 fraction;
-    rtgi_footprint(center, grid, base, fraction);
+            vec2 center = vec2(pixel) + 0.5;
+            ivec2 base;
+            vec2 fraction;
+            rtgi_footprint(center, grid, base, fraction);
 
-    vec3 sum = vec3(0.0);
-    float sum_weight = 0.0;
+            f16vec3 sum = f16vec3(0.0);
+            float sum_weight = 0.0;
 #if RTGI_RESOLUTION == 1
-    float occ_sum = 0.0;
-    float occ_weight = 0.0;
-    bool fuse_occ = need_occlusion && RT_AO_STRENGTH > 0.0;
+            float occ_sum = 0.0;
+            float occ_weight = 0.0;
+            bool fuse_occ = need_occlusion && RT_AO_STRENGTH > 0.0;
 #endif
-    int bi_n = 4 + int(frameCounter < -1);
-    for (int k = 0; k < bi_n; ++k) {
-        ivec2 offset = ivec2(k & 1, k >> 1);
-        ivec2 tap = base + offset;
-        float weight = rtgi_bilinear_weight(offset, fraction);
-        if (weight <= 0.0) {
-            continue;
-        }
-        weight *= rtgi_upsample_weight(tap, grid, jitter, even, view_pos,
-                                       normal, material, footprint, max_chord);
-        if (weight > 0.0) {
-            vec4 sample_value = texelFetch(rtgi_filtered_sampler, tap, 0);
-            if (sample_value.a >= 0.0) {
-                sum += weight * sample_value.rgb;
-                sum_weight += weight;
+            int bi_n = 4 + int(frameCounter < -1);
+            for (int k = 0; k < bi_n; ++k) {
+                ivec2 offset = ivec2(k & 1, k >> 1);
+                ivec2 tap = base + offset;
+                float weight = rtgi_bilinear_weight(offset, fraction);
+                if (weight <= 0.0) {
+                    continue;
+                }
+                weight *= rtgi_upsample_weight(tap, grid, jitter, even, view_pos,
+                                               normal, material, footprint, max_chord);
+                if (weight > 0.0) {
+                    vec4 sample_value = texelFetch(rtgi_filtered_sampler, tap, 0);
+                    if (sample_value.a >= 0.0) {
+                        sum += f16(weight) * f16vec3(min(sample_value.rgb, vec3(65000.0)));
+                        sum_weight += weight;
+                    }
+#if RTGI_RESOLUTION == 1
+                    if (fuse_occ) {
+                        occ_sum += weight * texelFetch(colortex6, tap, 0).r;
+                        occ_weight += weight;
+                    }
+#endif
+                }
             }
+            if (sum_weight > 1e-4) {
 #if RTGI_RESOLUTION == 1
-            if (fuse_occ) {
-                occ_sum += weight * texelFetch(colortex6, tap, 0).r;
-                occ_weight += weight;
-            }
+                if (fuse_occ && occ_weight > 1e-4) {
+                    contact_occlusion = occ_sum / occ_weight;
+                }
 #endif
-        }
-    }
-    if (sum_weight > 1e-4) {
+                traced = vec3(sum) / sum_weight;
+                has_traced = true;
+            } else {
+                // A thin receiver may have no compatible anchor in the primary four.
+                // Try the nearby independent anchors with the same plane and chord gates.
+                ivec2 cell = rtgi_cell(pixel, grid);
+                f16vec3 nearest = f16vec3(0.0);
+                float best_score = 0.0;
+                int fb_n = 9 + int(frameCounter < -1);
+                for (int k = 0; k < fb_n; ++k) {
+                    int x = (k % 3) - 1;
+                    int y = (k / 3) - 1;
+                    ivec2 tap = cell + ivec2(x, y);
+                    ivec2 offset = tap - base;
+                    if (all(greaterThanEqual(offset, ivec2(0))) && all(lessThanEqual(offset, ivec2(1)))
+                        && rtgi_bilinear_weight(offset, fraction) > 0.0) {
+                        continue;
+                    }
+                    float weight = rtgi_upsample_weight(tap, grid, jitter, even, view_pos,
+                                                        normal, material, footprint, max_chord);
+                    if (weight <= 0.0) {
+                        continue;
+                    }
+                    vec2 delta = vec2(rtgi_anchor(tap, grid) - pixel);
+                    float score = weight / (1.0 + dot(delta, delta));
+                    if (score > best_score) {
+                        vec4 sample_value = texelFetch(rtgi_filtered_sampler, tap, 0);
+                        if (sample_value.a >= 0.0) {
+                            nearest = f16vec3(min(sample_value.rgb, vec3(65000.0)));
+                            best_score = score;
 #if RTGI_RESOLUTION == 1
-        if (fuse_occ && occ_weight > 1e-4) {
-            contact_occlusion = occ_sum / occ_weight;
-        }
+                            if (fuse_occ) {
+                                contact_occlusion = texelFetch(colortex6, tap, 0).r;
+                            }
 #endif
-        return mix(fallback, sum / sum_weight, coverage);
-    }
-
-    // A thin receiver may have no compatible anchor in the primary four.
-    // Try the nearby independent anchors with the same plane and chord gates.
-    ivec2 cell = rtgi_cell(pixel, grid);
-    vec3 nearest = fallback;
-    float best_score = 0.0;
-    int fb_n = 9 + int(frameCounter < -1);
-    for (int k = 0; k < fb_n; ++k) {
-        int x = (k % 3) - 1;
-        int y = (k / 3) - 1;
-        ivec2 tap = cell + ivec2(x, y);
-        ivec2 offset = tap - base;
-        if (all(greaterThanEqual(offset, ivec2(0))) && all(lessThanEqual(offset, ivec2(1)))
-            && rtgi_bilinear_weight(offset, fraction) > 0.0) {
-            continue;
-        }
-        float weight = rtgi_upsample_weight(tap, grid, jitter, even, view_pos,
-                                            normal, material, footprint, max_chord);
-        if (weight <= 0.0) {
-            continue;
-        }
-        vec2 delta = vec2(rtgi_anchor(tap, grid) - pixel);
-        float score = weight / (1.0 + dot(delta, delta));
-        if (score > best_score) {
-            vec4 sample_value = texelFetch(rtgi_filtered_sampler, tap, 0);
-            if (sample_value.a >= 0.0) {
-                nearest = sample_value.rgb;
-                best_score = score;
-#if RTGI_RESOLUTION == 1
-                if (fuse_occ) {
-                    contact_occlusion = texelFetch(colortex6, tap, 0).r;
+                        }
+                    }
+                }
+                if (best_score > 0.0) {
+                    traced = vec3(nearest);
+                    has_traced = true;
+                }
+#if defined RTGI_WORLD_CACHE && defined INCLUDE_UTILITY_CAMERA_MOTION
+                // Thin grazing walls (~180 deg) can miss every half-res anchor; fall back
+                // to the traced 3D world radiance cache instead of bright unoccluded sky SH.
+                if (!has_traced) {
+                    ivec3 wc_cell = ivec3(floor(local - 0.02 * flat_normal));
+                    vec3 cached_rad = vec3(0.0);
+                    float cache_age = 0.0;
+                    if (is_inside_voxel_grid(wc_cell)
+                        && world_cache_query_with_age(world_cache_cell_from_voxel(wc_cell),
+                                                      flat_normal, cached_rad, cache_age)
+                        && rtgi_finite(vec4(cached_rad, cache_age))) {
+                        traced = cached_rad;
+                        has_traced = true;
+                    }
                 }
 #endif
             }
+#endif
         }
     }
-#if defined RTGI_WORLD_CACHE && defined INCLUDE_UTILITY_CAMERA_MOTION
-    // Thin grazing walls (~180 deg) can miss every half-res anchor; fall back
-    // to the traced 3D world radiance cache instead of bright unoccluded sky SH.
-    if (best_score <= 0.0) {
-        ivec3 wc_cell = ivec3(floor(local - 0.02 * flat_normal));
-        vec3 cached_rad;
-        float cache_age;
-        if (is_inside_voxel_grid(wc_cell)
-            && world_cache_query_with_age(world_cache_cell_from_voxel(wc_cell),
-                                          flat_normal, cached_rad, cache_age)
-            && rtgi_finite(vec4(cached_rad, cache_age))) {
-            nearest = cached_rad;
-        }
+
+    // Single fallback exit site (avoids duplicating rtgi_fallback_radiance across
+    // 5 branches and skips sky SH + ground-bounce math on clipmap interior pixels).
+    if (has_traced && coverage >= 1.0 - 1e-4) {
+        return traced;
     }
-#endif
-    return mix(fallback, nearest, coverage);
-#endif
-    return fallback;
+    vec3 fallback = rtgi_fallback_radiance(light_levels, flat_normal, cloud_shadows, sun_visibility);
+    return has_traced ? mix(fallback, traced, coverage) : fallback;
 }
 #endif
 

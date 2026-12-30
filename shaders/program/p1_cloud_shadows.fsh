@@ -96,10 +96,23 @@ const vec3 sky_color = vec3(0.0);
 #define light_dir light_dir_fixed
 #endif
 
+#define CLOUD_D1_SETUP_SSBO
+#include "/include/sky/clouds/scatter_clipmap.glsl"
 #include "/include/lighting/cloud_shadows.glsl"
 #include "/include/misc/lod_mod_support.glsl"
 
 void main() {
+#if defined CLOUDS_VOLUMETRIC && defined CLOUDS_VOLUMETRIC_PRECOMPUTE_LOCAL_COVERAGE
+    vec4 prev = texelFetch(colortex8, ivec2(gl_FragCoord.xy), 0);
+    if (frameCounter > 4
+        && cloud_state_origin.w > 0.5
+        && cloud_state_meta.w > 0.5
+        && dot(camera_delta(), camera_delta()) < 0.04
+        && !any(isnan(prev)) && !any(isinf(prev))) {
+        fragment_color = prev;
+        return;
+    }
+#endif
     fragment_color = vec4(1.0, 0.0, 0.0, 0.0);
 
 #ifdef CLOUD_SHADOWS

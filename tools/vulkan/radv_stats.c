@@ -72,6 +72,8 @@ int main(int argc, char **argv) {
             .shaderStorageImageReadWithoutFormat = VK_TRUE,
             .shaderStorageImageWriteWithoutFormat = VK_TRUE,
             .shaderInt16 = VK_TRUE,
+            .vertexPipelineStoresAndAtomics = VK_TRUE,
+            .fragmentStoresAndAtomics = VK_TRUE,
         },
     };
     VkDeviceCreateInfo dci = {
@@ -123,13 +125,38 @@ int main(int argc, char **argv) {
     };
     VkDescriptorSetLayout set0 = VK_NULL_HANDLE;
     r = vkCreateDescriptorSetLayout(dev, &dslci, NULL, &set0);
-    if (r != VK_SUCCESS) die("vkCreateDescriptorSetLayout", r);
+    if (r != VK_SUCCESS) die("vkCreateDescriptorSetLayout(set0)", r);
 
-    VkPushConstantRange pcr = { VK_SHADER_STAGE_ALL, 0, 128 };
+    // Set 1 matching Iris/Sodium per-draw descriptors (binding 0 sampled images, binding 40 UBO)
+    VkDescriptorSetLayoutBinding s1_bindings[4] = {
+        { 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 64, VK_SHADER_STAGE_ALL, NULL },
+        { 1, VK_DESCRIPTOR_TYPE_SAMPLER, 64, VK_SHADER_STAGE_ALL, NULL },
+        { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64, VK_SHADER_STAGE_ALL, NULL },
+        { 40, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_ALL, NULL },
+    };
+    VkDescriptorBindingFlags s1_flags[4] = { uab, uab, uab, uab };
+    VkDescriptorSetLayoutBindingFlagsCreateInfo s1_bfci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+        .bindingCount = 4,
+        .pBindingFlags = s1_flags,
+    };
+    VkDescriptorSetLayoutCreateInfo s1_dslci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .pNext = &s1_bfci,
+        .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
+        .bindingCount = 4,
+        .pBindings = s1_bindings,
+    };
+    VkDescriptorSetLayout set1 = VK_NULL_HANDLE;
+    r = vkCreateDescriptorSetLayout(dev, &s1_dslci, NULL, &set1);
+    if (r != VK_SUCCESS) die("vkCreateDescriptorSetLayout(set1)", r);
+
+    VkDescriptorSetLayout sets[2] = { set0, set1 };
+    VkPushConstantRange pcr = { VK_SHADER_STAGE_ALL, 0, 256 };
     VkPipelineLayoutCreateInfo plci = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = 1,
-        .pSetLayouts = &set0,
+        .setLayoutCount = 2,
+        .pSetLayouts = sets,
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &pcr,
     };
@@ -200,7 +227,18 @@ int main(int argc, char **argv) {
             { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = mods[0], .pName = "main" },
             { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = mods[1], .pName = "main" },
         };
-        VkPipelineVertexInputStateCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+        VkVertexInputBindingDescription vbind = { 0, 256, VK_VERTEX_INPUT_RATE_VERTEX };
+        VkVertexInputAttributeDescription vattrs[16];
+        for (uint32_t i = 0; i < 16; i++) {
+            vattrs[i] = (VkVertexInputAttributeDescription){ i, 0, VK_FORMAT_R32G32B32A32_SFLOAT, i * 16 };
+        }
+        VkPipelineVertexInputStateCreateInfo vi = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+            .vertexBindingDescriptionCount = 1,
+            .pVertexBindingDescriptions = &vbind,
+            .vertexAttributeDescriptionCount = 16,
+            .pVertexAttributeDescriptions = vattrs,
+        };
         VkPipelineInputAssemblyStateCreateInfo ia = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
         VkViewport vp = { 0, 0, 1920, 1080, 0, 1 };
         VkRect2D sc = { {0, 0}, {1920, 1080} };

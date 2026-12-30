@@ -60,9 +60,10 @@ uint get_voxel_fixed_shape(uint block_id, out bool is_fixed_shape) {
     // 1u whose exact 14/16 height is handled analytically in voxel_dda.glsl):
     // skip per-vertex voxel_shape_img atomics and execute once per quad.
     if (block_id == 1u || block_id == 5u || block_id == 6u || block_id == 7u || block_id == 8u
+        || block_id == 9u || block_id == 10u
         || block_id == 11u || block_id == 12u || block_id == 13u || block_id == 17u
         || (block_id >= 19u && block_id <= 27u)
-        || block_id == 29u || block_id == 99u || block_id == 103u) {
+        || block_id == 29u || block_id == 97u || block_id == 99u || block_id == 103u) {
         return VOXEL_SHAPE_CUBE;
     }
     is_fixed_shape = false;
@@ -194,20 +195,13 @@ void update_rt_voxel_grid(
     }
 #endif
 
-    vec3 view_normal = mat3(gl_ModelViewMatrix) * gl_Normal;
-#ifdef PROGRAM_SHADOW
-    vec3 raw_normal = mat3(shadowModelViewInverse) * view_normal;
-#else
-    vec3 raw_normal = mat3(gbufferModelViewInverse) * view_normal;
-#endif
-    float n_len = length(raw_normal);
-    vec3 world_normal = n_len > 1e-4 ? (raw_normal / n_len) : vec3(0.0, 1.0, 0.0);
-
     bool has_mid_block = dot(mid_block_attr, mid_block_attr) > 1e-4;
     vec3 local;
     ivec3 cell;
     vec3 local_v;
     vec3 v_offset = vec3(0.0);
+    float n_len = 0.0;
+    vec3 world_normal = vec3(0.0, 1.0, 0.0);
     if (has_mid_block) {
         vec3 c_offset_view = mat3(gl_ModelViewMatrix) * (mid_block_attr * (1.0 / 64.0));
 #ifdef PROGRAM_SHADOW
@@ -224,7 +218,25 @@ void update_rt_voxel_grid(
         }
         cell = ivec3(local);
         local_v = clamp((local - vec3(cell)) + v_offset, vec3(0.0), vec3(1.0));
+
+        vec3 view_normal = mat3(gl_ModelViewMatrix) * gl_Normal;
+#ifdef PROGRAM_SHADOW
+        vec3 raw_normal = mat3(shadowModelViewInverse) * view_normal;
+#else
+        vec3 raw_normal = mat3(gbufferModelViewInverse) * view_normal;
+#endif
+        n_len = length(raw_normal);
+        world_normal = n_len > 1e-4 ? (raw_normal / n_len) : vec3(0.0, 1.0, 0.0);
     } else {
+        vec3 view_normal = mat3(gl_ModelViewMatrix) * gl_Normal;
+#ifdef PROGRAM_SHADOW
+        vec3 raw_normal = mat3(shadowModelViewInverse) * view_normal;
+#else
+        vec3 raw_normal = mat3(gbufferModelViewInverse) * view_normal;
+#endif
+        n_len = length(raw_normal);
+        world_normal = n_len > 1e-4 ? (raw_normal / n_len) : vec3(0.0, 1.0, 0.0);
+
         // Block entities (signs, chests, banners, bells) have no at_midBlock:
         // locate the owning cell by nudging 0.002 inward from the face normal.
 #ifdef PROGRAM_SHADOW
@@ -306,10 +318,15 @@ void update_rt_voxel_grid(
 #ifdef VOXEL_FACE_CACHE_ACTIVE
         if ((gl_VertexID & 3) == 0 && final_data != 0u
 #ifdef PROGRAM_SHADOW
-            && (((cell.x + cell.y + cell.z + frameCounter) & 3) == 0)
+            && (((cell.x + cell.y + cell.z + frameCounter) & 7) == 0)
 #endif
             && max_of(abs(cell - (rt_voxel_size >> 1))) <= voxel_face_cache_radius) {
             uint face = voxel_face_from_normal(world_normal);
+#ifdef PROGRAM_SHADOW
+            if (voxel_face_cache_is_fresh_shadow(cell, face, final_data, 0u)) {
+                return;
+            }
+#endif
             vec2 uv_half = abs(tex_coord - mid_tex_coord);
             bool has_uv = mid_tex_coord != vec2(0.0) && all(greaterThan(uv_half, vec2(1e-6)));
             vec2 tile_min = has_uv ? (mid_tex_coord - uv_half) : vec2(0.0);
@@ -343,6 +360,11 @@ void update_rt_voxel_grid(
     // dripstone) get VOXEL_SHAPE_PLANT for exact X-plane intersection while still
     // recording exact Y-height bounds in voxel_shape_img.
     bool is_cross_quad = !is_fixed_shape && n_len > 1e-4 && max_of(abs(world_normal)) < 0.85;
+    // Opposite diagonal vertices (0 and 2) of a planar cross-quad span its exact
+    // (min, max) AABB: skip odd vertices to halve foliage voxel_shape_img atomics.
+    if (is_cross_quad && (gl_VertexID & 1) != 0) {
+        return;
+    }
     bool has_interior = !is_fixed_shape
         && (is_cross_quad || any(greaterThan(min(local_v, 1.0 - local_v), vec3(0.02))));
     uint final_shape = corner_stair_shape;
@@ -423,12 +445,14 @@ void update_rt_voxel_grid(
     if (existing_voxel < header_bits) {
         vec2 sample_uv = (mid_tex_coord != vec2(0.0)) ? mid_tex_coord : tex_coord;
         vec4 tex_sample = textureLod(tex, sample_uv, 0.0);
+#if !defined PROGRAM_SHADOW_SOLID
         if (tex_sample.a < 0.1) {
             tex_sample = textureLod(tex, sample_uv, 2.0);
         }
         if (tex_sample.a < 0.1 && sample_uv != tex_coord) {
             tex_sample = textureLod(tex, tex_coord, 0.0);
         }
+#endif
         vec3 albedo_srgb = (tex_sample.a > 0.05) ? (tex_sample.rgb * vertex_tint) : vertex_tint;
         vec3 linear_albedo = srgb_eotf_inv(clamp01(albedo_srgb));
 
@@ -464,12 +488,17 @@ void update_rt_voxel_grid(
     if ((gl_VertexID & 3) == 0 && voxel_for_face != 0u
         && block_id != 1u && block_id != 80u
 #ifdef PROGRAM_SHADOW
-        && (((cell.x + cell.y + cell.z + frameCounter) & 3) == 0)
+        && (((cell.x + cell.y + cell.z + frameCounter) & 7) == 0)
 #endif
         && max_of(abs(cell - (rt_voxel_size >> 1))) <= voxel_face_cache_radius) {
         uint face = voxel_face_is_isotropic_cutout(block_id, shape_class)
             ? 0u
             : voxel_face_from_normal(world_normal);
+#ifdef PROGRAM_SHADOW
+        if (voxel_face_cache_is_fresh_shadow(cell, face, voxel_for_face, final_shape)) {
+            return;
+        }
+#endif
         vec2 uv_half = abs(tex_coord - mid_tex_coord);
         bool has_uv = mid_tex_coord != vec2(0.0) && all(greaterThan(uv_half, vec2(1e-6)));
         vec2 tile_min = has_uv ? (mid_tex_coord - uv_half) : vec2(0.0);

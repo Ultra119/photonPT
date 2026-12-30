@@ -8,10 +8,23 @@ in vec2 uv;
 uniform sampler2D colortex8;
 uniform vec3 light_dir;
 uniform float sunAngle;
+uniform int frameCounter;
+#include "/include/utility/camera_motion.glsl"
+#define CLOUD_D1_SETUP_SSBO
+#include "/include/sky/clouds/scatter_clipmap.glsl"
 
 void main() {
     // The weather field in BA has a different projection. Copy it exactly.
     cloud_map = texelFetch(colortex8, ivec2(gl_FragCoord.xy), 0);
+#ifdef CLOUDS_VOLUMETRIC
+    if (frameCounter > 4
+        && cloud_state_origin.w > 0.5
+        && cloud_state_meta.w > 0.5
+        && dot(camera_delta(), camera_delta()) < 0.04
+        && !any(isnan(cloud_map)) && !any(isinf(cloud_map))) {
+        return;
+    }
+#endif
     if (light_dir.y <= 0.001 || length_squared(uv * 2.0 - 1.0) >= 1.0) {
         return;
     }
