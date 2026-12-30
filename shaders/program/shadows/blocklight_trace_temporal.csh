@@ -418,14 +418,6 @@ void main() {
                     ? load_spatial_di_full(base + ivec2(1, 1), target_res, spatial_bank) : uvec4(0u);
 
                 if (((r0.x | r1.x | r2.x | r3.x) >> 31u) != 0u) {
-                    bool all_same_untinted = ((r0.x >> 31u) != 0u)
-                        && ((r0.x & 0x0FFFFFFFu) == (r1.x & 0x0FFFFFFFu))
-                        && ((r0.x & 0x0FFFFFFFu) == (r2.x & 0x0FFFFFFFu))
-                        && ((r0.x & 0x0FFFFFFFu) == (r3.x & 0x0FFFFFFFu))
-                        && (((r0.y | r1.y | r2.y | r3.y) >> 31u) == 0u);
-                    bool all4_valid_untinted = ((r0.x & r1.x & r2.x & r3.x) >> 31u) != 0u
-                        && (((r0.y | r1.y | r2.y | r3.y) >> 31u) == 0u);
-
                     vec3 stbn = sample_stbn(texel, frameCounter).rgb;
                     vec3 view_normal = mat3(gbufferModelView) * flat_normal;
                     float footprint = rtgi_view_footprint(-position_view.z, grid.gi_active, gbufferProjection);
@@ -615,9 +607,6 @@ void main() {
                             cells.x = min(a, b); cells.y = max(a, b);
                         }
 
-                        bool unanimous_vox_vis = all_same_untinted && (cell_cnt == 1)
-                            && (geom_hits == 4) && !two_sided;
-                        bool all4_lit_untinted = all4_valid_untinted && (geom_hits == 4) && !two_sided;
                         vec3 origin = rtgi_receiver_origin(voxel_sampler, voxel_pos, flat_normal, material_mask);
                         float accum_pen_w = 0.0;
                         vec3 accum_dir_w = vec3(0.0);
@@ -629,7 +618,6 @@ void main() {
                         uint fol_dir_p = 0u;
                         float fol_lit_y = 0.0;
                         float fol_lit_dist = 0.0;
-                        float dim_vox_thresh = max(0.015, 0.04 * avg_restir_y);
 
                         int s_end = cell_cnt + int(frameCounter < -1);
                         for (int s = 0; s < s_end; ++s) {
@@ -717,22 +705,14 @@ void main() {
 
                             // Unified single-ray visibility:
                             //   1) Entity + animated block-entity triangles
-                            //   2) Static voxel DDA (skipped on unanimous open interiors)
+                            //   2) Static voxel DDA (always traced for exact area-light penumbras)
                             //   3) Short-range foliage-only contact shadow
                             vec3 vis_trans = vec3(1.0);
                             float blocker_dist = 1e6;
                             bool hit_ent = false;
 
-                            // Skip expensive long-range static voxel DDA when all
-                            // 4 coplanar half-res corners already proved untinted
-                            // visibility and this emitter is either the sole light
-                            // or a dim/distant secondary light (< dim_vox_thresh).
-                            bool skip_vox = unanimous_vox_vis
-                                || (all4_lit_untinted && (em_y < dim_vox_thresh || dist_sq > 144.0));
-                            bool trace_ent = has_entities && !(all4_lit_untinted && em_y < 0.008);
-
 #ifdef BLOCKLIGHT_ENTITY_SHADOWS
-                            if (trace_ent) {
+                            if (has_entities && em_y > 0.005) {
                                 vec3 ent_origin = origin
                                     + flat_normal * (0.018 + 0.018 * (1.0 - clamp01(cos_x)));
                                 vec4 ent = entity_trace_visibility(
@@ -746,7 +726,7 @@ void main() {
                             }
 #endif
 
-                            if (max_of(vis_trans) > 1e-4 && !skip_vox) {
+                            if (max_of(vis_trans) > 1e-4) {
                                 float vox_end = min(max(ray_dist - 0.03, 0.01), rt_primary_max_distance);
 #if defined BLOCK_ENTITY_SHADOWS && defined BLOCKLIGHT_ENTITY_SHADOWS
                                 VoxelHit vhit = trace_voxel_visibility_compact_ex(
@@ -951,7 +931,9 @@ void main() {
         //   frame accumulation -> rock-solid static walls & soft static shadows
         //   with zero false resets!
         bool ent_active = cur_ent_zone || hist_ent_zone;
-        float penumbra_soft = smoothstep(0.02, 0.14, prefilt_penumbra);
+        float penumbra_soft = smoothstep(
+            0.02, 0.14, ent_active ? prefilt_penumbra : max(prefilt_penumbra, hist_penumbra)
+        );
         float slow_l_prev = sigma_luma(hist_rad);
 
         accum_fast_luma = mix(hist_fast_luma, mean_l, ent_active ? 0.50 : 0.35);
@@ -967,7 +949,17 @@ void main() {
         float sig_mult = ent_active
             ? mix(1.20, 1.55, penumbra_soft)
             : mix(1.65, 2.00, penumbra_soft);
-        float noise_floor = max(rel_floor * scale_ref, sig_mult * spatial_sigma);
+        // In deep static soft penumbras (e.g. 5-15% visibility), all 9 taps of
+        // the 3x3 LDS window frequently miss the light together (spatial_sigma=0);
+        // guard against false resets using measured hist_sigma_rel while keeping
+        // moving entity zones (`ent_active`) and light-off transitions responsive.
+        float static_mc_floor = (!ent_active)
+            ? (penumbra_soft * min(0.65, 0.55 * hist_sigma_rel) * slow_l_prev)
+            : 0.0;
+        float noise_floor = max(
+            max(rel_floor * scale_ref, sig_mult * spatial_sigma),
+            static_mc_floor
+        );
         float adapt = clamp01((fast_diff - noise_floor) * rcp(max(noise_floor, 0.004)));
 
         // Instant zero-trail boost when a pixel just exited an entity shadow!
@@ -975,7 +967,7 @@ void main() {
             adapt = max(adapt, 0.90);
         }
 
-        float clamp_w = (ent_active ? mix(1.0, 0.65, penumbra_soft) : mix(0.85, 0.25, penumbra_soft)) * adapt;
+        float clamp_w = (ent_active ? mix(1.0, 0.65, penumbra_soft) : mix(0.85, 0.0, penumbra_soft)) * adapt;
         vec3 clamp_min = max0(mean_rgb - 1.25 * sigma_rgb);
         vec3 clamp_max = mean_rgb + 1.25 * sigma_rgb;
         vec3 clamped_hist = mix(

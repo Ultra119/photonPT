@@ -65,8 +65,8 @@ $$\text{Diffuse} = \underbrace{\text{Sun/Moon} \cdot V_{\text{sun}}}_{\text{Chan
    - For **5+ emitter clusters** (lava lakes, glowstone walls, multi-torch towns where a 5th distinct emitter is detected in the neighborhood), scales cleanly by `clamp(avg_restir_y / exact_unocc_y, 1.0, 12.0)`.
 3. **Unified Single-Ray Visibility (`vis_trans`):**
    - STBN disk jitter strictly clamped inside `[em_box.lo + 0.004, em_box.hi - 0.004]` for physical area-light penumbras.
-   - **(1) Entity triangles** (`entity_trace_visibility`, gated by `BLOCKLIGHT_ENTITY_SHADOWS` and skipping tiny `< 0.008` distant emitters on unanimous open floors).
-   - **(2) Static voxel DDA** (`trace_voxel_visibility_compact_ex`, skipped on unanimous 1-emitter open interiors and dim distant lights `< dim_vox_thresh` when all 4 corners are coplanar lit untinted).
+   - **(1) Entity triangles** (`entity_trace_visibility`, gated by `BLOCKLIGHT_ENTITY_SHADOWS` and `em_y > 0.005`).
+   - **(2) Static voxel DDA** (`trace_voxel_visibility_compact_ex`, always traced for exact full-res area-light penumbras).
    - **(3) 1-shot foliage-only contact shadow** (`blocklight_foliage_contact_shadow` via `depthtex2` + `rtgi_is_foliage` check on `colortex1`) run once after the loop on the strongest unoccluded nearby emitter (`lit_y > 0.012`, `dist < 8 m`).
    - **Soft ground-contact penumbra floor:** `contact_pen = 0.085 * (1 - smoothstep(0.0, 0.28, blocker_dist))` on near-ground entity hits feathers rectangular foot-sole polygons naturally without detaching shadows.
 
