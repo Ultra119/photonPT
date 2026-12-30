@@ -83,6 +83,7 @@ uniform float time_midnight;
 
 uniform float desert_sandstorm;
 
+#include "/include/sky/projection.glsl"
 #if defined WORLD_OVERWORLD
 #include "/include/weather/fog.glsl"
 #endif
@@ -97,13 +98,13 @@ void main() {
     normal = mat3(gbufferModelViewInverse)
         * (mat3(gl_ModelViewMatrix) * gl_Normal);
 
-    light_color = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
+    light_color = texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb;
     // Environment appearance for fog/media only; RT surface irradiance comes
     // from traced GI/probes, never from this sky color or an SH ambient term.
 #if defined WORLD_OVERWORLD
-    ambient_color = texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi;
+    ambient_color = texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb * pi;
 #else
-    ambient_color = texelFetch(colortex4, ivec2(191, 1), 0).rgb;
+    ambient_color = texelFetch(colortex4, ivec2(sky_meta_x, 1), 0).rgb;
 #endif
 
     is_water = uint(dhMaterialId == DH_BLOCK_WATER);

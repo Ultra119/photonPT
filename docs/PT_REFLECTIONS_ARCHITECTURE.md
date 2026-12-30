@@ -1,6 +1,6 @@
 # Path-Traced Specular Reflections (`PT_REFLECTIONS`)
 
-**Status:** Implemented & Verified (including Phase 4 Wave32 Water PT, Alpha-Cutout Foliage/Bamboo/X-Cross Plants, Vanilla+LabPBR/OldPBR Material Overhaul, Section A Complete — Decoupled Shape+Material Stairs/Slabs/Walls, Full MC 26.4.1 Vanilla Block Coverage, All-Surface Rain Wetness Film, Volcanic Obsidian Tuning, and Untextured-Block / Dark-Cave Reflection Safeguards)  
+**Status:** Implemented & Verified (including Phase 4 Wave32 Water PT, Alpha-Cutout Foliage/Bamboo/X-Cross Plants, Vanilla+LabPBR/OldPBR Material Overhaul, Section A Complete, `U3` 384×216 Sky/Cloud/Celestial Parity, `U4-B` Water & Clear Glass in Mirrors, and `U6` Reflected Volumetric Godrays & Emitter Halos)  
 **Scope:** Native full-resolution (`1.0×1.0`) textured voxel Path-Traced specular reflections across **all 3 dimensions** (`world0`, `world-1`, `world1`), covering opaque glossy/rough terrain (metals, copper oxidation, polished stones, glazed terracotta, quartz, gems, ores, obsidian, ice, concrete, bricks, wood, rain puddles, LabPBR 1.3 & OldPBR packs), **held blocks/items in hand (`is_hand`)**, and **above-water surfaces (`composite1_a.csh`)**, extending up to `96` blocks with near-field & rough SSR disabled (distant SSR kept strictly as a far-field fallback for smooth mirrors & water).
 
 ---
@@ -54,12 +54,14 @@
 ### B. Path-Traced Reflection Transport & Parity
 5. **PT → Distant Fallback Seam & Full Near-SSR Elimination — DONE (Phase 1):**
    - `PT_REFL_DISTANCE` extended to `96`m (`up to 256`m / full clipmap), decoupled from `PT_REFL_RAY_DISTANCE` (`64`m), near-field SSR (`0..84 m`) completely disabled, and distant opaque SSR restricted strictly to smooth mirrors (`roughness < 0.22`). Future: optional full removal of opaque distant SSR once distant sky/LOD fallback covers far mirrors cleanly.
-6. **`U4-B` — Water Surfaces & Clear Glass Visible Inside Mirrors & Puddles:**
-   - Detect `air → water` crossings in `voxel_ray_specular` (sky/ceiling Fresnel `F0 = 0.02` + submerged absorption) and grazing clear-glass Fresnel (`80u`, `F0 = 0.04`) while preserving transmission.
-7. **`U3` — `colortex4` (`d0_sky_map`) 1:1 Sky, Cloud & Celestial Parity:**
-   - Upgrade `colortex4` from `192×108` to `256×144` or `384×216`, sync directly to `cloud_state_buf`, and render moon, stars, and aurora inside `colortex4` (plus 2nd-bounce analytic sun disc in `pt_reflections.glsl`).
-8. **`U6` — Reflected Volumetric Godrays & Emitter Halos from Froxel Fog:**
-   - Replace homogeneous `pt_refl_apply_hit_fog()` with lightweight 2–4 step volumetric scattering along reflected rays (`colortex8` + `shadowtex1` sunbeams + `bufferObject.4` emitter mist halos).
+6. **`U4-B` — Water Surfaces & Clear Glass Visible Inside Mirrors & Puddles — DONE:**
+   - `voxel_update.glsl` voxelizes water (`1u`, 1-vertex/quad fast path, exact `14/16 = 0.875` height in `voxel_dda.glsl`, 0 `bufferObject.7` slots) and clear glass (`80u`, auto-AABB pane support) while `voxel_empty_for_transport()` keeps RTGI/AO/shadows 100% unchanged.
+   - `pt_reflections.glsl` evaluates physical `air → water` Fresnel (`F0 = 0.02`) + sky/scatter + submerged Beer-Lambert absorption with continuation to the riverbed, and grazing clear-glass Fresnel (`F0 = 0.04`) with crisp transmission (`+0.013 ms` voxelization, `0` VGPR increase).
+7. **`U3` — `colortex4` (`d0_sky_map`) 1:1 Sky, Cloud & Celestial Parity — DONE:**
+   - Upgraded `colortex4` from `192×108` to `384×216` (`4×` pixels) via single shared constants (`sky_map_width`, `sky_map_height`, `sky_meta_x`) in `projection.glsl` with zero hardcoded `191` literals remaining.
+   - Synced `d0_sky_map` to directional `atmosphere_cloud_sky_lobes()` (`CLOUD_HAS_SKY_RADIANCE`) + aurora lobes matching `d1_clouds_setup.csh` 1:1, enabled moon & Nyquist-filtered reflection stars in `colortex4`, and added analytic 2nd-bounce sun disc (`bounce >= 1`) in `pt_reflections.glsl` (`+0.08–0.12 ms` live @ 2400 MHz).
+8. **`U6` — Reflected Volumetric Godrays & Emitter Halos from Froxel Fog — DONE:**
+   - Post-loop `pt_refl_volumetric_fog()` in `pt_reflections.glsl` (`#ifdef VL`, 0 VGPR overlap with DDA: `deferred4_a` stays `112 VGPR / 9W / 0 spill`, `composite1_a` stays `96 VGPR / 10W / 0 spill`) marches 3 jittered sunbeam steps (`colortex8` + `shadowtex1` + `SHADOW_COLOR`) along `[0, min(hit_dist, 48)]` and evaluates 1 analytic local emitter mist halo from `bufferObject.4` (`pt_refl_segment_phase_atten()` + 1-tap wall occlusion; `+0.006 ms` opaque / `+0.128 ms` full-screen water lake).
 9. **Stained & Clear Glass PT Reflections (`gbuffers_water.fsh`):**
    - Migrate glass panels from legacy SSR to the deferred/PT reflection stack so windows reflect off-screen rooms and foliage without SSR edge holes.
 10. **Dynamic Entities & Player in Reflections:**

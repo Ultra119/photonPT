@@ -98,8 +98,8 @@ uniform float time_midnight;
 void main() {
     uv = gl_MultiTexCoord0.xy;
 
-    light_color = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
-    ambient_color = texelFetch(colortex4, ivec2(191, 1), 0).rgb;
+    light_color = texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb;
+    ambient_color = texelFetch(colortex4, ivec2(sky_meta_x, 1), 0).rgb;
 #if defined WORLD_OVERWORLD || defined WORLD_END
     vec3 sh_up = texelFetch(colortex4, ivec2(sky_map_res.x, sky_sh_up_row), 0).rgb;
     vec3 sh_side = texelFetch(colortex4, ivec2(sky_map_res.x, sky_sh_side_row), 0).rgb;

@@ -21,8 +21,12 @@ flat in vec3 ambient_color;
 flat in vec3 light_color;
 
 #if defined WORLD_OVERWORLD
+#define CLOUD_HAS_SKY_RADIANCE
 flat in vec3 sun_color;
 flat in vec3 moon_color;
+flat in vec3 cloud_sky_zenith;
+flat in vec3 cloud_sky_fwd;
+flat in vec3 cloud_sky_back;
 vec3 sky_color = vec3(0.0);
 
 flat in mat2x4 aurora_data;
@@ -195,8 +199,8 @@ vec3 smooth_signed_sky_metric(ivec2 texel, vec3 target) {
 
 vec3 air_fog_ambient_color() {
     // Reuse the previous frame's composite sky+clouds hemisphere integral
-    // stored at (191, 101) to avoid looping 32 samples per sky-map pixel.
-    vec3 cached = texelFetch(colortex4, ivec2(191, 101), 0).rgb;
+    // stored at (sky_meta_x, 101) to avoid looping 32 samples per sky-map pixel.
+    vec3 cached = texelFetch(colortex4, ivec2(sky_meta_x, 101), 0).rgb;
     if (!any(isnan(cached)) && !any(isinf(cached)) && max_of(cached) > 1e-6) {
         return max0(cached);
     }

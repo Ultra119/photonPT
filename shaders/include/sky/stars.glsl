@@ -49,7 +49,11 @@ vec3 eval_pinpoint_star_layer(
     float edge_fade = 1.0 - smoothstep(0.70 * cutoff, cutoff, dist);
     float psf = exp(-0.5 * r_norm * r_norm) * edge_fade;
     // Conserve visual star energy when Nyquist floor widens a sub-pixel star
+#if defined PROGRAM_DEFERRED0
+    float aa_norm = clamp(sqr(star_sigma / max(sigma_eff, 1e-4)), 0.03, 1.0);
+#else
     float aa_norm = clamp(sqr(star_sigma / max(sigma_eff, 1e-4)), 0.25, 1.0);
+#endif
 
     vec4 h1 = hash4(key + vec3(31.7, 19.3, 7.1));
     // Realistic stellar temperature spectrum (3600 K warm K/M -> 11000 K blue-white B/A)
@@ -101,6 +105,15 @@ vec3 draw_stars(vec3 ray_dir, float galaxy_luminance) {
 
 #if defined WORLD_OVERWORLD
     float cov = clamp(STARS_COVERAGE, 0.0, 2.0);
+#if defined PROGRAM_DEFERRED0
+    // Coarser reflection-scale starfield for colortex4 so bright constellations
+    // stay crisp in water & mirrors without sub-pixel noise in the sky dome.
+    float d0 = clamp(0.10 * cov, 0.0, 0.35);
+    vec3 stars = eval_pinpoint_star_layer(
+        star_uv, face_id, 64.0, d0, px_rad, 1.35, 0.09, 0.16, horizon_scint, 1.0
+    );
+    return stars * night_stars;
+#else
     float d0 = clamp(0.14 * cov, 0.0, 0.50);
     float d1 = clamp((0.24 * cov + 0.38 * sqr(clamp01(galaxy_luminance * 3.0))), 0.0, 0.68);
 
@@ -111,8 +124,16 @@ vec3 draw_stars(vec3 ray_dir, float galaxy_luminance) {
         star_uv, face_id, 270.0, d1, px_rad, 0.38, 0.065, 0.105, horizon_scint, 53.0
     );
     return stars * night_stars;
+#endif
 #else
     float cov = clamp(STARS_COVERAGE, 0.0, 2.0);
+#if defined PROGRAM_DEFERRED0
+    vec3 stars = eval_pinpoint_star_layer(
+        star_uv, face_id, 68.0, clamp(0.07 * cov, 0.0, 0.30), px_rad,
+        1.15, 0.09, 0.16, horizon_scint, 1.0
+    );
+    return stars;
+#else
     vec3 stars = eval_pinpoint_star_layer(
         star_uv, face_id, 195.0, clamp(0.08 * cov, 0.0, 0.40), px_rad,
         1.05, 0.055, 0.105, horizon_scint, 1.0
@@ -122,6 +143,7 @@ vec3 draw_stars(vec3 ray_dir, float galaxy_luminance) {
         0.32, 0.065, 0.095, horizon_scint, 53.0
     );
     return stars;
+#endif
 #endif
 }
 

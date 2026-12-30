@@ -237,6 +237,11 @@ vec4 voxel_shape_hit_nd(
     if (shape == VOXEL_SHAPE_PLANT) {
         return voxel_plant_cross_hit_nd(ray, cell, start, end);
     }
+    if (block_id == 1u) {
+        return voxel_box_hit_nd(
+            ray, base, base + vec3(1.0, 0.875, 1.0), start, end, entry_normal
+        );
+    }
     EmitterBox box = EmitterBox(vec3(0.0), vec3(1.0));
     if (shape == VOXEL_SHAPE_CUBE) {
         // The DDA has already intersected the entire cell.
@@ -532,7 +537,8 @@ VoxelHit trace_voxel_segment(
             if (payload != 0u) {
                 uint block_id = voxel_block_id(payload);
                 bool empty = (mode == voxel_ray_specular)
-                    ? (block_id == 0u || block_id == 1u || block_id == 63u || block_id == 80u)
+                    ? (block_id == 0u || block_id == 63u
+                        || ((block_id == 1u || block_id == 80u) && step == 0))
                     : voxel_empty_for_transport(block_id);
                 if (!empty) {
                     bool glass = 81u <= block_id && block_id <= 96u;

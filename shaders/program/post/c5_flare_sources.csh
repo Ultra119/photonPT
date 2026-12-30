@@ -55,6 +55,7 @@ uniform mat4 gbufferPreviousProjection;
 uniform float aspectRatio;
 uniform float frameTime;
 
+#include "/include/sky/projection.glsl"
 #include "/include/utility/color.glsl"
 #include "/include/post_processing/camera_state.glsl"
 #if defined WORLD_OVERWORLD
@@ -376,7 +377,7 @@ void main() {
         cloud_vis = 1.0 - (1.0 - clamp01(cs)) * CLOUD_SHADOWS_INTENSITY;
 #endif
 
-        vec3 sun_rad = max0(texelFetch(colortex4, ivec2(191, 0), 0).rgb);
+        vec3 sun_rad = max0(texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb);
         if (any(isnan(sun_rad)) || any(isinf(sun_rad))) {
             sun_rad = vec3(0.0);
         }

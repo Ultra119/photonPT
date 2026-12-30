@@ -199,7 +199,7 @@ vec3 water_distant_ssr_fallback(
                         * rcp(max(fog_tr, vec3(0.45)));
 #endif
                     fog_params = get_fog_parameters(get_weather());
-                    light_color = max0(texelFetch(colortex4, ivec2(191, 0), 0).rgb);
+                    light_color = max0(texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb);
                     float fog_shadow = 1.0 - sqr(max0(dot(light_dir, ray_dir)));
 #ifdef CLOUD_SHADOWS
                     fog_shadow *= get_cloud_shadows_fast(colortex8, scene_pos);
@@ -349,7 +349,7 @@ void main() {
 #ifdef WORLD_OVERWORLD
         if (isEyeInWater == 0 && pt_hit_dist > 0.25) {
             fog_params = get_fog_parameters(get_weather());
-            light_color = max0(texelFetch(colortex4, ivec2(191, 0), 0).rgb);
+            light_color = max0(texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb);
             float fog_shadow = 1.0 - sqr(max0(dot(light_dir, post_ray_dir)));
 #ifdef CLOUD_SHADOWS
             fog_shadow *= get_cloud_shadows_fast(colortex8, post_scene);

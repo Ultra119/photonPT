@@ -999,13 +999,13 @@ void main() {
     vec3 scene_pos = eye_scene + world_dir * d_sample;
     vec3 world_pos = world_start + world_dir * d_sample;
 
-    vec3 light_color = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
+    vec3 light_color = texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb;
 #if defined WORLD_OVERWORLD
     vec3 ambient_color = (isEyeInWater == 1)
-        ? texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi
-        : texelFetch(colortex4, ivec2(191, 1), 0).rgb;
+        ? texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb * pi
+        : texelFetch(colortex4, ivec2(sky_meta_x, 1), 0).rgb;
 #else
-    vec3 ambient_color = texelFetch(colortex4, ivec2(191, 1), 0).rgb;
+    vec3 ambient_color = texelFetch(colortex4, ivec2(sky_meta_x, 1), 0).rgb;
 #endif
 
     bool inside_solid = froxel_inside_solid_voxel(scene_pos);

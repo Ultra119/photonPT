@@ -161,11 +161,11 @@ vec3 get_underwater_reflection_fallback(vec3 ray_dir, float skylight, float clou
     vec3 ms_scale = 1.0 + ms_factor / max(vec3(1.0) - ms_factor, vec3(eps));
 
 #if defined WORLD_OVERWORLD
-    vec3 uw_ambient = texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi;
+    vec3 uw_ambient = texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb * pi;
 #else
     vec3 uw_ambient = ambient_color;
 #endif
-    vec3 uw_light = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
+    vec3 uw_light = texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb;
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
     uw_light *= cloud_shadows;
 #endif

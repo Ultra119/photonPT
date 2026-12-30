@@ -52,6 +52,7 @@ uniform vec3 view_light_dir;
 //   Includes
 // ------------
 
+#include "/include/sky/projection.glsl"
 #include "/include/utility/camera_motion.glsl"
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/fast_math.glsl"
@@ -696,7 +697,7 @@ void main() {
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
                 float cloud_edge = float((surf_state >> 8u) & 255u) * (1.0 / 255.0);
                 if (cloud_edge > 1e-3 && max_of(shadow_near) > eps) {
-                    vec3 sky_amb = max0(texelFetch(colortex4, ivec2(191, 2), 0).rgb);
+                    vec3 sky_amb = max0(texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb);
                     float sky_l = shadow_luma(sky_amb);
                     if (sky_l > 1e-4) {
                         vec3 sky_chr = clamp(sky_amb * rcp(sky_l), vec3(0.65), vec3(1.45));
