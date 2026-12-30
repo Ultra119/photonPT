@@ -195,6 +195,15 @@ float restir_target_pdf(
     return restir_target_pdf_from_geom(emission, cos_x, cos_y, distance_sq);
 }
 
+// Physical effective radius of an emitter box face (in world blocks) for
+// area-light penumbra projection in full-res Direct Blocklight shadows.
+float emitter_effective_radius(EmitterBox box, int axis) {
+    vec3 ext = max(box.hi - box.lo, vec3(0.04));
+    int u = (axis + 1) % 3;
+    int v = (axis + 2) % 3;
+    return clamp(0.45 * sqrt(ext[u] * ext[u] + ext[v] * ext[v]), 0.06, 0.72);
+}
+
 bool restir_trace_visibility_cell(
     usampler3D grid, vec3 origin, ivec3 cell,
     vec3 light_normal, vec3 delta, float distance_sq, out vec3 transmittance
@@ -204,7 +213,11 @@ bool restir_trace_visibility_cell(
     vec3 direction = delta / dist;
     float tol = max(voxel_endpoint_epsilon, 1e-4 * dist);
     float end = min(dist + tol, rt_primary_max_distance);
+#if defined BLOCK_ENTITY_SHADOWS && defined BLOCKLIGHT_ENTITY_SHADOWS && defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
+    VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility_no_be);
+#else
     VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility);
+#endif
     if (hit.status != voxel_hit_surface || hit.cell != cell
         || hit.normal != light_normal || abs(hit.distance - dist) > tol) {
         return false;
@@ -222,7 +235,11 @@ int restir_trace_visibility_tinted(
     vec3 direction = delta / dist;
     float tol = max(voxel_endpoint_epsilon, 1e-4 * dist);
     float end = min(dist + tol, rt_primary_max_distance);
+#if defined BLOCK_ENTITY_SHADOWS && defined BLOCKLIGHT_ENTITY_SHADOWS && defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
+    VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility_no_be);
+#else
     VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility);
+#endif
     if (hit.status != voxel_hit_surface || hit.cell != cell
         || hit.normal != light_normal || abs(hit.distance - dist) > tol) {
         return 0;
@@ -406,6 +423,9 @@ vec4 restir_shade_sample_from_geom(
     if (!r.sample_data.valid || r.weight <= 0.0) {
         return vec4(0.0, 0.0, 0.0, r.count > 0u ? 1.0 : 0.0);
     }
+#ifdef RTGI_RESTIR_DI
+    const float mis = 1.0;
+#else
     uint r_payload = texelFetch(grid, r.sample_data.cell, 0).r;
     EmitterBox box = voxel_emitter_box_from_payload(r_payload);
     vec3 rel_origin = origin - vec3(r.sample_data.cell);
@@ -438,8 +458,9 @@ vec4 restir_shade_sample_from_geom(
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     float mis = power_mis(emitter_nee_mis_bias * light_pdf, float(RTGI_RAY_COUNT) * bsdf_pdf);
+#endif
     vec3 radiance = emission * transmittance
-        * ((cos_x * cos_y * rcp_pi / distance_sq) * mis * r.weight);
+        * ((cos_x * cos_y * rcp_pi / max(distance_sq, 0.04)) * mis * r.weight);
     if (!rtgi_finite(vec4(radiance, 0.0)) || any(lessThan(radiance, vec3(0.0)))) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }

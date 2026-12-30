@@ -8,6 +8,8 @@
 
 #include "/include/global.glsl"
 
+#ifdef SHADOW_PCF
+
 const vec2 workGroupsRender = vec2(1.0, 1.0);
 layout(local_size_x = 8, local_size_y = 4) in;
 
@@ -28,25 +30,6 @@ uniform vec2 taa_offset;
 #include "/include/lighting/rt/rtgi_surface.glsl"
 #include "/include/lighting/rt/pt_state.glsl"
 #include "/include/lighting/shadows/shadow_denoise.glsl"
-
-const float gauss3_kernel[3] = float[3](0.25, 0.5, 0.25);
-
-vec3 shadow_filter_view_pos(ivec2 tap, ivec2 full_size, vec2 jitter, float linear_z) {
-    vec2 ndc_xy = rtgi_raster_ndc(vec2(tap) + 0.5, full_size, jitter);
-    return vec3(
-        ndc_xy.x * gbufferProjectionInverse[0].x + gbufferProjectionInverse[3].x,
-        ndc_xy.y * gbufferProjectionInverse[1].y + gbufferProjectionInverse[3].y,
-        -1.0
-    ) * linear_z;
-}
-
-vec2 shadow_clamp_axis(vec2 axis, float min_len, float max_len, vec2 fallback_dir) {
-    float len = length(axis);
-    if (len < 1e-4) {
-        return fallback_dir * min_len;
-    }
-    return axis * (clamp(len, min_len, max_len) * rcp(len));
-}
 
 void main() {
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
@@ -95,34 +78,9 @@ void main() {
     vec2 jitter = rtgi_raster_jitter(taa_offset, full_size);
     vec3 center_normal = decode_unit_vector(unpack_unorm_2x8(center_hist.normal_code));
     vec3 center_normal_view = mat3(gbufferModelView) * center_normal;
-    vec3 center_view = shadow_filter_view_pos(texel, full_size, jitter, center_hist.linear_z);
-
-    // Project circular sun cone onto receiver's 3D tangent plane into screen-space
-    // elliptical axes (major along light_dir, minor perpendicular).
-    float NoL = clamp01(dot(center_normal_view, view_light_dir));
-    vec3 light_tang = view_light_dir - center_normal_view * dot(view_light_dir, center_normal_view);
-    float lt_len_sq = dot(light_tang, light_tang);
-    vec3 major_3d;
-    if (lt_len_sq > 1e-5) {
-        major_3d = light_tang * inversesqrt(lt_len_sq);
-    } else {
-        vec3 ref_v = abs(center_normal_view.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-        major_3d = normalize(cross(ref_v, center_normal_view));
-    }
-    vec3 minor_3d = cross(center_normal_view, major_3d);
-
-    float r_minor = max(center_hist.penumbra_world, pixel_footprint);
-    float aniso = min(rcp(max(NoL, 0.22)), 3.2);
-    float r_major = r_minor * aniso;
-
-    // Exact first-order perspective Jacobian of gbufferProjection at center_view.
-    float inv_neg_z = rcp(max(-center_view.z, 0.05));
-    vec2 proj_px_scale = vec2(gbufferProjection[0].x, gbufferProjection[1].y)
-        * (0.5 * vec2(full_active) * inv_neg_z);
-    vec2 p_xy_over_z = center_view.xy * (-inv_neg_z);
-
-    vec2 raw_major_px = (major_3d.xy - p_xy_over_z * major_3d.z) * proj_px_scale * r_major;
-    vec2 raw_minor_px = (minor_3d.xy - p_xy_over_z * minor_3d.z) * proj_px_scale * r_minor;
+    vec3 center_view = sigma_filter_view_pos(
+        texel, full_size, jitter, center_hist.linear_z, gbufferProjectionInverse
+    );
 
     // Young/moving 1-SPP silhouette edges (age < 4, noisy binary 0/1 samples)
     // have edge_zone == 0 and need a wider 2.5px -> 1px a-trous cascade to
@@ -146,12 +104,20 @@ void main() {
     const float phi_luma = 1.8;
 #endif
 
-    vec2 axis_major = shadow_clamp_axis(
-        raw_major_px * pass_scale, min_axis_px, max_axis_px, vec2(1.0, 0.0)
+    vec4 axes = sigma_project_tangent_ellipse(
+        center_view,
+        center_normal_view,
+        view_light_dir,
+        center_hist.penumbra_world,
+        pixel_footprint,
+        full_active,
+        gbufferProjection,
+        pass_scale,
+        min_axis_px,
+        max_axis_px
     );
-    vec2 axis_minor = shadow_clamp_axis(
-        raw_minor_px * pass_scale, min_axis_px, max_axis_px, vec2(0.0, 1.0)
-    );
+    vec2 axis_major = axes.xy;
+    vec2 axis_minor = axes.zw;
 
     float max_step_px = max(length(axis_major), length(axis_minor));
     float plane_tol = max(0.03, 1.75 * pixel_footprint * max_step_px);
@@ -170,7 +136,7 @@ void main() {
     for (int ni = 0; ni < nb_n; ++ni) {
         int dx = (ni % 3) - 1;
         int dy = (ni / 3) - 1;
-        float k = gauss3_kernel[dx + 1] * gauss3_kernel[dy + 1];
+        float k = sigma_gauss3_weight(dx, dy);
 
         if (dx == 0 && dy == 0) {
             float cvar = center_sigma * center_sigma;
@@ -202,7 +168,9 @@ void main() {
         }
         float w_n = pow32(n_dot);
 
-        vec3 tap_view = shadow_filter_view_pos(tap, full_size, jitter, tap_hist.linear_z);
+        vec3 tap_view = sigma_filter_view_pos(
+            tap, full_size, jitter, tap_hist.linear_z, gbufferProjectionInverse
+        );
         float plane_dist = abs(dot(tap_view - center_view, center_normal_view));
         float w_z = exp(-plane_dist / plane_tol);
 
@@ -234,3 +202,9 @@ void main() {
     shadow_store_output(texel, full_size, out_shadow, center_hist.sss_depth);
 #endif
 }
+
+#else
+const ivec3 workGroups = ivec3(1, 1, 1);
+layout(local_size_x = 1, local_size_y = 1) in;
+void main() {}
+#endif

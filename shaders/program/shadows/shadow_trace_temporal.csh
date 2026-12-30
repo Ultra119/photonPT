@@ -4,6 +4,8 @@
 
 #include "/include/global.glsl"
 
+#ifdef SHADOW_PCF
+
 const vec2 workGroupsRender = vec2(1.0, 1.0);
 layout(local_size_x = 8, local_size_y = 4) in;
 
@@ -358,20 +360,6 @@ vec3 evaluate_pt_shadow_residual(
 }
 #endif
 
-// Reconstruct previous view-space position directly from gbufferPreviousProjection
-// (Iris does not expose gbufferPreviousProjectionInverse). Exact even across FOV changes.
-vec3 shadow_reconstruct_prev_view(
-    ivec2 tap, ivec2 full_size, vec2 jitter, vec2 inv_proj_xy, vec2 proj_off_xy, float linear_z
-) {
-    vec2 ndc_xy = rtgi_raster_ndc(vec2(tap) + 0.5, full_size, jitter);
-    vec3 ray = vec3(
-        ndc_xy.x * inv_proj_xy.x + proj_off_xy.x,
-        ndc_xy.y * inv_proj_xy.y + proj_off_xy.y,
-        -1.0
-    );
-    return ray * linear_z;
-}
-
 bool gather_shadow_history(
     ivec2 texel,
     ivec2 full_size,
@@ -511,7 +499,7 @@ bool gather_shadow_history(
             continue;
         }
 
-        vec3 tap_view = shadow_reconstruct_prev_view(
+        vec3 tap_view = sigma_reconstruct_prev_view(
             tap, full_size, prev_jitter, prev_inv_proj, prev_proj_off, h.linear_z
         );
         float plane_dist = abs(dot(tap_view - prev_view, prev_normal));
@@ -985,3 +973,9 @@ void main() {
         normal_code
     );
 }
+
+#else
+const ivec3 workGroups = ivec3(1, 1, 1);
+layout(local_size_x = 1, local_size_y = 1) in;
+void main() {}
+#endif

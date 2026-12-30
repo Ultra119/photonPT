@@ -268,6 +268,14 @@ PathTraceSample evaluate_path_trace(
 #ifdef RTGI_EMITTER_SAMPLING
         if (sample_emitters && max_of(emission) > 0.0
             && (b == 0 || hit.distance < rt_bounce_max_distance)) {
+#ifdef RTGI_RESTIR_DI
+            // Under decoupled 3-channel full-res Direct Blocklight, 100% of
+            // bounce-0 direct emission from indexed emitters is evaluated in
+            // Channel 3 (deferred3_h..j) so Indirect GI stays pure & smooth.
+            if (b == 0 && emitter_index_member(hit.payload)) {
+                emission = vec3(0.0);
+            } else {
+#endif
             bool ts_bounce = (b == 0) && receiver_two_sided;
             float light_pdf = primary_emitter_pdf(
                 grid, hit, origin, ts_bounce ? vec3(0.0) : vec3(normal), direction, reach
@@ -277,6 +285,9 @@ PathTraceSample evaluate_path_trace(
                 float mis_rays = b == 0 ? float(RTGI_RAY_COUNT) : 1.0;
                 emission *= power_mis(mis_rays * bsdf_pdf, emitter_nee_mis_bias * light_pdf);
             }
+#ifdef RTGI_RESTIR_DI
+            }
+#endif
         }
         if ((b >= 1 || !sample_emitters) && max_of(emission) > 0.0 && emitter_index_member(hit.payload)
             && result.bounce_emitter_packed == 0u) {

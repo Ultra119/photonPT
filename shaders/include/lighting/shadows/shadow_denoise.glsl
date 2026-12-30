@@ -1,6 +1,8 @@
 #if !defined INCLUDE_LIGHTING_SHADOWS_DENOISE
 #define INCLUDE_LIGHTING_SHADOWS_DENOISE
 
+#include "/include/lighting/shadows/sigma_denoise.glsl"
+
 // Full-resolution spatiotemporal SIGMA shadow denoiser SSBO layout in
 // bufferObject.2 (48 bytes/pixel = 6 uvec2 per pixel, 0 custom image slots,
 // 0 extra VRAM):
@@ -60,18 +62,15 @@ uint shadow_pixel_index(ivec2 texel, ivec2 full_size) {
 }
 
 uint shadow_pack_guide(float linear_z, float normal_code) {
-    uint z_half = packHalf2x16(vec2(clamp(linear_z, 0.0, 65000.0), 0.0)) & 0xFFFFu;
-    uint n_u16 = uint(clamp(round(normal_code * 65535.0), 0.0, 65535.0));
-    return z_half | (n_u16 << 16u);
+    return sigma_pack_guide(linear_z, normal_code);
 }
 
 void shadow_unpack_guide(uint packed_guide, out float linear_z, out float normal_code) {
-    linear_z = unpackHalf2x16(packed_guide & 0xFFFFu).x;
-    normal_code = float(packed_guide >> 16u) * (1.0 / 65535.0);
+    sigma_unpack_guide(packed_guide, linear_z, normal_code);
 }
 
 float shadow_luma(vec3 s) {
-    return dot(s, vec3(0.2627, 0.6780, 0.0593));
+    return sigma_luma(s);
 }
 
 #ifdef SHADOW_DENOISE_READONLY
@@ -191,5 +190,29 @@ vec4 shadow_load_output(ivec2 texel, ivec2 full_size) {
     uvec2 slot = shadow_buf[idx];
     return vec4(unpackHalf2x16(slot.x), unpackHalf2x16(slot.y));
 }
+
+// Shared full-res guide accessors for full-res blocklight SIGMA passes
+// (avoids duplicating linear_z + normal_code storage in bufferObject.14).
+uint shadow_load_guide_raw(ivec2 texel, ivec2 full_size, int bank) {
+    uint pixel_count = uint(full_size.x) * uint(full_size.y);
+    uint base = uint(bank) * (2u * pixel_count) + shadow_pixel_index(texel, full_size) * 2u;
+    if (base + 1u >= shadow_buf.length()) {
+        return 0u;
+    }
+    return shadow_buf[base + 1u].y;
+}
+
+#ifndef SHADOW_DENOISE_READONLY
+void shadow_store_guide_only(
+    ivec2 texel, ivec2 full_size, int bank, float linear_z, float normal_code
+) {
+    uint pixel_count = uint(full_size.x) * uint(full_size.y);
+    uint base = uint(bank) * (2u * pixel_count) + shadow_pixel_index(texel, full_size) * 2u;
+    if (base + 1u >= shadow_buf.length()) {
+        return;
+    }
+    shadow_buf[base + 1u].y = sigma_pack_guide(linear_z, normal_code);
+}
+#endif
 
 #endif // INCLUDE_LIGHTING_SHADOWS_DENOISE

@@ -20,6 +20,7 @@ const int voxel_ray_visibility = 1;
 const int voxel_ray_ao = 2;
 const int voxel_ray_specular = 3;
 const int voxel_ray_specular_water = 4;
+const int voxel_ray_visibility_no_be = 5;
 
 // All ray distances are in blocks along a unit direction in voxel space.
 struct VoxelRay {
@@ -225,7 +226,7 @@ vec4 voxel_plant_cross_hit_nd(
 
 vec4 voxel_shape_hit_nd(
     VoxelRay ray, ivec3 cell, uint payload, uint block_id, uint shape, float start, float end,
-    vec3 entry_normal, bool is_spec_mode
+    vec3 entry_normal, bool is_spec_mode, bool skip_block_entities
 ) {
     vec3 base = vec3(cell);
     if ((payload >> 31u) != 0u) {
@@ -251,6 +252,9 @@ vec4 voxel_shape_hit_nd(
         }
     } else if (shape == VOXEL_SHAPE_OTHER) {
         uint sw = texelFetch(voxel_shape_sampler, cell, 0).r;
+        if (skip_block_entities && (sw & (1u << 28u)) != 0u) {
+            return vec4(0.0, 0.0, 0.0, -1.0);
+        }
         if (!voxel_has_custom_box(sw)) {
             if (entry_normal != vec3(0.0)) {
                 return vec4(entry_normal, start);
@@ -270,6 +274,15 @@ vec4 voxel_shape_hit_nd(
         return voxel_stair_hit_nd(ray, cell, shape, start, end, entry_normal);
     }
     return voxel_box_hit_nd(ray, base + box.lo, base + box.hi, start, end, entry_normal);
+}
+
+vec4 voxel_shape_hit_nd(
+    VoxelRay ray, ivec3 cell, uint payload, uint block_id, uint shape, float start, float end,
+    vec3 entry_normal, bool is_spec_mode
+) {
+    return voxel_shape_hit_nd(
+        ray, cell, payload, block_id, shape, start, end, entry_normal, is_spec_mode, false
+    );
 }
 
 vec3 voxel_boundary_times(VoxelRay ray, ivec3 cell) {
@@ -604,7 +617,8 @@ VoxelHit trace_voxel_segment(
                                 em += f16vec3(min(tr_work * get_voxel_emission(payload), vec3(65000.0)));
                             }
                         } else {
-                            vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal), is_spec_mode);
+                            bool skip_be = (mode == voxel_ray_visibility_no_be);
+                            vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal), is_spec_mode, skip_be);
                             if (hit_nd.w >= 0.0) {
                                 float hit_distance = hit_nd.w;
                                 vec3 normal = hit_nd.xyz;
@@ -713,8 +727,8 @@ VoxelHit trace_voxel_segment(
 // Lightweight visibility-only DDA without 4-step speculative prefetch or path/AO
 // branches. Ideal for short shadow-map-assisted sun rays (reach = 4.5 blocks)
 // where prefetching 4 cells ahead wastes 3D fetches and inflates VGPR peaks.
-VoxelHit trace_voxel_visibility_compact(
-    usampler3D voxel_grid, vec3 origin, vec3 direction, float max_distance
+VoxelHit trace_voxel_visibility_compact_ex(
+    usampler3D voxel_grid, vec3 origin, vec3 direction, float max_distance, bool skip_block_entities
 ) {
     VoxelHit result = VoxelHit(voxel_invalid_ray, 0.0, ivec3(0), 0u, vec3(0.0), vec3(1.0), vec3(0.0));
     if (any(isnan(origin)) || any(isinf(origin)) || any(isnan(direction)) || any(isinf(direction))
@@ -798,7 +812,7 @@ VoxelHit trace_voxel_visibility_compact(
                         tr *= f16((block_id == 31u) ? 0.50 : 0.40);
                     } else if (!voxel_thin_plant_emitter(block_id)) {
                         uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
-                        vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal), false);
+                        vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal), false, skip_block_entities);
                         if (hit_nd.w >= 0.0) {
                             float hit_distance = hit_nd.w;
                             vec3 normal = hit_nd.xyz;
@@ -859,6 +873,12 @@ VoxelHit trace_voxel_visibility_compact(
     }
     result.transmittance = max0(vec3(tr) * rec709_to_rec2020);
     return result;
+}
+
+VoxelHit trace_voxel_visibility_compact(
+    usampler3D voxel_grid, vec3 origin, vec3 direction, float max_distance
+) {
+    return trace_voxel_visibility_compact_ex(voxel_grid, origin, direction, max_distance, false);
 }
 
 // True when `payload` represents an exact-geometry opaque voxel (full cube,

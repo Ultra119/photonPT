@@ -160,7 +160,8 @@ vec3 rtgi_fallback_radiance(vec2 light_levels) {
 
 #ifdef DIFFUSE_USE_RTGI
 #ifdef RTGI_WORLD_CACHE
-vec3 sample_hand_world_cache(vec3 flat_normal, float skylight, vec3 fallback) {
+vec3 sample_hand_world_cache(vec3 flat_normal, vec2 light_levels, vec3 fallback) {
+    float skylight = light_levels.y;
     bool has_split = cameraPositionInt != ivec3(0) || cameraPositionFract != vec3(0.0);
     ivec3 cam_cell = has_split ? cameraPositionInt : ivec3(floor(cameraPosition));
 
@@ -226,6 +227,13 @@ vec3 sample_hand_world_cache(vec3 flat_normal, float skylight, vec3 fallback) {
         return fallback;
     }
     vec3 cached = vec3(rad_sum) / float(w_sum);
+#if defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
+    // Under decoupled 3-channel Direct Blocklight, WorldCache stores pure
+    // indirect GI; add smooth lightmap blocklight on the held hand.
+    float bl = light_levels.x;
+    float bl_falloff = pow8(bl) + 0.18 * sqr(bl) + 0.16 * dampen(bl);
+    cached += (rcp_pi * blocklight_scale * bl_falloff) * blocklight_color;
+#endif
     // Normal-independent confidence so all faces of a held block blend evenly
     // with zero angle-dependent jumps across yaw/pitch rotation.
     float conf = clamp01(float(geom_w_sum) * 0.55);
@@ -269,7 +277,7 @@ vec3 sample_rtgi_diffuse(
     if (kind == rtgi_hand) {
         vec3 fallback = rtgi_fallback_radiance(light_levels, flat_normal, cloud_shadows, sun_visibility);
 #ifdef RTGI_WORLD_CACHE
-        return sample_hand_world_cache(flat_normal, light_levels.y, fallback);
+        return sample_hand_world_cache(flat_normal, light_levels, fallback);
 #else
         return fallback;
 #endif
