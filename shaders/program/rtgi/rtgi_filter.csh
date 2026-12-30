@@ -59,7 +59,11 @@ uniform int frameCounter;
 #include "/include/utility/color.glsl"
 
 const vec4 no_filter_sample = vec4(0.0, 0.0, 0.0, -1.0);
-const float gauss3_kernel[3] = float[3](0.25, 0.5, 0.25);
+
+float rtgi_gauss3_weight(ivec2 offset) {
+    // Center (1,1) is excluded; cardinal neighbors have 0.5*0.25 = 0.125, corners 0.25*0.25 = 0.0625.
+    return (offset.x == 1 || offset.y == 1) ? 0.125 : 0.0625;
+}
 
 vec4 read_filter_input(ivec2 texel, bool even, out float age) {
 #if RTGI_FILTER_PASS == 1
@@ -183,9 +187,14 @@ void main() {
 #if RTGI_FILTER_PASS == 1
     // Pass 1 computes 3x3 same-surface spatial variance for all pixels so passes
     // 2-4 never stall on underestimated temporal variance.
-    vec4 tap_val[8];
-    float tap_geom[8];
-    float tap_y[8];
+    // Named f16vec4 / vec4 registers avoid SPIR-V Function arrays (FArr = 0)
+    // and keep Wave32 occupancy at 16W (<=64 VGPR).
+    f16vec4 tv0 = f16vec4(no_filter_sample), tv1 = f16vec4(no_filter_sample);
+    f16vec4 tv2 = f16vec4(no_filter_sample), tv3 = f16vec4(no_filter_sample);
+    f16vec4 tv4 = f16vec4(no_filter_sample), tv5 = f16vec4(no_filter_sample);
+    f16vec4 tv6 = f16vec4(no_filter_sample), tv7 = f16vec4(no_filter_sample);
+    vec4 tg03 = vec4(0.0);
+    vec4 tg47 = vec4(0.0);
     float mom_w = missing_center ? 0.0 : 0.25;
     float mom_y = missing_center ? 0.0 : 0.25 * center_y;
     float mom_y2 = missing_center ? 0.0 : 0.25 * sqr(center_y);
@@ -197,9 +206,6 @@ void main() {
     int nbr_valid_cnt = 0;
 
     for (int k = 0; k < 8; ++k) {
-        tap_geom[k] = 0.0;
-        tap_val[k] = no_filter_sample;
-        tap_y[k] = 0.0;
         int index = k + int(k >= 4);
         ivec2 offset = ivec2(index % 3, index / 3);
         ivec2 tap = texel + (offset - 1) * step_px;
@@ -208,7 +214,7 @@ void main() {
         }
         uvec4 tap_guide = even ? texelFetch(rtgi_guide_even_sampler, tap, 0)
                                : texelFetch(rtgi_guide_odd_sampler, tap, 0);
-        vec3 tap_view;
+        vec3 tap_view = vec3(0.0);
         if (!rtgi_guide_matches(tap_guide, material)
             || !rtgi_view_from_guide(tap_guide, grid.full_size, jitter, gbufferProjection, tap_view)) {
             continue;
@@ -219,19 +225,25 @@ void main() {
             ? rtgi_foliage_weight(delta_view, normal, tap_normal, material, foliage_max_dist)
             : rtgi_geometry_weight(delta_view, normal, tap_normal, footprint, max_chord)
                 * exp(-dot(delta_view, delta_view) * inv_world_sigma_sq);
-        float gw = gauss3_kernel[offset.x] * gauss3_kernel[offset.y] * geom_w;
+        float gw = rtgi_gauss3_weight(offset) * geom_w;
         if (gw <= 0.0) {
             continue;
         }
-        float tap_age;
+        float tap_age = 0.0;
         vec4 sv = read_filter_input(tap, even, tap_age);
         if (sv.a < 0.0) {
             continue;
         }
         float sy = dot(sv.rgb, luminance_weights);
-        tap_val[k] = sv;
-        tap_geom[k] = gw;
-        tap_y[k] = sy;
+        f16vec4 sv16 = f16vec4(min(sv.rgb, vec3(65504.0)), min(sv.a, 65504.0));
+        if (k == 0) { tv0 = sv16; tg03.x = gw; }
+        else if (k == 1) { tv1 = sv16; tg03.y = gw; }
+        else if (k == 2) { tv2 = sv16; tg03.z = gw; }
+        else if (k == 3) { tv3 = sv16; tg03.w = gw; }
+        else if (k == 4) { tv4 = sv16; tg47.x = gw; }
+        else if (k == 5) { tv5 = sv16; tg47.y = gw; }
+        else if (k == 6) { tv6 = sv16; tg47.z = gw; }
+        else { tv7 = sv16; tg47.w = gw; }
         nbr_w_sum += gw;
         nbr_y_sum += gw * sy;
         ++nbr_valid_cnt;
@@ -288,12 +300,16 @@ void main() {
 
     float tap_ff_cap = max(max(center_y, ref_max_y) * 1.65, nbr_mean_y * 2.0) + 0.010;
     for (int k = 0; k < 8; ++k) {
-        float gw = tap_geom[k];
+        float gw = (k == 0) ? tg03.x : ((k == 1) ? tg03.y : ((k == 2) ? tg03.z : ((k == 3) ? tg03.w
+                 : ((k == 4) ? tg47.x : ((k == 5) ? tg47.y : ((k == 6) ? tg47.z : tg47.w))))));
         if (gw <= 0.0) {
             continue;
         }
-        vec4 sv = tap_val[k];
-        float sy = tap_y[k];
+        vec4 sv = vec4(
+            (k == 0) ? tv0 : ((k == 1) ? tv1 : ((k == 2) ? tv2 : ((k == 3) ? tv3
+          : ((k == 4) ? tv4 : ((k == 5) ? tv5 : ((k == 6) ? tv6 : tv7))))))
+        );
+        float sy = dot(sv.rgb, luminance_weights);
         if (!missing_center && nbr_w_sum > 0.20 && sy > tap_ff_cap) {
             sv.rgb *= tap_ff_cap / max(sy, 1e-5);
             sy = tap_ff_cap;
@@ -330,9 +346,12 @@ void main() {
 #else
 #if RTGI_FILTER_PASS == 4
     // Final dense 3x3 polish pass: clamp any isolated 1-texel bright outlier
-    vec4 tap_val[8];
-    float tap_geom[8];
-    float tap_y[8];
+    f16vec4 tv0 = f16vec4(no_filter_sample), tv1 = f16vec4(no_filter_sample);
+    f16vec4 tv2 = f16vec4(no_filter_sample), tv3 = f16vec4(no_filter_sample);
+    f16vec4 tv4 = f16vec4(no_filter_sample), tv5 = f16vec4(no_filter_sample);
+    f16vec4 tv6 = f16vec4(no_filter_sample), tv7 = f16vec4(no_filter_sample);
+    vec4 tg03 = vec4(0.0);
+    vec4 tg47 = vec4(0.0);
     float nbr_w_sum = 0.0;
     float nbr_y_sum = 0.0;
     float nbr_max1_y = 0.0;
@@ -340,9 +359,6 @@ void main() {
     int nbr_valid_cnt = 0;
 
     for (int k = 0; k < 8; ++k) {
-        tap_geom[k] = 0.0;
-        tap_val[k] = no_filter_sample;
-        tap_y[k] = 0.0;
         int index = k + int(k >= 4);
         ivec2 offset = ivec2(index % 3, index / 3);
         ivec2 tap = texel + (offset - 1);
@@ -351,14 +367,14 @@ void main() {
         }
         uvec4 tap_guide = even ? texelFetch(rtgi_guide_even_sampler, tap, 0)
                                : texelFetch(rtgi_guide_odd_sampler, tap, 0);
-        vec3 tap_view;
+        vec3 tap_view = vec3(0.0);
         if (!rtgi_guide_matches(tap_guide, material)
             || !rtgi_view_from_guide(tap_guide, grid.full_size, jitter, gbufferProjection, tap_view)) {
             continue;
         }
         vec3 tap_normal = mat3(gbufferModelView) * rtgi_guide_normal(tap_guide);
         vec3 delta_view = tap_view - center_view;
-        float kernel = gauss3_kernel[offset.x] * gauss3_kernel[offset.y];
+        float kernel = rtgi_gauss3_weight(offset);
         float geom_w = is_foliage
             ? rtgi_foliage_weight(delta_view, normal, tap_normal, material, foliage_max_dist)
             : rtgi_geometry_weight(delta_view, normal, tap_normal, footprint, max_chord)
@@ -367,15 +383,21 @@ void main() {
         if (gw <= 0.0) {
             continue;
         }
-        float tap_age;
+        float tap_age = 0.0;
         vec4 sv = read_filter_input(tap, even, tap_age);
         if (sv.a < 0.0) {
             continue;
         }
         float sy = dot(sv.rgb, luminance_weights);
-        tap_val[k] = sv;
-        tap_geom[k] = gw;
-        tap_y[k] = sy;
+        f16vec4 sv16 = f16vec4(min(sv.rgb, vec3(65504.0)), min(sv.a, 65504.0));
+        if (k == 0) { tv0 = sv16; tg03.x = gw; }
+        else if (k == 1) { tv1 = sv16; tg03.y = gw; }
+        else if (k == 2) { tv2 = sv16; tg03.z = gw; }
+        else if (k == 3) { tv3 = sv16; tg03.w = gw; }
+        else if (k == 4) { tv4 = sv16; tg47.x = gw; }
+        else if (k == 5) { tv5 = sv16; tg47.y = gw; }
+        else if (k == 6) { tv6 = sv16; tg47.z = gw; }
+        else { tv7 = sv16; tg47.w = gw; }
         nbr_w_sum += gw;
         nbr_y_sum += gw * sy;
         ++nbr_valid_cnt;
@@ -406,12 +428,16 @@ void main() {
     float tap_ff_cap = max(max(center_y, ref_max_y) * 1.55, nbr_mean_y * 1.9) + 0.008;
 
     for (int k = 0; k < 8; ++k) {
-        float weight = tap_geom[k];
+        float weight = (k == 0) ? tg03.x : ((k == 1) ? tg03.y : ((k == 2) ? tg03.z : ((k == 3) ? tg03.w
+                     : ((k == 4) ? tg47.x : ((k == 5) ? tg47.y : ((k == 6) ? tg47.z : tg47.w))))));
         if (weight <= 0.0) {
             continue;
         }
-        vec4 sample_value = tap_val[k];
-        float sample_y = tap_y[k];
+        vec4 sample_value = vec4(
+            (k == 0) ? tv0 : ((k == 1) ? tv1 : ((k == 2) ? tv2 : ((k == 3) ? tv3
+          : ((k == 4) ? tv4 : ((k == 5) ? tv5 : ((k == 6) ? tv6 : tv7))))))
+        );
+        float sample_y = dot(sample_value.rgb, luminance_weights);
         if (nbr_w_sum > 0.15 && sample_y > tap_ff_cap) {
             sample_value.rgb *= tap_ff_cap / max(sample_y, 1e-5);
             sample_y = tap_ff_cap;
@@ -444,14 +470,14 @@ void main() {
         }
         uvec4 tap_guide = even ? texelFetch(rtgi_guide_even_sampler, tap, 0)
                                : texelFetch(rtgi_guide_odd_sampler, tap, 0);
-        vec3 tap_view;
+        vec3 tap_view = vec3(0.0);
         if (!rtgi_guide_matches(tap_guide, material)
             || !rtgi_view_from_guide(tap_guide, grid.full_size, jitter, gbufferProjection, tap_view)) {
             continue;
         }
         vec3 tap_normal = mat3(gbufferModelView) * rtgi_guide_normal(tap_guide);
         vec3 delta_view = tap_view - center_view;
-        float kernel = gauss3_kernel[offset.x] * gauss3_kernel[offset.y];
+        float kernel = rtgi_gauss3_weight(offset);
         float geom_w = is_foliage
             ? rtgi_foliage_weight(delta_view, normal, tap_normal, material, foliage_max_dist)
             : rtgi_geometry_weight(delta_view, normal, tap_normal, footprint, max_chord)
@@ -461,7 +487,7 @@ void main() {
             continue;
         }
 
-        float tap_age;
+        float tap_age = 0.0;
         vec4 sample_value = read_filter_input(tap, even, tap_age);
         if (sample_value.a < 0.0) {
             continue;
