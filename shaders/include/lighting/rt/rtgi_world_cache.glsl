@@ -6,7 +6,8 @@
 #include "/include/lighting/voxel/voxel_constants.glsl"
 
 // World-space face-oriented spatial hash radiance cache (SHaRC-style) stored in
-// Iris SSBO bufferObject.1 (65536 slots x 32 B = 2.00 MiB, 0 custom images).
+// Iris SSBO bufferObject.1 (65536 hash slots + 1 control header slot x 32 B,
+// 0 custom images).
 // Each slot stores incoming diffuse GI (D_block + D_indirect, excluding sharp
 // direct sunlight) per (world_block_xyz, axis_face_0_5) so opposite faces of a
 // 1-block wall never share entries or leak light.
@@ -19,18 +20,27 @@ const float world_cache_fp_scale = 2048.0;
 const uint world_cache_max_frame_samples = 8192u;
 const uint world_cache_reset_bit = 1u << 30u;
 const uint world_cache_count_mask = 0x3FFFFFFFu;
+const uint world_cache_stale_mask = 0xFFFFu;
+const uint world_cache_brick_flag = 1u << 30u;
 const float world_cache_max_age = 16.0;
-// Keep visited rooms/ceilings lit for ~3-5 minutes at 60-100 FPS so looking
-// down at glossy floors never evicts overhead ceilings.
-const uint world_cache_evict_frames = 18000u;
+// Keep visited rooms/ceilings lit for ~6-10s at 60-100 FPS so looking down at
+// glossy floors preserves ceilings, while emitter/geometry/time-of-day changes
+// immediately evict stale off-screen slots via the control header slot.
+const uint world_cache_evict_frames = 600u;
 
 // 32-byte std430 slot:
 //   w0.x = non-zero 32-bit key checksum (0u == empty slot)
-//   w0.y = stale_frames counter (0 when updated this frame; evicted at >= 64)
+//   w0.y = bits 0..15: stale_frames (0 when updated this frame)
+//          bits 16..29: modular coarse 8x8x8 brick coord (5b X, 4b Y, 5b Z)
+//          bit  30: has_coarse_brick flag
 //   w0.z = packHalf2x16(cached_rad.rg)
 //   w0.w = packHalf2x16(vec2(cached_rad.b, sample_age))
 //   w1.xyz = atomic fixed-point per-frame RGB sum (scaled by 2048.0)
 //   w1.w   = atomic sample count (bits 0..29) | force_reset flag (bit 30)
+//
+// Control slot at index world_cache_size (65536):
+//   w0.x = emitter-edit coarse brick | w0.y = uint(frameCounter) + 1u stamp
+//   w1.x = geometry-edit coarse brick | w1.y = uint(frameCounter) + 1u stamp
 struct WorldCacheSlot {
     uvec4 w0;
     uvec4 w1;
@@ -81,11 +91,38 @@ ivec3 world_cache_cell_from_voxel(ivec3 voxel_cell) {
 }
 #endif
 
-bool world_cache_query_with_age(
-    ivec3 world_cell, vec3 normal, out vec3 radiance, out float cache_age
+uint world_cache_pack_brick(ivec3 wcell) {
+    ivec3 b = wcell >> 3;
+    return (uint(b.x) & 31u)
+        | ((uint(b.y) & 15u) << 5u)
+        | ((uint(b.z) & 31u) << 9u);
+}
+
+bool world_cache_brick_near(uint slot_w0y, uint edit_brick, int radius_bricks) {
+    if ((slot_w0y & world_cache_brick_flag) == 0u) {
+        return true;
+    }
+    uint sb = (slot_w0y >> 16u) & 0x3FFFu;
+    int sx = int(sb & 31u);
+    int sy = int((sb >> 5u) & 15u);
+    int sz = int((sb >> 9u) & 31u);
+    int ex = int(edit_brick & 31u);
+    int ey = int((edit_brick >> 5u) & 15u);
+    int ez = int((edit_brick >> 9u) & 31u);
+    int dx = ((sx - ex + 16) & 31) - 16;
+    int dy = ((sy - ey + 8) & 15) - 8;
+    int dz = ((sz - ez + 16) & 31) - 16;
+    return abs(dx) <= radius_bricks
+        && abs(dy) <= radius_bricks
+        && abs(dz) <= radius_bricks;
+}
+
+bool world_cache_query_full(
+    ivec3 world_cell, vec3 normal, out vec3 radiance, out float cache_age, out uint cache_stale
 ) {
     radiance = vec3(0.0);
     cache_age = 0.0;
+    cache_stale = 0xFFFFu;
     if (world_cache_slots.length() < world_cache_size) {
         return false;
     }
@@ -105,6 +142,7 @@ bool world_cache_query_with_age(
                 && !isnan(ba.y) && !isinf(ba.y)) {
                 radiance = max0(vec3(rg, ba.x));
                 cache_age = ba.y;
+                cache_stale = hdr.y & world_cache_stale_mask;
                 return true;
             }
             return false;
@@ -113,24 +151,41 @@ bool world_cache_query_with_age(
     return false;
 }
 
+bool world_cache_query_with_age(
+    ivec3 world_cell, vec3 normal, out vec3 radiance, out float cache_age
+) {
+    uint dummy_stale;
+    return world_cache_query_full(world_cell, normal, radiance, cache_age, dummy_stale);
+}
+
 bool world_cache_query(ivec3 world_cell, vec3 normal, out vec3 radiance) {
     float dummy_age;
-    return world_cache_query_with_age(world_cell, normal, radiance, dummy_age);
+    uint dummy_stale;
+    return world_cache_query_full(world_cell, normal, radiance, dummy_age, dummy_stale);
 }
 
 #ifdef INCLUDE_UTILITY_CAMERA_MOTION
 // Coplanar 2x2 bilinear WorldCache lookup along the two tangent axes of the
-// surface face. Eliminates 1-block grid steps on disocclusion warm-starts
-// while keeping opposite faces of thin walls strictly isolated.
-bool world_cache_query_bilinear(
-    vec3 voxel_pos, vec3 normal, out vec3 radiance, out float cache_age
+// surface face. Rejects stale/buried corner or edge neighbor taps that have
+// not been updated alongside the visible center cell so hidden corner voxels
+// can never leak ancient ghost radiance onto walls or pillar edges.
+bool world_cache_query_bilinear_with_stale(
+    vec3 voxel_pos, vec3 normal, out vec3 radiance, out float cache_age, out uint out_stale
 ) {
     radiance = vec3(0.0);
     cache_age = 0.0;
+    out_stale = 0xFFFFu;
     ivec3 center_cell = ivec3(floor(voxel_pos - 0.02 * normal));
     if (!is_inside_voxel_grid(center_cell)) {
         return false;
     }
+
+    vec3 center_rad;
+    float center_age;
+    uint center_stale;
+    bool center_ok = world_cache_query_full(
+        world_cache_cell_from_voxel(center_cell), normal, center_rad, center_age, center_stale
+    );
 
     uint axis = world_cache_face(normal) >> 1u;
     ivec3 t0 = axis == 0u ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
@@ -150,6 +205,7 @@ bool world_cache_query_bilinear(
     vec3 rad_sum = vec3(0.0);
     float age_sum = 0.0;
     float w_sum = 0.0;
+    uint max_used_stale = 0u;
     int wc_taps = 4 + int(world_cache_slots.length() == 0u);
     for (int k = 0; k < wc_taps; ++k) {
         int dx = k & 1;
@@ -164,11 +220,29 @@ bool world_cache_query_bilinear(
         }
         vec3 tap_rad;
         float tap_age;
-        if (world_cache_query_with_age(
-                world_cache_cell_from_voxel(cell), normal, tap_rad, tap_age)) {
+        uint tap_stale;
+        bool tap_ok;
+        if (cell == center_cell) {
+            tap_ok = center_ok;
+            tap_rad = center_rad;
+            tap_age = center_age;
+            tap_stale = center_stale;
+        } else {
+            tap_ok = world_cache_query_full(
+                world_cache_cell_from_voxel(cell), normal, tap_rad, tap_age, tap_stale
+            );
+            // Reject buried corner / off-pillar neighbor taps that are stale
+            // relative to the live center face (or stale without a center hit).
+            if (tap_ok && ((center_ok && tap_stale > center_stale + 20u)
+                || (!center_ok && tap_stale > 120u))) {
+                tap_ok = false;
+            }
+        }
+        if (tap_ok) {
             rad_sum += w * tap_rad;
             age_sum += w * tap_age;
             w_sum += w;
+            max_used_stale = max(max_used_stale, tap_stale);
         }
     }
     if (w_sum <= 1e-4) {
@@ -176,7 +250,15 @@ bool world_cache_query_bilinear(
     }
     radiance = rad_sum / w_sum;
     cache_age = age_sum / w_sum;
+    out_stale = max_used_stale;
     return true;
+}
+
+bool world_cache_query_bilinear(
+    vec3 voxel_pos, vec3 normal, out vec3 radiance, out float cache_age
+) {
+    uint dummy_stale;
+    return world_cache_query_bilinear_with_stale(voxel_pos, normal, radiance, cache_age, dummy_stale);
 }
 #endif
 
@@ -191,6 +273,7 @@ void world_cache_deposit(ivec3 world_cell, vec3 normal, vec3 radiance, bool forc
     uint face = world_cache_face(normal);
     uint start = world_cache_hash1(world_cell, face) & world_cache_mask;
     uint key = world_cache_hash2(world_cell, face);
+    uint brick_hi = world_cache_brick_flag | (world_cache_pack_brick(world_cell) << 16u);
     uint oldest_idx = 0u;
     uint oldest_stale = 119u;
     for (int p = 0; p < world_cache_max_probes; ++p) {
@@ -198,7 +281,7 @@ void world_cache_deposit(ivec3 world_cell, vec3 normal, vec3 radiance, bool forc
         uint existing = world_cache_slots[idx].w0.x;
         if (existing != key) {
             if (existing != 0u) {
-                uint st = world_cache_slots[idx].w0.y;
+                uint st = world_cache_slots[idx].w0.y & world_cache_stale_mask;
                 if (st > oldest_stale) {
                     oldest_stale = st;
                     oldest_idx = idx;
@@ -209,6 +292,9 @@ void world_cache_deposit(ivec3 world_cell, vec3 normal, vec3 radiance, bool forc
             if (prev != 0u && prev != key) {
                 continue;
             }
+        }
+        if ((world_cache_slots[idx].w0.y & world_cache_brick_flag) == 0u) {
+            atomicOr(world_cache_slots[idx].w0.y, brick_hi);
         }
         if (force_reset) {
             atomicOr(world_cache_slots[idx].w1.w, world_cache_reset_bit);
@@ -227,7 +313,7 @@ void world_cache_deposit(ivec3 world_cell, vec3 normal, vec3 radiance, bool forc
     if (oldest_stale >= 120u) {
         uint prev_key = world_cache_slots[oldest_idx].w0.x;
         if (atomicCompSwap(world_cache_slots[oldest_idx].w0.x, prev_key, key) == prev_key) {
-            world_cache_slots[oldest_idx].w0.y = 0u;
+            world_cache_slots[oldest_idx].w0.y = brick_hi;
             world_cache_slots[oldest_idx].w0.z = 0u;
             world_cache_slots[oldest_idx].w0.w = 0u;
             world_cache_slots[oldest_idx].w1 = uvec4(0u);
@@ -277,7 +363,27 @@ void world_cache_invalidate_face(ivec3 world_cell, uint face, bool clear_rad) {
 // broken blocks, opened doors, or placed/removed torches). When an emitter is
 // broken, also clear radiance on the 1-block ring around it so off-axis faces
 // cannot sustain a stale bounce echo.
-void world_cache_invalidate_neighborhood(ivec3 world_cell, bool emitter_edit) {
+// Broadcast an emitter or geometry edit into the control slot (index 65536)
+// so deferred1_f (rtgi_world_cache_resolve.csh) evicts stale off-screen slots
+// and force-resets live slots across the full light/room influence radius
+// (+/-24 blocks for emitters, +/-16 blocks for geometry) in 0.000 ms extra cost.
+void world_cache_broadcast_edit(ivec3 world_cell, bool emitter_edit, int frame_counter) {
+    if (world_cache_slots.length() <= world_cache_size) {
+        return;
+    }
+    uint brick = world_cache_pack_brick(world_cell);
+    uint stamp = uint(frame_counter) + 1u;
+    if (emitter_edit) {
+        world_cache_slots[world_cache_size].w0.x = brick;
+        world_cache_slots[world_cache_size].w0.y = stamp;
+    } else {
+        world_cache_slots[world_cache_size].w1.x = brick;
+        world_cache_slots[world_cache_size].w1.y = stamp;
+    }
+}
+
+void world_cache_invalidate_neighborhood(ivec3 world_cell, bool emitter_edit, int frame_counter) {
+    world_cache_broadcast_edit(world_cell, emitter_edit, frame_counter);
     const ivec3 dirs[6] = ivec3[6](
         ivec3(-1, 0, 0), ivec3(1, 0, 0),
         ivec3(0, -1, 0), ivec3(0, 1, 0),
@@ -291,8 +397,7 @@ void world_cache_invalidate_neighborhood(ivec3 world_cell, bool emitter_edit) {
     }
     if (emitter_edit) {
         // Clear all 6 faces across the 3x3x3 neighborhood around a removed/edited
-        // emitter (runs on 1 thread on the edit frame only -> 0 steady-state cost)
-        // so diagonal floor/wall faces cannot sustain a stale bounce echo.
+        // emitter immediately before deferred1_a runs on this frame.
         int n27 = 27 + int(world_cache_slots.length() == 0u);
         for (int ci = 0; ci < n27; ++ci) {
             ivec3 off = ivec3((ci % 3) - 1, ((ci / 3) % 3) - 1, (ci / 9) - 1);

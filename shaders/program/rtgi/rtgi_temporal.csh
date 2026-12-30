@@ -339,8 +339,10 @@ void main() {
                         vec3 voxel_pos = scene_to_voxel_space(scene_pos);
                         vec3 cached_rad;
                         float cache_age;
-                        if (world_cache_query_bilinear(voxel_pos, world_normal, cached_rad, cache_age)
-                            && rtgi_finite(vec4(cached_rad, cache_age))) {
+                        uint cache_stale;
+                        if (world_cache_query_bilinear_with_stale(voxel_pos, world_normal, cached_rad, cache_age, cache_stale)
+                            && rtgi_finite(vec4(cached_rad, cache_age))
+                            && !(cache_stale > 20u && dot(cached_rad, luminance_weights) > max(0.015, 3.0 * luminance))) {
                             int same_surface_nbrs = 0;
                             int fg_nbrs = 0;
                             float center_depth = -view_pos.z;

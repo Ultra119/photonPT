@@ -25,6 +25,7 @@ uniform mat4 gbufferProjection;
 uniform mat4 gbufferProjectionInverse;
 
 uniform vec3 cameraPosition;
+uniform int frameCounter;
 uniform float near;
 uniform float far;
 
@@ -144,7 +145,7 @@ void main() {
 
 #ifdef RTGI_WORLD_CACHE
         if (geom_changed) {
-            world_cache_invalidate_neighborhood(world_cell, emitter_changed);
+            world_cache_invalidate_neighborhood(world_cell, emitter_changed, frameCounter);
         }
 #endif
 
@@ -237,7 +238,7 @@ void main() {
             voxel_face_slots[idx].w0 = uvec4(0u);
             voxel_face_slots[idx].w1 = uvec4(0u);
 #ifdef RTGI_WORLD_CACHE
-            world_cache_invalidate_neighborhood(world_cell, was_emitter);
+            world_cache_invalidate_neighborhood(world_cell, was_emitter, frameCounter);
 #endif
             return;
         }

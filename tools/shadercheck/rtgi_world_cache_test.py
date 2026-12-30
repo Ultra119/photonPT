@@ -214,7 +214,7 @@ def check_properties_and_compiles():
     disabled_all = preprocess_properties({}, {"RTGI_RESTIR_DI", "RTGI_RESTIR_GI", "RTGI_WORLD_CACHE"})
     wc_only = preprocess_properties({}, {"RTGI_RESTIR_DI", "RTGI_RESTIR_GI"})
 
-    assert "bufferObject.1 = 2097152" in enabled
+    assert "bufferObject.1 = 2097184" in enabled
     assert "bufferObject.1" not in disabled_wc
     for world in WORLDS:
         assert f"program.{world}/deferred1_f.enabled = false" not in enabled
