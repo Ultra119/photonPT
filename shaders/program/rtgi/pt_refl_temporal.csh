@@ -76,6 +76,9 @@ bool gather_history_exact(
     out float hist_dist,
     out float hist_len
 ) {
+    hist_rad = vec3(0.0);
+    hist_dist = 0.0;
+    hist_len = 0.0;
     PtReflSample h = pt_refl_load(prev_bank, texel, full_size);
     if (h.hit_dist <= 0.0 || h.is_hand != cur.is_hand) {
         return false;
@@ -161,14 +164,17 @@ void main() {
     int prev_bank = 2 - (frameCounter & 1);
 
     bool in_active = all(lessThan(texel, active_dims));
-    PtReflSample cur;
+    uvec4 raw_cur = uvec4(0u, packHalf2x16(vec2(0.0, pt_refl_invalid)), 0x00FF0000u, 0u);
     bool is_untraced = false;
     bool needs_temporal = false;
     if (in_active) {
-        cur = pt_refl_load(0, texel, full_size);
-        is_untraced = (cur.hit_dist > -0.75 && cur.hit_dist <= 0.0);
+        raw_cur = pt_refl_load_raw(0, texel, full_size);
+        float raw_hd = unpackHalf2x16(raw_cur.y).y;
+        float raw_rough = float((raw_cur.z >> 16u) & 0xFFu) * (1.0 / 255.0);
+        bool hd_valid = !isnan(raw_hd) && !isinf(raw_hd);
+        is_untraced = hd_valid && (raw_hd > -0.75 && raw_hd <= 0.0);
         needs_temporal = is_untraced
-            || (cur.hit_dist > 0.0 && cur.roughness > (pt_refl_smooth_cutoff + 0.005));
+            || (hd_valid && raw_hd > 0.0 && raw_rough > (pt_refl_smooth_cutoff + 0.005));
     }
 
     bool any_rough;
@@ -189,18 +195,14 @@ void main() {
         any_rough = (wg_has_rough != 0u);
     }
 
-    // Fast path for matte, distant, and smooth-mirror tiles: skip LDS halo completely!
+    // Fast path for matte, distant, and smooth-mirror tiles: skip LDS halo AND
+    // full unpack/repack completely (set history_len = 1.0 -> byte 8 in .z MSB).
     if (!any_rough) {
         if (all(lessThan(texel, full_size))) {
-            if (in_active) {
-                pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(
-                    cur.radiance, cur.hit_dist, cur.normal, cur.roughness, 1.0, cur.view_z, cur.is_hand
-                ));
-            } else {
-                pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(
-                    vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, false
-                ));
-            }
+            uvec4 out_raw = in_active
+                ? uvec4(raw_cur.x, raw_cur.y, (raw_cur.z & 0x00FFFFFFu) | (8u << 24u), raw_cur.w)
+                : uvec4(0u, packHalf2x16(vec2(0.0, pt_refl_invalid)), 0x00FF0000u, 0u);
+            pt_refl_store(cur_bank, texel, full_size, out_raw);
         }
         return;
     }
@@ -222,17 +224,17 @@ void main() {
         return;
     }
     if (!in_active) {
-        pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(
-            vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, false
-        ));
+        pt_refl_store(cur_bank, texel, full_size,
+            uvec4(0u, packHalf2x16(vec2(0.0, pt_refl_invalid)), 0x00FF0000u, 0u));
         return;
     }
     if (!needs_temporal) {
-        pt_refl_store(cur_bank, texel, full_size, pt_refl_pack(
-            cur.radiance, cur.hit_dist, cur.normal, cur.roughness, 1.0, cur.view_z, cur.is_hand
-        ));
+        pt_refl_store(cur_bank, texel, full_size,
+            uvec4(raw_cur.x, raw_cur.y, (raw_cur.z & 0x00FFFFFFu) | (8u << 24u), raw_cur.w));
         return;
     }
+
+    PtReflSample cur = pt_refl_unpack(raw_cur);
 
     // Continuous camera motion metric (avoids sudden binary noise spikes when
     // starting to move or rotate the camera).

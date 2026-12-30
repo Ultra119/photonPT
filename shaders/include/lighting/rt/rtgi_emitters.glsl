@@ -544,6 +544,12 @@ vec4 sample_direct_emitter_ex(
         return rejected;
     }
 
+    // Precompute MIS-weighted emission in f16vec3 BEFORE the visibility DDA so
+    // box(6), block_id(1), light_pdf(1), and bsdf_pdf(1) die before traversal (-7 VGPRs).
+    float mis = power_mis(emitter_nee_mis_bias * light_pdf, bsdf_ray_count * bsdf_pdf);
+    vec3 pre_rad = get_voxel_emission(block_id, box) * ((bsdf_pdf / light_pdf) * mis);
+    f16vec3 pre_rad_h = f16vec3(min(max0(pre_rad), vec3(65504.0)));
+
     // Include the sampled face in the half-open segment. Require the first
     // entry to match both the selected voxel and its sampled face.
     float end = min(distance_to_light + voxel_endpoint_epsilon, max_distance);
@@ -553,8 +559,7 @@ vec4 sample_direct_emitter_ex(
         return rejected;
     }
 
-    float mis = power_mis(emitter_nee_mis_bias * light_pdf, bsdf_ray_count * bsdf_pdf);
-    vec3 radiance = get_voxel_emission(block_id, box) * hit.transmittance * ((bsdf_pdf / light_pdf) * mis);
+    vec3 radiance = vec3(pre_rad_h) * hit.transmittance;
     sampled_cell = selected.cell;
     return vec4(radiance, 2.0);
 }

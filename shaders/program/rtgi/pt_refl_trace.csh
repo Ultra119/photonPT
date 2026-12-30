@@ -117,13 +117,12 @@ void main() {
     } else {
         texel = ivec2(gl_GlobalInvocationID.xy);
     }
+    const uvec4 invalid_slot = uvec4(0u, 0xBC000000u, 0x00FF0000u, 0u);
     if (any(greaterThanEqual(texel, full_size))) {
         return;
     }
     if (any(greaterThanEqual(texel, active_dims))) {
-        pt_refl_store(0, texel, full_size, pt_refl_pack(
-            vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, false
-        ));
+        pt_refl_store(0, texel, full_size, invalid_slot);
         return;
     }
 
@@ -135,9 +134,7 @@ void main() {
     bool skip_surface = (surface.kind == rtgi_sky);
 #endif
     if (skip_surface) {
-        pt_refl_store(0, texel, full_size, pt_refl_pack(
-            vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, false
-        ));
+        pt_refl_store(0, texel, full_size, invalid_slot);
         return;
     }
 
@@ -146,9 +143,7 @@ void main() {
     float view_dist = max(-position_view.z, 1e-4);
 
     if (!is_hand && view_dist > pt_refl_max_distance) {
-        pt_refl_store(0, texel, full_size, pt_refl_pack(
-            vec3(0.0), pt_refl_invalid, vec3(0.0, 1.0, 0.0), 1.0, 0.0, view_dist, false
-        ));
+        pt_refl_store(0, texel, full_size, invalid_slot);
         return;
     }
 
@@ -159,10 +154,43 @@ void main() {
         unpack_unorm_2x8(gbuf0.z),
         unpack_unorm_2x8(gbuf0.w)
     );
-    vec3 albedo = vec3(data[0], data[1].x);
     uint material_mask = uint(round(255.0 * data[1].y));
-    vec3 flat_normal = decode_unit_vector(data[2]);
     vec2 light_levels = data[3];
+
+#if defined NORMAL_MAPPING || defined SPECULAR_MAPPING
+    vec4 gbuf1 = texelFetch(colortex2, texel, 0);
+#endif
+#ifdef SPECULAR_MAPPING
+    vec4 spec_map = vec4(unpack_unorm_2x8(gbuf1.z), unpack_unorm_2x8(gbuf1.w));
+#if TEXTURE_FORMAT == TEXTURE_FORMAT_LAB
+    bool empty_spec = max_of(spec_map.rgb) < (0.5 / 255.0)
+        && (spec_map.a < (0.5 / 255.0) || spec_map.a > (254.5 / 255.0));
+#else
+    bool empty_spec = max_of(spec_map.rgb) < (0.5 / 255.0);
+#endif
+#else
+    const bool empty_spec = true;
+#endif
+
+    // Fast matte early-out BEFORE 900-line material_from() & rain_puddles():
+    // default terrain/foliage/dirt/stone/sand (masks 0, 2..7, 103) with no PBR
+    // specular map and no active rain wetness at this pixel always have
+    // ssr_multiplier == 0.0.
+    bool is_matte_vanilla_mask = (material_mask == 0u || material_mask == 103u
+        || (material_mask >= 2u && material_mask <= 7u));
+#if defined WORLD_OVERWORLD && defined RAIN_PUDDLES
+    bool can_rain_wet = !is_hand && wetness > eps && biome_may_rain > eps
+        && material_mask != 5u && light_levels.y > (12.5 / 15.0);
+#else
+    const bool can_rain_wet = false;
+#endif
+    if (empty_spec && is_matte_vanilla_mask && !can_rain_wet) {
+        pt_refl_store(0, texel, full_size, invalid_slot);
+        return;
+    }
+
+    vec3 albedo = vec3(data[0], data[1].x);
+    vec3 flat_normal = decode_unit_vector(data[2]);
 
     vec3 position_scene = view_to_scene_space(position_view);
     vec3 world_pos = position_scene + cameraPosition;
@@ -173,14 +201,10 @@ void main() {
 
     vec3 normal = flat_normal;
     bool parallax_shadow = false;
-#if defined NORMAL_MAPPING || defined SPECULAR_MAPPING
-    vec4 gbuf1 = texelFetch(colortex2, texel, 0);
-#endif
 #ifdef NORMAL_MAPPING
     normal = decode_unit_vector(gbuf1.xy);
 #endif
 #ifdef SPECULAR_MAPPING
-    vec4 spec_map = vec4(unpack_unorm_2x8(gbuf1.z), unpack_unorm_2x8(gbuf1.w));
     decode_specular_map(spec_map, material, parallax_shadow);
 #endif
 
@@ -197,9 +221,7 @@ void main() {
 
     // Matte early-out: 0 rays on stone, dirt, grass, wood, concrete.
     if (material.ssr_multiplier <= eps || material.roughness > pt_refl_max_roughness) {
-        pt_refl_store(0, texel, full_size, pt_refl_pack(
-            vec3(0.0), pt_refl_invalid, normal, material.roughness, 0.0, view_dist, is_hand
-        ));
+        pt_refl_store(0, texel, full_size, invalid_slot);
         return;
     }
 
@@ -285,12 +307,26 @@ void main() {
     vec3 origin_voxel = is_hand
         ? scene_to_voxel_space(eye_scene + world_dir * 0.15)
         : (scene_to_voxel_space(position_scene) + flat_normal * 0.04);
+    uint ray_dir_p = packUnorm2x16(clamp01(encode_unit_vector(ray_dir)));
+    f16vec3 origin_v16 = f16vec3(origin_voxel);
 
-    float final_hit_dist = pt_refl_sky_distance;
-    vec3 final_rad = pt_refl_trace(
+    vec4 trace_res = pt_refl_trace(
         origin_voxel, ray_dir, pt_refl_ray_distance,
         unpackUnorm4x8(packed_nr).z,
-        light_dir, unpackHalf2x16(gw_sl_p).y, texel_p, false, final_hit_dist
+        light_dir, unpackHalf2x16(gw_sl_p).y, texel_p, false
+    );
+    vec3 final_rad = trace_res.rgb;
+    float final_hit_dist = trace_res.w;
+    ivec2 out_texel = ivec2(int(texel_p & 0xFFFFu), int(texel_p >> 16u));
+
+    // U6: Post-trace reflected volumetric sunbeams & emitter mist halos
+    final_rad += pt_refl_volumetric_fog(
+        vec3(origin_v16),
+        decode_unit_vector(unpackUnorm2x16(ray_dir_p)),
+        final_hit_dist,
+        light_dir,
+        unpackHalf2x16(gw_sl_p).y,
+        texel_p
     );
 
     final_rad *= unpackHalf2x16(gw_sl_p).x;
@@ -309,7 +345,6 @@ void main() {
     float safe_hd = (!isnan(final_hit_dist) && !isinf(final_hit_dist))
         ? clamp(final_hit_dist, -2.0, 512.0)
         : pt_refl_invalid;
-    ivec2 out_texel = ivec2(int(texel_p & 0xFFFFu), int(texel_p >> 16u));
     pt_refl_store(0, out_texel, full_size, uvec4(
         packHalf2x16(safe_rad.rg),
         packHalf2x16(vec2(safe_rad.b, safe_hd)),

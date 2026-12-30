@@ -120,10 +120,21 @@ uniform float biome_may_rain;
 #endif
 #ifdef WORLD_OVERWORLD
 #include "/include/fog/overworld/parameters.glsl"
+#define CLOUD_D1_SETUP_SSBO
+#include "/include/sky/clouds/scatter_clipmap.glsl"
 OverworldFogParameters fog_params;
 vec3 light_color;
-#include "/include/weather/fog.glsl"
 #include "/include/fog/overworld/analytic.glsl"
+
+OverworldFogParameters pt_refl_load_overworld_fog_params() {
+    OverworldFogParameters p;
+    p.rayleigh_scattering_coeff = cloud_d1_fog_rayleigh.rgb;
+    p.mie_scattering_coeff = cloud_d1_fog_mie_scat.rgb;
+    p.mie_extinction_coeff = cloud_d1_fog_mie_ext.rgb;
+    p.falloff_start = cloud_d1_fog_falloff.xy;
+    p.falloff_half_life = cloud_d1_fog_falloff.zw;
+    return p;
+}
 #endif
 #define VOXEL_FACE_CACHE_READONLY
 #include "/include/lighting/rt/pt_reflections.glsl"
@@ -200,7 +211,7 @@ vec3 translucent_distant_ssr_fallback(
                     ssr_col = max0(ssr_col - fog_sc * sub_scale)
                         * rcp(max(fog_tr, vec3(0.45)));
 #endif
-                    fog_params = get_fog_parameters(get_weather());
+                    fog_params = pt_refl_load_overworld_fog_params();
                     light_color = max0(texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb);
                     float fog_shadow = 1.0 - sqr(max0(dot(light_dir, ray_dir)));
 #ifdef CLOUD_SHADOWS
@@ -334,7 +345,7 @@ void main() {
     if (view_dist <= pt_pixel_dist) {
         pt_traced = true;
         vec3 origin_voxel = scene_to_voxel_space(position_scene) + flat_normal * 0.05;
-        refl_rad = pt_refl_trace(
+        vec4 pt_res = pt_refl_trace(
             origin_voxel,
             pt_ray_dir,
             pt_ray_dist,
@@ -342,9 +353,10 @@ void main() {
             light_dir,
             skylight,
             texel_p,
-            is_water_surf && isEyeInWater == 0,
-            pt_hit_dist
+            is_water_surf && isEyeInWater == 0
         );
+        refl_rad = pt_res.rgb;
+        pt_hit_dist = pt_res.w;
         pt_hit_surface = pt_hit_dist < (pt_refl_sky_distance - 1.0);
     }
 
@@ -358,10 +370,23 @@ void main() {
     vec3 post_scene = view_to_scene_space(post_view);
     float post_view_dist = length(post_scene - gbufferModelViewInverse[3].xyz);
 
+    if (pt_traced) {
+        // U6: Post-trace reflected volumetric sunbeams & emitter mist halos
+        // (reuses reloaded post_scene & post_ray_dir -> 0 extra live VGPRs in DDA)
+        refl_rad += pt_refl_volumetric_fog(
+            scene_to_voxel_space(post_scene),
+            post_ray_dir,
+            pt_hit_dist,
+            light_dir,
+            ws.y,
+            texel_p
+        );
+    }
+
     if (pt_hit_surface) {
 #ifdef WORLD_OVERWORLD
         if (isEyeInWater == 0 && pt_hit_dist > 0.25) {
-            fog_params = get_fog_parameters(get_weather());
+            fog_params = pt_refl_load_overworld_fog_params();
             light_color = max0(texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb);
             float fog_shadow = 1.0 - sqr(max0(dot(light_dir, post_ray_dir)));
 #ifdef CLOUD_SHADOWS
