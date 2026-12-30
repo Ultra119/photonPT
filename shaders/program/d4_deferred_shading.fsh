@@ -464,11 +464,11 @@ void main() {
         }
 #endif
 
-        // Rain puddles
+        // Rain puddles & continuous rain wetness film
 
 #if defined WORLD_OVERWORLD && defined RAIN_PUDDLES
-        if (wetness > eps && biome_may_rain > eps) {
-            bool puddle = get_rain_puddles(
+        if (!is_hand && wetness > eps && biome_may_rain > eps) {
+            get_rain_puddles(
                 position_scene + cameraPosition,
                 flat_normal,
                 light_levels,

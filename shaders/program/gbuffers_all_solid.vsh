@@ -110,11 +110,12 @@ void main() {
     uv = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
     light_levels = clamp01(gl_MultiTexCoord1.xy * rcp(240.0));
     tint = gl_Color;
-    material_mask = get_material_mask();
+    uint raw_material_mask = get_material_mask();
+    material_mask = raw_material_mask & 0xFFu;
     tbn = get_tbn_matrix();
 
 #if defined PROGRAM_GBUFFERS_TERRAIN || defined PROGRAM_GBUFFERS_BLOCK
-    update_rt_voxel_grid(material_mask, tint.rgb, at_midBlock, light_levels, mc_midTexCoord, uv, at_tangent);
+    update_rt_voxel_grid(raw_material_mask, tint.rgb, at_midBlock, light_levels, mc_midTexCoord, uv, at_tangent);
 #endif
 
 

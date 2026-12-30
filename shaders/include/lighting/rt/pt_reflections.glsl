@@ -272,6 +272,7 @@ vec3 pt_refl_shade_surface(
     bool is_textured,
     uint pbr_meta,
     vec3 sun_light_dir,
+    float receiver_skylight,
     bool allow_nee,
     out uint out_nee_normal_p,
     out uvec2 out_nee_weight_p
@@ -339,8 +340,15 @@ vec3 pt_refl_shade_surface(
 #endif
 
     // Defer PT octree emitter NEE (bufferObject.4) when WorldCache is cold/unvisited.
+    // Gate Overworld outdoor sky ambient fallback by receiver_skylight so dark
+    // caves and sealed interiors never inject fake sky light onto cold cells.
     if (!wc_hit || wc_age < 2.0) {
-        vec3 fallback_amb = texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi;
+#if defined WORLD_OVERWORLD
+        float sky_amb_gate = smoothstep(0.05, 0.45, receiver_skylight);
+#else
+        const float sky_amb_gate = 1.0;
+#endif
+        vec3 fallback_amb = texelFetch(colortex4, ivec2(191, 2), 0).rgb * (pi * sky_amb_gate);
         fallback_amb = (!any(isnan(fallback_amb)) && !any(isinf(fallback_amb)))
             ? max0(fallback_amb) : vec3(0.0);
         vec3 fallback_gi = fallback_amb * 0.18;
@@ -458,8 +466,20 @@ vec3 pt_refl_trace(
 
         // Alpha-cutout pass-through: transparent gaps in leaves, vines, X-cross
         // grass/flowers, grates, and roots let the reflection ray continue.
-        if (pt_refl_is_cutout(sample_data.block_id, sample_data.shape_class)
-            && is_textured && tex_alpha < 0.45 && cutout_skips < 3) {
+        // Also skip through untextured non-solid plants/decals until loaded so
+        // unvisited grass blades never punch black 1x1 boxes in reflections.
+        bool is_thin_untextured_plant = !is_textured
+            && (sample_data.shape_class == VOXEL_SHAPE_PLANT
+                || (sample_data.block_id >= 2u && sample_data.block_id <= 4u)
+                || sample_data.block_id == 14u
+                || sample_data.block_id == 15u
+                || sample_data.block_id == 58u
+                || sample_data.block_id == 102u
+                || sample_data.block_id == 127u);
+        if ((is_thin_untextured_plant
+                || (pt_refl_is_cutout(sample_data.block_id, sample_data.shape_class)
+                    && is_textured && tex_alpha < 0.45))
+            && cutout_skips < 3) {
             float step_eps = (sample_data.shape_class == VOXEL_SHAPE_PLANT) ? 0.015 : 0.025;
             float adv = hit.distance + step_eps;
             accum += throughput * hit.passed_emission;
@@ -488,12 +508,27 @@ vec3 pt_refl_trace(
         }
 
         uint hit_bid = sample_data.block_id;
+        // Skip reflecting untextured/unloaded solid blocks until the player
+        // loads their face cache status (keeps occlusion so caves never leak
+        // sky, while eliminating flat colorless blocks & fake light in the dark).
+        if (!is_textured) {
+            if (!voxel_emitter_id(hit_bid)) {
+                accum += throughput * max0(hit.passed_emission);
+                accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
+                                   packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
+                break;
+            }
+            // Keep physical colored emitter glow, zero out untextured diffuse albedo.
+            hit_albedo = vec3(0.0);
+        }
+
         uint b_nee_norm_p;
         uvec2 b_nee_w_p;
         vec3 surf_rad = pt_refl_shade_surface(
             hit, sample_data, hit_voxel, hit_normal,
             hit_albedo, tex_srgb, is_textured, hit_pbr,
-            sun_light_dir, bounce == 0 && total_seg_dist <= rt_primary_max_distance,
+            sun_light_dir, receiver_skylight,
+            bounce == 0 && total_seg_dist <= rt_primary_max_distance,
             b_nee_norm_p, b_nee_w_p
         );
         if (bounce == 0) {
