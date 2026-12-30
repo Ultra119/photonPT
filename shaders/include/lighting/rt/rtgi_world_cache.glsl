@@ -23,10 +23,11 @@ const uint world_cache_count_mask = 0x3FFFFFFFu;
 const uint world_cache_stale_mask = 0xFFFFu;
 const uint world_cache_brick_flag = 1u << 30u;
 const float world_cache_max_age = 16.0;
-// Keep visited rooms/ceilings lit for ~6-10s at 60-100 FPS so looking down at
-// glossy floors preserves ceilings, while emitter/geometry/time-of-day changes
-// immediately evict stale off-screen slots via the control header slot.
-const uint world_cache_evict_frames = 600u;
+// Keep visited rooms/ceilings lit for ~3-5 minutes at 60-100 FPS so looking
+// down at glossy floors or mirrors never evicts behind-camera walls/ceilings,
+// while emitter/geometry/time-of-day changes immediately evict stale off-screen
+// slots via the control header slot (and LRU reclaims full buckets cleanly).
+const uint world_cache_evict_frames = 18000u;
 
 // 32-byte std430 slot:
 //   w0.x = non-zero 32-bit key checksum (0u == empty slot)
