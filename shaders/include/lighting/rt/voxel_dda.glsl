@@ -989,161 +989,186 @@ bool voxel_sun_fast_skip(uint payload) {
 // cells stay in-bounds). Stops on `em_cell`, fast-paths full cubes on step > 0,
 // uses zero-array voxel_sun_box_hit_ds / voxel_sun_slab_or_stair_hit_ds, skips
 // rec709->rec2020 when untinted, and returns compact vec4(trans_rec2020, blocker_dist).
+// Single-exit so Vulkan spirv-opt never creates a loop-carried OpUndef OpPhi %v4float.
 vec4 trace_blocklight_voxel_vis(
     usampler3D voxel_grid,
     vec3 origin,
     vec3 direction,
     float max_distance,
     ivec3 em_cell,
-    bool skip_block_entities
+    bool skip_block_entities,
+    bool start_is_air
 ) {
-    if (!(max_distance > 0.0)) {
-        return vec4(1.0, 1.0, 1.0, -1.0);
-    }
+    vec4 res = vec4(1.0, 1.0, 1.0, -1.0);
+    if (max_distance > 0.0) {
+        bvec3 par_init = equal(direction, vec3(0.0));
+        vec3 inv_dir = clamp(1.0 / mix(direction, vec3(1.0), par_init), -voxel_infinity, voxel_infinity);
 
-    bvec3 par_init = equal(direction, vec3(0.0));
-    vec3 inv_dir = clamp(1.0 / mix(direction, vec3(1.0), par_init), -voxel_infinity, voxel_infinity);
+        ivec3 istep = ivec3(sign(direction));
+        ivec3 neg_step = ivec3(lessThan(direction, vec3(0.0)));
+        vec3 cell_corner = floor(origin);
+        ivec3 negative_boundary = neg_step * ivec3(equal(origin, cell_corner));
+        ivec3 cell = clamp_to_voxel_grid(ivec3(cell_corner) - negative_boundary);
+        vec3 plane = vec3(cell) + vec3(greaterThan(direction, vec3(0.0)));
+        vec3 boundary = mix((plane - origin) * inv_dir, vec3(voxel_infinity), par_init);
 
-    ivec3 istep = ivec3(sign(direction));
-    ivec3 neg_step = ivec3(lessThan(direction, vec3(0.0)));
-    vec3 cell_corner = floor(origin);
-    ivec3 negative_boundary = neg_step * ivec3(equal(origin, cell_corner));
-    ivec3 cell = clamp_to_voxel_grid(ivec3(cell_corner) - negative_boundary);
-    vec3 plane = vec3(cell) + vec3(greaterThan(direction, vec3(0.0)));
-    vec3 boundary = mix((plane - origin) * inv_dir, vec3(voxel_infinity), par_init);
+        float end = max_distance;
+        int budget = min(voxel_dda_max_steps,
+                         int(ceil(end * dot(abs(direction), vec3(1.0)))) + 4);
+        float t = 0.0;
+        float blocker_dist = -1.0;
+        bool leaf_tinted = false;
+        bool tinted = false;
+        f16vec3 tr = f16vec3(1.0);
+        int first_step = 0;
 
-    float end = max_distance;
-    int budget = min(voxel_dda_max_steps,
-                     int(ceil(end * dot(abs(direction), vec3(1.0)))) + 4);
-    float t = 0.0;
-    bool has_entry_face = false;
-    bool leaf_tinted = false;
-    bool tinted = false;
-    f16vec3 tr = f16vec3(1.0);
-
-    for (int step = 0; step < budget; ++step) {
-        if (cell == em_cell) {
-            break;
+        // Fast path when the receiver's starting cell is already known empty air
+        // (95%+ of pixels, cached from rtgi_receiver_origin_air): advance straight
+        // to the first neighbor boundary with 0 texture fetches on step 0!
+        if (start_is_air && negative_boundary == ivec3(0) && cell != em_cell) {
+            float crossing0 = min_of(boundary);
+            if (crossing0 < end) {
+                bvec3 axes0 = equal(boundary, vec3(crossing0));
+                cell += ivec3(axes0) * istep;
+                boundary += mix(vec3(0.0), abs(inv_dir), axes0);
+                t = crossing0;
+                first_step = 1;
+            } else {
+                first_step = budget;
+            }
         }
-        float crossing = min_of(boundary);
-        float cell_end = min(crossing, end);
-        if (cell_end > t) {
-            uint payload = texelFetch(voxel_grid, cell, 0).r;
-            if (payload != 0u) {
-                uint block_id = voxel_block_id(payload);
-                if (!voxel_empty_for_transport(block_id)) {
-                    if (81u <= block_id && block_id <= 96u) {
-                        uint gshape = (payload >> 19u) & 15u;
-                        bool hits_glass = true;
-                        if (gshape == VOXEL_SHAPE_OTHER) {
-                            uint gsw = texelFetch(voxel_shape_sampler, cell, 0).r;
-                            if (voxel_has_custom_box(gsw)) {
-                                EmitterBox gbox = voxel_custom_box_decode(gsw);
-                                vec2 ghit = voxel_sun_box_hit_ds(
-                                    origin, inv_dir, equal(direction, vec3(0.0)),
-                                    vec3(cell) + gbox.lo, vec3(cell) + gbox.hi,
-                                    t, cell_end, has_entry_face
-                                );
-                                hits_glass = ghit.x >= 0.0;
-                            }
-                        }
-                        if (hits_glass) {
-                            tr *= f16vec3(voxel_tint_color(block_id - 81u));
-                            tinted = true;
-                        }
-                    } else if (block_id == 5u && max_of(vec3(tr)) > 0.20) {
-                        if (!leaf_tinted) {
-                            vec3 leaf_albedo = unpack_unorm_rgb555(payload & 0x7FFFu);
-                            float leaf_peak = max_of(leaf_albedo);
-                            vec3 leaf_hue = leaf_peak > 0.01
-                                ? mix(vec3(1.0), leaf_albedo / leaf_peak, 0.14)
-                                : vec3(0.92, 1.0, 0.90);
-                            tr *= f16vec3(clamp01(0.76 * leaf_hue));
-                            leaf_tinted = true;
-                        } else {
-                            tr *= f16(0.76);
-                        }
-                        tinted = true;
-                    } else if ((block_id == 31u || block_id == 126u) && max_of(vec3(tr)) > 0.15) {
-                        tr *= f16((block_id == 31u) ? 0.50 : 0.40);
-                        tinted = true;
-                    } else if (!voxel_thin_plant_emitter(block_id)) {
-                        if ((payload >> 31u) == 0u && ((payload >> 19u) & 15u) == VOXEL_SHAPE_CUBE) {
-                            if (has_entry_face) {
-                                return vec4(0.0, 0.0, 0.0, t);
-                            }
-                        } else {
-                            bvec3 parallel = equal(direction, vec3(0.0));
-                            vec2 hit_ds = vec2(-1.0, 0.0);
-                            if ((payload >> 31u) != 0u) {
-                                EmitterBox ebox = voxel_emitter_box_from_payload(payload);
-                                if (emitter_box_is_full_cube(ebox) && has_entry_face) {
-                                    hit_ds = vec2(t, 1.0);
-                                } else {
-                                    hit_ds = voxel_sun_box_hit_ds(
-                                        origin, inv_dir, parallel,
-                                        vec3(cell) + ebox.lo, vec3(cell) + ebox.hi,
+
+        for (int step = first_step; step < budget; ++step) {
+            float crossing = min_of(boundary);
+            if (crossing > t) {
+                uint payload = texelFetch(voxel_grid, cell, 0).r;
+                if (payload != 0u) {
+                    if (cell == em_cell) {
+                        break;
+                    }
+                    uint block_id = voxel_block_id(payload);
+                    if (!voxel_empty_for_transport(block_id)) {
+                        float cell_end = min(crossing, end);
+                        bool has_entry_face = step > 0;
+                        if (81u <= block_id && block_id <= 96u) {
+                            uint gshape = (payload >> 19u) & 15u;
+                            bool hits_glass = true;
+                            if (gshape == VOXEL_SHAPE_OTHER) {
+                                uint gsw = texelFetch(voxel_shape_sampler, cell, 0).r;
+                                if (voxel_has_custom_box(gsw)) {
+                                    EmitterBox gbox = voxel_custom_box_decode(gsw);
+                                    vec2 ghit = voxel_sun_box_hit_ds(
+                                        origin, inv_dir, equal(direction, vec3(0.0)),
+                                        vec3(cell) + gbox.lo, vec3(cell) + gbox.hi,
                                         t, cell_end, has_entry_face
                                     );
+                                    hits_glass = ghit.x >= 0.0;
+                                }
+                            }
+                            if (hits_glass) {
+                                tr *= f16vec3(voxel_tint_color(block_id - 81u));
+                                tinted = true;
+                            }
+                        } else if (block_id == 5u && max_of(vec3(tr)) > 0.20) {
+                            if (!leaf_tinted) {
+                                vec3 leaf_albedo = unpack_unorm_rgb555(payload & 0x7FFFu);
+                                float leaf_peak = max_of(leaf_albedo);
+                                vec3 leaf_hue = leaf_peak > 0.01
+                                    ? mix(vec3(1.0), leaf_albedo / leaf_peak, 0.14)
+                                    : vec3(0.92, 1.0, 0.90);
+                                tr *= f16vec3(clamp01(0.76 * leaf_hue));
+                                leaf_tinted = true;
+                            } else {
+                                tr *= f16(0.76);
+                            }
+                            tinted = true;
+                        } else if ((block_id == 31u || block_id == 126u) && max_of(vec3(tr)) > 0.15) {
+                            tr *= f16((block_id == 31u) ? 0.50 : 0.40);
+                            tinted = true;
+                        } else if (!voxel_thin_plant_emitter(block_id)) {
+                            if ((payload >> 31u) == 0u && ((payload >> 19u) & 15u) == VOXEL_SHAPE_CUBE) {
+                                if (has_entry_face) {
+                                    blocker_dist = t;
+                                    break;
                                 }
                             } else {
-                                uint shape = (payload >> 19u) & 15u;
-                                if (shape == VOXEL_SHAPE_OTHER) {
-                                    uint sw = texelFetch(voxel_shape_sampler, cell, 0).r;
-                                    if (!skip_block_entities || (sw & (1u << 28u)) == 0u) {
-                                        if (!voxel_has_custom_box(sw)) {
-                                            if (has_entry_face) {
-                                                return vec4(0.0, 0.0, 0.0, t);
-                                            }
-                                        } else {
-                                            EmitterBox cbox = voxel_custom_box_decode(sw);
-                                            hit_ds = voxel_sun_box_hit_ds(
-                                                origin, inv_dir, parallel,
-                                                vec3(cell) + cbox.lo, vec3(cell) + cbox.hi,
-                                                t, cell_end, has_entry_face
-                                            );
-                                        }
+                                bvec3 parallel = equal(direction, vec3(0.0));
+                                vec2 hit_ds = vec2(-1.0, 0.0);
+                                if ((payload >> 31u) != 0u) {
+                                    EmitterBox ebox = voxel_emitter_box_from_payload(payload);
+                                    if (emitter_box_is_full_cube(ebox) && has_entry_face) {
+                                        hit_ds = vec2(t, 1.0);
+                                    } else {
+                                        hit_ds = voxel_sun_box_hit_ds(
+                                            origin, inv_dir, parallel,
+                                            vec3(cell) + ebox.lo, vec3(cell) + ebox.hi,
+                                            t, cell_end, has_entry_face
+                                        );
                                     }
-                                } else if (shape == VOXEL_SHAPE_PANE_OR_FENCE) {
-                                    hit_ds = voxel_sun_box_hit_ds(
-                                        origin, inv_dir, parallel,
-                                        vec3(cell) + vec3(0.375, 0.0, 0.375),
-                                        vec3(cell) + vec3(0.625, 1.0, 0.625),
-                                        t, cell_end, has_entry_face
-                                    );
-                                } else if (shape == VOXEL_SHAPE_COVER) {
-                                    hit_ds = voxel_sun_box_hit_ds(
-                                        origin, inv_dir, parallel,
-                                        vec3(cell), vec3(cell) + vec3(1.0, 0.0625, 1.0),
-                                        t, cell_end, has_entry_face
-                                    );
-                                } else if (shape != VOXEL_SHAPE_PLANT) {
-                                    hit_ds = voxel_sun_slab_or_stair_hit_ds(
-                                        origin, inv_dir, parallel, cell, shape, t, cell_end, has_entry_face
-                                    );
+                                } else {
+                                    uint shape = (payload >> 19u) & 15u;
+                                    if (shape == VOXEL_SHAPE_OTHER) {
+                                        uint sw = texelFetch(voxel_shape_sampler, cell, 0).r;
+                                        if (!skip_block_entities || (sw & (1u << 28u)) == 0u) {
+                                            if (!voxel_has_custom_box(sw)) {
+                                                if (has_entry_face) {
+                                                    blocker_dist = t;
+                                                    break;
+                                                }
+                                            } else {
+                                                EmitterBox cbox = voxel_custom_box_decode(sw);
+                                                hit_ds = voxel_sun_box_hit_ds(
+                                                    origin, inv_dir, parallel,
+                                                    vec3(cell) + cbox.lo, vec3(cell) + cbox.hi,
+                                                    t, cell_end, has_entry_face
+                                                );
+                                            }
+                                        }
+                                    } else if (shape == VOXEL_SHAPE_PANE_OR_FENCE) {
+                                        hit_ds = voxel_sun_box_hit_ds(
+                                            origin, inv_dir, parallel,
+                                            vec3(cell) + vec3(0.375, 0.0, 0.375),
+                                            vec3(cell) + vec3(0.625, 1.0, 0.625),
+                                            t, cell_end, has_entry_face
+                                        );
+                                    } else if (shape == VOXEL_SHAPE_COVER) {
+                                        hit_ds = voxel_sun_box_hit_ds(
+                                            origin, inv_dir, parallel,
+                                            vec3(cell), vec3(cell) + vec3(1.0, 0.0625, 1.0),
+                                            t, cell_end, has_entry_face
+                                        );
+                                    } else if (shape != VOXEL_SHAPE_PLANT) {
+                                        hit_ds = voxel_sun_slab_or_stair_hit_ds(
+                                            origin, inv_dir, parallel, cell, shape, t, cell_end, has_entry_face
+                                        );
+                                    }
                                 }
-                            }
 
-                            if (hit_ds.x >= 0.0 && (step > 0 || hit_ds.y > 0.5)) {
-                                return vec4(0.0, 0.0, 0.0, hit_ds.x);
+                                if (hit_ds.x >= 0.0 && (step > 0 || hit_ds.y > 0.5)) {
+                                    blocker_dist = hit_ds.x;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
+            if (crossing >= end) {
+                break;
+            }
+            bvec3 axes = equal(boundary, vec3(crossing));
+            cell += ivec3(axes) * istep;
+            boundary += mix(vec3(0.0), abs(inv_dir), axes);
+            t = max(t, crossing);
         }
-        if (crossing >= end) {
-            break;
-        }
-        bvec3 axes = equal(boundary, vec3(crossing));
-        cell += ivec3(axes) * istep;
-        has_entry_face = true;
-        boundary += mix(vec3(0.0), abs(inv_dir), axes);
-        t = max(t, crossing);
-    }
 
-    vec3 out_tr = tinted ? max0(vec3(tr) * rec709_to_rec2020) : vec3(1.0);
-    return vec4(out_tr, -1.0);
+        if (blocker_dist >= 0.0) {
+            res = vec4(0.0, 0.0, 0.0, blocker_dist);
+        } else if (tinted) {
+            res = vec4(max0(vec3(tr) * rec709_to_rec2020), -1.0);
+        }
+    }
+    return res;
 }
 
 // Ultra-lean Voxel-First Cone PT Sun Visibility DDA.
@@ -1554,20 +1579,25 @@ bool voxel_is_foliage_id(uint material) {
         || material == 34u || material == 37u || material == 49u || material == 59u;
 }
 
-// Compute the bounded receiver trace origin shared between deferred1_a and deferred1_b.
-vec3 rtgi_receiver_origin(usampler3D grid, vec3 voxel_pos, vec3 world_normal, uint material) {
+// Compute the bounded receiver trace origin shared across RTGI/shadow passes,
+// returning vec4(origin, start_is_air ? 1.0 : 0.0) by value so visibility DDA
+// loops skip the redundant step-0 3D texture fetch on 95%+ of pixels.
+vec4 rtgi_receiver_origin_air(usampler3D grid, vec3 voxel_pos, vec3 world_normal, uint material) {
     vec3 origin = voxel_pos + voxel_receiver_bias * world_normal;
     ivec3 start_cell = clamp_to_voxel_grid(ivec3(floor(origin)));
-    uint start_id = voxel_block_id(texelFetch(grid, start_cell, 0).r);
+    uint cur_payload = texelFetch(grid, start_cell, 0).r;
+    uint start_id = voxel_block_id(cur_payload);
     if (!voxel_empty_for_transport(start_id) && !voxel_emitter_id(start_id)) {
         float nudge_dist = voxel_is_foliage_id(material) ? 0.22 : 0.06;
         vec3 nudged = voxel_pos + nudge_dist * world_normal;
         bool escaped = false;
         if (all(greaterThanEqual(nudged, vec3(0.0)))
             && all(lessThan(nudged, rt_voxel_size_f))) {
-            uint nudged_id = voxel_block_id(texelFetch(grid, ivec3(floor(nudged)), 0).r);
+            uint nudged_payload = texelFetch(grid, ivec3(floor(nudged)), 0).r;
+            uint nudged_id = voxel_block_id(nudged_payload);
             if (voxel_empty_for_transport(nudged_id) || voxel_emitter_id(nudged_id)) {
                 origin = nudged;
+                cur_payload = nudged_payload;
                 escaped = true;
             }
         }
@@ -1579,7 +1609,8 @@ vec3 rtgi_receiver_origin(usampler3D grid, vec3 voxel_pos, vec3 world_normal, ui
             step_n[axis] = int(sgn);
             ivec3 out_cell = start_cell + step_n;
             if (is_inside_voxel_grid(out_cell)) {
-                uint out_id = voxel_block_id(texelFetch(grid, out_cell, 0).r);
+                uint out_payload = texelFetch(grid, out_cell, 0).r;
+                uint out_id = voxel_block_id(out_payload);
                 if (voxel_empty_for_transport(out_id) || voxel_emitter_id(out_id)) {
                     float face_plane = float(start_cell[axis]) + (sgn > 0.0 ? 1.0 : 0.0);
                     float to_face = (face_plane - voxel_pos[axis]) * sgn;
@@ -1589,13 +1620,18 @@ vec3 rtgi_receiver_origin(usampler3D grid, vec3 voxel_pos, vec3 world_normal, ui
                         if (all(greaterThanEqual(snapped, vec3(0.0)))
                             && all(lessThan(snapped, rt_voxel_size_f))) {
                             origin = snapped;
+                            cur_payload = (ivec3(floor(snapped)) == out_cell) ? out_payload : 1u;
                         }
                     }
                 }
             }
         }
     }
-    return origin;
+    return vec4(origin, cur_payload == 0u ? 1.0 : 0.0);
+}
+
+vec3 rtgi_receiver_origin(usampler3D grid, vec3 voxel_pos, vec3 world_normal, uint material) {
+    return rtgi_receiver_origin_air(grid, voxel_pos, world_normal, material).xyz;
 }
 
 #endif

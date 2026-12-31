@@ -100,6 +100,9 @@ void main() {
     if (tid < ENT_BRICK_WORDS) {
         ent_brick_occ[tid] = 0u;
     }
+    if (tid < ENT_QUAD_AABB_WORDS) {
+        ent_q_aabb[tid] = 0u;
+    }
 
     if (tid == 0u) {
         ent_hdr[2u] = tri_count;
@@ -327,7 +330,10 @@ void main() {
         uint cyz = c_idx / 48u;
         uint cz = cyz % 48u;
         uint cy = cyz / 48u;
-        uint b_idx = ((cy >> 2u) * 12u + (cz >> 2u)) * 12u + (cx >> 2u);
+        uint bx = cx >> 2u;
+        uint by = cy >> 2u;
+        uint bz = cz >> 2u;
+        uint b_idx = (by * 12u + bz) * 12u + bx;
         atomicOr(ent_brick_occ[b_idx >> 5u], 1u << (b_idx & 31u));
     } else {
         ent_offsets[c_idx] = 0u;
@@ -390,6 +396,31 @@ void main() {
     vec3 v3 = ((w0.w & (ENT_FLAG_QUAD << 24u)) != 0u) ? (v0 + e1 + e2) : v0;
     vec3 bmin = clamp(min(min(v0, v1), min(v2, v3)) - vec3(0.001), vec3(0.0), ENT_GRID_DIM_F - vec3(1e-4));
     vec3 bmax = clamp(max(max(v0, v1), max(v2, v3)) + vec3(0.001), vec3(0.0), ENT_GRID_DIM_F - vec3(1e-4));
+
+    // Populate 4-quadrant XZ tight sub-AABBs partitioned around the global AABB
+    // midpoint computed in Stage 0 (every triangle's full [bmin, bmax] is merged
+    // into its assigned quadrant -> 100% conservative even across split lines).
+    uint cur_aabb = 4u + uint(frameCounter & 1) * 6u;
+    vec2 g_min_xz = vec2(
+        float(0xFFFFu - ent_hdr[cur_aabb + 0u]),
+        float(0xFFFFu - ent_hdr[cur_aabb + 2u])
+    ) * (1.0 / 256.0);
+    vec2 g_max_xz = vec2(
+        float(ent_hdr[cur_aabb + 3u]),
+        float(ent_hdr[cur_aabb + 5u])
+    ) * (1.0 / 256.0);
+    vec2 mid_xz = 0.5 * (g_min_xz + g_max_xz);
+    vec2 tc = 0.5 * (bmin.xz + bmax.xz);
+    uint q = (tc.x >= mid_xz.x ? 1u : 0u) | (tc.y >= mid_xz.y ? 2u : 0u);
+    uint qb = q * 6u;
+    uvec3 qmin = uvec3(clamp(floor(bmin * 256.0), vec3(0.0), vec3(65534.0)));
+    uvec3 qmax = uvec3(clamp(ceil(bmax * 256.0), vec3(1.0), vec3(65535.0)));
+    atomicMax(ent_q_aabb[qb + 0u], 0xFFFFu - qmin.x);
+    atomicMax(ent_q_aabb[qb + 1u], 0xFFFFu - qmin.y);
+    atomicMax(ent_q_aabb[qb + 2u], 0xFFFFu - qmin.z);
+    atomicMax(ent_q_aabb[qb + 3u], qmax.x);
+    atomicMax(ent_q_aabb[qb + 4u], qmax.y);
+    atomicMax(ent_q_aabb[qb + 5u], qmax.z);
 
     ivec3 cmin = clamp(ivec3(floor(bmin)), ivec3(0), ENT_GRID_DIM - 1);
     ivec3 cmax = clamp(ivec3(floor(bmax)), cmin, min(cmin + ivec3(3), ENT_GRID_DIM - 1));

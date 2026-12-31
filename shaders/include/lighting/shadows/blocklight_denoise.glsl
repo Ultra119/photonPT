@@ -40,11 +40,15 @@ struct BlocklightHistorySample {
 const float bl_denoise_max_age = 20.0;
 const float bl_denoise_soft_max_age = 24.0;
 
-uint bl_pack_stats(float sigma_rel, float age, float penumbra_world, bool valid, bool ent_zone, bool fol_hint) {
+uint bl_pack_stats(
+    float sigma_rel, float age, float penumbra_world,
+    bool valid, bool ent_zone, bool fol_hint, bool all_static_clear
+) {
     uint sig_u8 = uint(clamp(round(sigma_rel * (255.0 / 2.0)), 0.0, 255.0));
     uint age_u8 = uint(clamp(round(age * 10.0), 0.0, 255.0));
     uint pen_u8 = uint(clamp(round(penumbra_world * (255.0 / 2.5)), 0.0, 255.0));
-    uint flg_u8 = (valid ? 1u : 0u) | (ent_zone ? 2u : 0u) | (fol_hint ? 4u : 0u);
+    uint flg_u8 = (valid ? 1u : 0u) | (ent_zone ? 2u : 0u)
+        | (fol_hint ? 4u : 0u) | (all_static_clear ? 8u : 0u);
     return sig_u8 | (age_u8 << 8u) | (pen_u8 << 16u) | (flg_u8 << 24u);
 }
 
@@ -95,6 +99,11 @@ BlocklightHistorySample bl_load_history(ivec2 texel, ivec2 full_size, int bank) 
     return s;
 }
 
+uint bl_load_history_stats(ivec2 texel, ivec2 full_size, int bank) {
+    uint base = bl_bank_base(texel, full_size, bank);
+    return (base + 1u < shadow_buf.length()) ? shadow_buf[base + 1u].x : 0u;
+}
+
 #ifndef SHADOW_DENOISE_READONLY
 void bl_store_history(
     ivec2 texel,
@@ -108,7 +117,8 @@ void bl_store_history(
     vec3 light_dir,
     bool valid,
     bool ent_zone,
-    bool fol_hint
+    bool fol_hint,
+    bool all_static_clear
 ) {
     uint base = bl_bank_base(texel, full_size, bank);
     if (base + 1u >= shadow_buf.length()) {
@@ -121,7 +131,7 @@ void bl_store_history(
         packHalf2x16(vec2(clamped.b, clamp(fast_luma, 0.0, 65000.0)))
     );
     uvec2 slot1 = uvec2(
-        bl_pack_stats(sigma_rel, age, penumbra_world, valid, ent_zone, fol_hint),
+        bl_pack_stats(sigma_rel, age, penumbra_world, valid, ent_zone, fol_hint, all_static_clear),
         packUnorm2x16(encode_unit_vector(light_dir))
     );
     shadow_buf[base] = slot0;

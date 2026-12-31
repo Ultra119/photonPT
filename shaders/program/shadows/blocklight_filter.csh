@@ -20,10 +20,6 @@ layout(local_size_x = 8, local_size_y = 4) in;
 #endif
 
 uniform sampler2D depthtex1;
-#if BLOCKLIGHT_FILTER_PASS == 1
-uniform sampler2D depthtex2;
-uniform sampler2D colortex1;
-#endif
 uniform usampler2D rtgi_frame_state_sampler;
 uniform mat4 gbufferModelView;
 uniform mat4 gbufferProjection;
@@ -33,81 +29,11 @@ uniform vec2 taa_offset;
 
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/fast_math.glsl"
-#if BLOCKLIGHT_FILTER_PASS == 1
-#include "/include/utility/stbn.glsl"
-#endif
 #include "/include/lighting/rt/rtgi_surface.glsl"
 #include "/include/lighting/rt/pt_state.glsl"
 
 #include "/include/lighting/shadows/shadow_denoise.glsl"
 #include "/include/lighting/shadows/blocklight_denoise.glsl"
-
-#if BLOCKLIGHT_FILTER_PASS == 1
-// Short-range foliage-only screen-space contact shadow (grass, flowers, crops,
-// vines) folded into 16-W/S Pass 1 so deferred3_h drops 24 SGPR spills -> 0!
-float blocklight_foliage_contact_shadow(
-    vec3 center_view,
-    vec3 view_normal,
-    vec3 view_light_dir,
-    ivec2 full_size,
-    ivec2 full_active,
-    vec2 jitter,
-    float dither
-) {
-    float view_depth = -center_view.z;
-    if (view_depth > 22.0) {
-        return 1.0;
-    }
-    const float max_dist = 1.8;
-    vec3 ray_start = center_view + view_normal * (0.015 + 0.002 * view_depth);
-
-    const int steps = 6;
-    const float inv_steps = 1.0 / float(steps);
-    float px_scale = gbufferProjection[0].x;
-    float py_scale = gbufferProjection[1].y;
-    float px_off = gbufferProjection[2].x;
-    float py_off = gbufferProjection[2].y;
-    float proj_z = gbufferProjection[2].z;
-    float proj_w = gbufferProjection[3].z;
-
-    int dyn_steps = steps + int(frameCounter < -1);
-    for (int i = 0; i < dyn_steps; ++i) {
-        float u = (float(i) + dither) * inv_steps;
-        float frac = u * u;
-        vec3 ray_pos = ray_start + view_light_dir * (frac * max_dist);
-        if (ray_pos.z >= -0.05) {
-            break;
-        }
-        float inv_neg_z = rcp(-ray_pos.z);
-        vec2 ndc = vec2(ray_pos.x * px_scale, ray_pos.y * py_scale) * inv_neg_z - vec2(px_off, py_off);
-        vec2 screen_px = rtgi_raster_position(ndc, full_size, jitter);
-        ivec2 sample_px = ivec2(floor(screen_px));
-        if (!rtgi_in_bounds(sample_px, full_active)) {
-            break;
-        }
-        float depth_sample = texelFetch(depthtex2, sample_px, 0).x;
-        if (depth_sample >= 1.0) {
-            continue;
-        }
-        float sample_z = -proj_w / (depth_sample * 2.0 - 1.0 + proj_z);
-        float ray_depth = -ray_pos.z;
-        float dz = sample_z - ray_pos.z;
-        float z_bias = 0.015 + 0.003 * ray_depth;
-        float step_len = (2.0 * u * inv_steps) * max_dist;
-        float z_thick = clamp(max(0.18 + 0.025 * ray_depth, step_len * 1.1), 0.18, 0.55);
-        if (dz > z_bias && dz < z_thick) {
-            uint tap_mat = uint(round(255.0 * unpack_unorm_2x8(texelFetch(colortex1, sample_px, 0).y).y));
-            if (rtgi_is_foliage(tap_mat)) {
-                float dist_fade = 1.0 - smoothstep(0.70, 1.0, frac);
-                vec2 edge = min(screen_px, vec2(full_active) - screen_px);
-                float edge_fade = smoothstep(0.0, 24.0, min(edge.x, edge.y));
-                return 1.0 - dist_fade * edge_fade;
-            }
-        }
-    }
-    return 1.0;
-}
-#endif
 
 void main() {
     int bank = frameCounter & 1;
@@ -169,10 +95,34 @@ void main() {
         return;
     }
 
+    // Converged zero-variance open lit surfaces AND converged deep solid umbra
+    // skip BEFORE touching shadow_load_guide_raw (60-90 MB away in DRAM!).
+#if BLOCKLIGHT_FILTER_PASS == 1
+    float center_sigma_rel = hist_sigma_rel;
+    float base_sig_thresh = mix(0.03, 0.08, smoothstep(6.0, 14.0, hist_age));
+    bool pen_can_skip = (hist_penumbra <= 1e-3)
+        || (hist_age >= 8.0 && (center_sigma_rel < 0.025 || center_sigma_abs < 0.0005));
+    if (pen_can_skip && hist_age >= 5.0
+        && (center_sigma_rel < base_sig_thresh || center_sigma_abs < 0.001)) {
+        bl_store_spatial_a(texel, full_size, prev_bank, center_rad, center_sigma_abs);
+        return;
+    }
+#else
+    float center_sigma_rel = center_sigma_abs * rcp(scale_y_init);
+    float base_sig_thresh = max(mix(0.03, 0.08, smoothstep(6.0, 14.0, hist_age)), 0.05);
+    float flat_sig_thresh = (hist_penumbra <= 1e-3 && hist_age >= 8.0) ? 0.12 : base_sig_thresh;
+    bool pen_can_skip = (hist_penumbra <= 1e-3)
+        || (hist_age >= 8.0 && (center_sigma_rel < 0.025 || center_sigma_abs < 0.0005));
+    if (pen_can_skip && hist_age >= 5.0
+        && (center_sigma_rel < flat_sig_thresh || center_sigma_abs < 0.001)) {
+        bl_store_output_raw(texel, full_size, prev_bank, uvec2(raw_a.x, raw_a.y & 0xFFFFu));
+        return;
+    }
+#endif
+
     uint center_g = shadow_load_guide_raw(texel, full_size, bank);
     float center_z, center_nc;
     sigma_unpack_guide(center_g, center_z, center_nc);
-    float center_sigma_rel = center_sigma_abs * rcp(scale_y_init);
 
     float pixel_footprint = max(
         center_z * 2.0 * abs(gbufferProjectionInverse[1].y) / float(max(full_active.y, 1)),
@@ -180,26 +130,23 @@ void main() {
     );
     float penumbra_px = hist_penumbra * rcp(pixel_footprint);
 
-    // Converged zero-variance open lit surfaces skip spatial filtering cleanly.
-    float sig_thresh = mix(0.03, 0.08, smoothstep(6.0, 14.0, hist_age));
+    float sig_thresh = base_sig_thresh;
 #if BLOCKLIGHT_FILTER_PASS == 2
-    sig_thresh = max(sig_thresh, 0.05);
+    sig_thresh = (penumbra_px < 0.85 && hist_age >= 8.0) ? 0.12 : base_sig_thresh;
 #endif
+    bool pen_needs_filter = penumbra_px >= 0.85
+        && (hist_age < 8.0 || (center_sigma_rel >= 0.025 && center_sigma_abs >= 0.0005));
     bool needs_filter = center_z > 0.0
-        && ((center_sigma_rel >= sig_thresh && center_sigma_abs >= 0.001) || penumbra_px >= 0.85 || hist_age < 5.0);
+        && ((center_sigma_rel >= sig_thresh && center_sigma_abs >= 0.001) || pen_needs_filter || hist_age < 5.0);
 
-#if BLOCKLIGHT_FILTER_PASS == 1
-    bool fol_hint = ((hist_s1.x >> 26u) & 1u) != 0u && center_z > 0.0 && center_z < 22.0;
-    if (!needs_filter && !fol_hint) {
-        bl_store_spatial_a(texel, full_size, prev_bank, center_rad, center_sigma_abs);
-        return;
-    }
-#else
     if (!needs_filter) {
+#if BLOCKLIGHT_FILTER_PASS == 1
+        bl_store_spatial_a(texel, full_size, prev_bank, center_rad, center_sigma_abs);
+#else
         bl_store_output_raw(texel, full_size, prev_bank, uvec2(raw_a.x, raw_a.y & 0xFFFFu));
+#endif
         return;
     }
-#endif
 
     vec2 jitter = rtgi_raster_jitter(taa_offset, full_size);
     vec3 center_normal = decode_unit_vector(unpack_unorm_2x8(center_nc));
@@ -208,20 +155,6 @@ void main() {
         texel, full_size, jitter, center_z, gbufferProjectionInverse
     );
     vec3 view_dom_light = mat3(gbufferModelView) * decode_unit_vector(unpackUnorm2x16(hist_s1.y));
-
-#if BLOCKLIGHT_FILTER_PASS == 1
-    float fol_vis = 1.0;
-    if (fol_hint) {
-        fol_vis = blocklight_foliage_contact_shadow(
-            center_view, center_normal_view, view_dom_light, full_size, full_active, jitter,
-            sample_stbn(texel, frameCounter).r
-        );
-    }
-    if (!needs_filter) {
-        bl_store_spatial_a(texel, full_size, prev_bank, center_rad * fol_vis, center_sigma_abs);
-        return;
-    }
-#endif
 
     float young_edge_w = (1.0 - smoothstep(1.0, 4.0, hist_age))
         * smoothstep(0.06, 0.25, center_sigma_rel);
@@ -239,22 +172,27 @@ void main() {
     const float phi_luma = 2.4;
 #endif
 
-    vec4 axes = sigma_project_tangent_ellipse(
-        center_view,
-        center_normal_view,
-        view_dom_light,
-        hist_penumbra,
-        pixel_footprint,
-        full_active,
-        gbufferProjection,
-        pass_scale,
-        min_axis_px,
-        max_axis_px
-    );
-    vec2 axis_major = axes.xy;
-    vec2 axis_minor = axes.zw;
+    bool flat_cross_only = (penumbra_px < 0.85 && hist_age >= 6.0);
+    vec2 axis_major = vec2(1.0, 0.0);
+    vec2 axis_minor = vec2(0.0, 1.0);
+    if (!flat_cross_only) {
+        vec4 axes = sigma_project_tangent_ellipse(
+            center_view,
+            center_normal_view,
+            view_dom_light,
+            hist_penumbra,
+            pixel_footprint,
+            full_active,
+            gbufferProjection,
+            pass_scale,
+            min_axis_px,
+            max_axis_px
+        );
+        axis_major = axes.xy;
+        axis_minor = axes.zw;
+    }
 
-    float max_step_px = max(length(axis_major), length(axis_minor));
+    float max_step_px = flat_cross_only ? 1.0 : max(length(axis_major), length(axis_minor));
     float plane_tol = max(0.03, 1.75 * pixel_footprint * max_step_px);
     float neg_inv_plane_tol_l2 = -1.44269504 * rcp(plane_tol);
     float penumbra_blur_w = max(smoothstep(1.2, 5.5, penumbra_px), 0.75 * noise_blur_w);
@@ -272,24 +210,39 @@ void main() {
     float center_ray_dot_n = center_view_dot_n * rcp(center_z);
 
     float cvar = center_sigma_abs * center_sigma_abs;
-    vec3 rad_sum = 0.25 * center_rad;
-    float var_sum = (0.25 * 0.25) * cvar;
-    float var_w_sum = 0.25 * cvar;
-    float w_sum = 0.25;
-
 #if BLOCKLIGHT_FILTER_PASS == 1
     const float sym_floor = 0.08;
+    // Converged flat unoccluded pixels (no penumbra, age >= 6) only need a
+    // 5-tap 1px cross (2 pairs), while all soft penumbras & young edges run
+    // the full 9-tap (4 pairs) anisotropic ellipse.
+    float center_w = flat_cross_only ? 0.33333333 : 0.25;
+    int pair_n = (flat_cross_only ? 2 : 4) + int(frameCounter < -1);
 #else
+    // Pass 1 already applied a 9-tap (3x3) wide elliptical kernel; Pass 2 refines
+    // along the exact major & minor tangent axes with a 5-tap symmetric cross
+    // (2 opposite pairs = 2x fewer DRAM reads while preserving crease protection).
     const float sym_floor = 0.20;
+    const float center_w = 0.33333333;
+    int pair_n = 2 + int(frameCounter < -1);
 #endif
+    vec3 rad_sum = center_w * center_rad;
+    float var_sum = (center_w * center_w) * cvar;
+    float var_w_sum = center_w * cvar;
+    float w_sum = center_w;
 
-    // Process the 4 opposite elliptical pairs so unpaired taps perpendicular to
+    // Process opposite elliptical pairs so unpaired taps perpendicular to
     // a 90-degree inner corner do not pull bright direct light into the crease.
-    int pair_n = 4 + int(frameCounter < -1);
     for (int p = 0; p < pair_n; ++p) {
-        int dx = (p == 0) ? -1 : ((p == 1) ? 0 : ((p == 2) ? 1 : -1));
-        int dy = (p == 3) ? 0 : -1;
-        float k = (p == 1 || p == 3) ? 0.125 : 0.0625;
+#if BLOCKLIGHT_FILTER_PASS == 1
+        // Order cardinal pairs first (p=0,1) so pair_n=2 gives the exact 5-tap cross.
+        int dx = (p == 0) ? 0 : ((p == 1 || p == 2) ? -1 : 1);
+        int dy = (p == 1) ? 0 : -1;
+        float k = flat_cross_only ? 0.16666667 : ((p < 2) ? 0.125 : 0.0625);
+#else
+        int dx = (p == 0) ? 0 : -1;
+        int dy = (p == 0) ? -1 : 0;
+        const float k = 0.16666667;
+#endif
 
         ivec2 off_a = ivec2(round(float(dx) * axis_major + float(dy) * axis_minor));
         if (off_a == ivec2(0)) {
@@ -375,7 +328,7 @@ void main() {
     float out_var = mix(var_sum * (inv_w * inv_w), var_w_sum * inv_w, 0.35);
 
 #if BLOCKLIGHT_FILTER_PASS == 1
-    bl_store_spatial_a(texel, full_size, prev_bank, out_rad * fol_vis, sqrt(max0(out_var)));
+    bl_store_spatial_a(texel, full_size, prev_bank, out_rad, sqrt(max0(out_var)));
 #else
     bl_store_output(texel, full_size, prev_bank, out_rad);
 #endif

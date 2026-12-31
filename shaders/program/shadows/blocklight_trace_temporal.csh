@@ -77,6 +77,15 @@ uniform vec2 taa_offset;
 shared vec4 tile_raw[4][8]; // rgb: raw_di, a: 0 = invalid, 1 = static world, 2 = entity-occluded world
 shared vec2 tile_aux[4][8]; // x: penumbra_world, y: raw_luma
 
+#if (defined RTGI_RESTIR_GI || defined RTGI_WORLD_CACHE) && GI_DEBUG != GI_DEBUG_EMITTER
+#define BLOCKLIGHT_USE_4SLOT_DI
+#endif
+
+uvec4 load_spatial_di_u4_off(ivec2 tap, int stride_x, uint bank_off, uint buf_len) {
+    uint idx = bank_off + uint(tap.y) * uint(stride_x) + uint(tap.x);
+    return idx < buf_len ? di_reservoirs[idx] : uvec4(0u);
+}
+
 uvec2 load_spatial_di_zw_off(ivec2 tap, int stride_x, uint bank_off, uint buf_len) {
     uint idx = bank_off + uint(tap.y) * uint(stride_x) + uint(tap.x);
     return idx < buf_len ? di_reservoirs[idx].zw : uvec2(0u);
@@ -90,6 +99,74 @@ uint load_spatial_di_key_off(ivec2 tap, int stride_x, uint bank_off, uint buf_le
 uvec4 load_rtgi_guide(ivec2 tap, bool even) {
     return even ? texelFetch(rtgi_guide_even_sampler, tap, 0)
                 : texelFetch(rtgi_guide_odd_sampler, tap, 0);
+}
+
+// Short-range foliage-only screen-space contact shadow (grass, flowers, crops,
+// vines) run AFTER the emitter loop and BEFORE 3x3 LDS + temporal accumulation
+// using already-bound depthtex1 + colortex1 (0 extra descriptors, 0 SGPR spills,
+// and 100% temporally accumulated + SIGMA-denoised so grass blades never cast
+// raw 1-SPP black speckles!).
+float blocklight_foliage_contact_shadow(
+    vec3 center_view,
+    vec3 view_normal,
+    vec3 view_light_dir,
+    ivec2 full_size,
+    ivec2 full_active,
+    vec2 jitter,
+    float dither
+) {
+    float view_depth = -center_view.z;
+    if (view_depth > 22.0) {
+        return 1.0;
+    }
+    const float max_dist = 1.8;
+    vec3 ray_start = center_view + view_normal * (0.015 + 0.002 * view_depth);
+
+    const int steps = 6;
+    const float inv_steps = 1.0 / float(steps);
+    vec2 half_res_px = vec2(full_size) * (0.5 * taau_render_scale);
+    vec2 p_scale = vec2(gbufferProjection[0].x, gbufferProjection[1].y) * half_res_px;
+    vec2 p_bias = (vec2(1.0) - vec2(gbufferProjection[2].x, gbufferProjection[2].y)) * half_res_px + jitter;
+    float proj_z = gbufferProjection[2].z;
+    float proj_w = gbufferProjection[3].z;
+
+    float vis = 1.0;
+    int dyn_steps = steps + int(frameCounter < -1);
+    for (int i = 0; i < dyn_steps; ++i) {
+        float u = (float(i) + dither) * inv_steps;
+        float frac = u * u;
+        vec3 ray_pos = ray_start + view_light_dir * (frac * max_dist);
+        if (ray_pos.z >= -0.05) {
+            break;
+        }
+        float inv_neg_z = rcp(-ray_pos.z);
+        vec2 screen_px = ray_pos.xy * p_scale * inv_neg_z + p_bias;
+        ivec2 sample_px = ivec2(floor(screen_px));
+        if (!rtgi_in_bounds(sample_px, full_active)) {
+            break;
+        }
+        float depth_sample = texelFetch(depthtex1, sample_px, 0).x;
+        if (depth_sample >= 1.0) {
+            continue;
+        }
+        float sample_z = -proj_w / (depth_sample * 2.0 - 1.0 + proj_z);
+        float ray_depth = -ray_pos.z;
+        float dz = sample_z - ray_pos.z;
+        float z_bias = 0.015 + 0.003 * ray_depth;
+        float step_len = (2.0 * u * inv_steps) * max_dist;
+        float z_thick = clamp(max(0.18 + 0.025 * ray_depth, step_len * 1.1), 0.18, 0.55);
+        if (dz > z_bias && dz < z_thick) {
+            uint tap_mat = uint(round(255.0 * unpack_unorm_2x8(texelFetch(colortex1, sample_px, 0).y).y));
+            if (rtgi_is_foliage(tap_mat)) {
+                float dist_fade = 1.0 - smoothstep(0.70, 1.0, frac);
+                vec2 edge = min(screen_px, vec2(full_active) - screen_px);
+                float edge_fade = smoothstep(0.0, 24.0, min(edge.x, edge.y));
+                vis = 1.0 - dist_fade * edge_fade;
+                break;
+            }
+        }
+    }
+    return vis;
 }
 
 BlocklightHistorySample gather_blocklight_history(
@@ -275,6 +352,32 @@ void main() {
     bool has_entities = entity_grid_has_triangles();
 #endif
 
+    // Wave32-aligned 4-frame open-floor static voxel DDA skip: when camera is
+    // stationary and previous frame is valid, 3 out of 4 Wave32 tiles reuse
+    // proven static-clear visibility on converged open surfaces (1px 3x3 guard
+    // band around every shadow edge; every tile re-verifies every 4th frame;
+    // entity visibility ALWAYS traces every single frame!).
+    bool static_skip_wave = false;
+    if (!world_age_changed) {
+        vec3 disp0 = camera_delta();
+        bool cam_static0 = dot(disp0, disp0) < 1e-8
+            && max_of(abs(gbufferModelView[0].xyz - gbufferPreviousModelView[0].xyz)) < 1e-5
+            && max_of(abs(gbufferModelView[1].xyz - gbufferPreviousModelView[1].xyz)) < 1e-5
+            && max_of(abs(gbufferModelView[2].xyz - gbufferPreviousModelView[2].xyz)) < 1e-5;
+        if (cam_static0) {
+            int pb = 1 - bank;
+            uvec4 pf = texelFetch(rtgi_frame_state_sampler, ivec2(0, pb), 0);
+            uvec4 pdi = texelFetch(rtgi_frame_state_sampler, ivec2(3, pb), 0);
+            uvec4 pfl = texelFetch(rtgi_frame_state_sampler, ivec2(1, pb), 0);
+            bool prev_ok0 = pf.y == rtgi_frame_tag
+                && rtgi_previous_frame(pf.x, uint(frameCounter))
+                && pdi.x == pf.x && pdi.y == rtgi_frame_tag
+                && pfl == uvec4(full_size, full_active);
+            uint wg_phase = (gl_WorkGroupID.x & 1u) | ((gl_WorkGroupID.y & 1u) << 1u);
+            static_skip_wave = prev_ok0 && (wg_phase != (uint(frameCounter) & 3u));
+        }
+    }
+
     f16vec3 raw_di = f16vec3(0.0);
     float penumbra_world = 0.0;
     float linear_z = 0.0;
@@ -283,6 +386,7 @@ void main() {
     bool is_world_px = false;
     bool any_ent_hit = false;
     bool fol_hint = false;
+    bool my_static_clear = false;
 
     if (in_active) {
         RtgiOpaqueDepth surface = rtgi_opaque_depth(texel);
@@ -308,8 +412,8 @@ void main() {
 
             vec4 gbuf0 = texelFetch(colortex1, texel, 0);
             float normal_code = gbuf0.z;
-            flat_n16 = f16vec3(decode_unit_vector(unpack_unorm_2x8(normal_code)));
-            vec3 flat_normal = vec3(flat_n16);
+            vec3 flat_normal = decode_unit_vector(unpack_unorm_2x8(normal_code));
+            flat_n16 = f16vec3(flat_normal);
             uint material_mask = uint(round(255.0 * unpack_unorm_2x8(gbuf0.y).y));
             bool two_sided = rtgi_is_foliage(material_mask);
 
@@ -337,7 +441,6 @@ void main() {
                     ? load_spatial_di_key_off(base + ivec2(1, 1), target_res.x, spatial_bank_off, di_buf_len) : 0u;
 
                 if (((r0x | r1x | r2x | r3x) >> 31u) != 0u) {
-                    uint stbn_p = packUnorm4x8(vec4(sample_stbn(texel, frameCounter).rgb, 0.0));
                     vec3 view_normal = mat3(gbufferModelView) * flat_normal;
                     float footprint = rtgi_view_footprint(-position_view.z, grid.gi_active, gbufferProjection);
                     float grazing = max(abs(dot(view_normal, normalize(position_view))), 0.02);
@@ -351,20 +454,36 @@ void main() {
 
                     uvec4 cells = uvec4(0u);
                     int cell_cnt = 0;
-                    float lit_w = 0.0;
-                    float dropped_w = 0.0;
-                    float restir_lum_sum = 0.0;
-                    int geom_hits = 0;
+                    bool any_em_changed = false;
+                    bool has_many_emitters = false;
+#ifdef BLOCKLIGHT_USE_4SLOT_DI
+                    float many_y_sum = 0.0;
+                    float many_y_w = 0.0;
+#else
+                    uint bi_valid_mask = 0u;
+#endif
 
                     int bi_n = 4 + int(frameCounter < -1);
                     for (int k = 0; k < bi_n; ++k) {
-                        ivec2 off = ivec2(k & 1, k >> 1);
-                        ivec2 tap = base + off;
-                        float bw = rtgi_bilinear_weight(off, frac);
-                        if (bw <= 0.0 || !rtgi_in_bounds(tap, grid.gi_active)) {
+                        uint rk = (k == 0) ? r0x : ((k == 1) ? r1x : ((k == 2) ? r2x : r3x));
+                        if ((rk >> 31u) == 0u) {
                             continue;
                         }
+                        ivec2 off = ivec2(k & 1, k >> 1);
+                        ivec2 tap = base + off;
+                        if (!rtgi_in_bounds(tap, grid.gi_active)) {
+                            continue;
+                        }
+                        float bw = rtgi_bilinear_weight(off, frac);
+#ifndef BLOCKLIGHT_USE_4SLOT_DI
+                        if (bw <= 0.0) {
+                            continue;
+                        }
+#endif
                         uvec4 g = load_rtgi_guide(tap, even);
+                        if ((g.w & rtgi_guide_emitter_changed) != 0u) {
+                            any_em_changed = true;
+                        }
                         float tap_d = uintBitsToFloat(g.y);
                         if (!rtgi_guide_matches(g, material_mask) || !(tap_d > 0.0)) {
                             continue;
@@ -379,24 +498,54 @@ void main() {
                         float gw = two_sided
                             ? rtgi_foliage_weight(tap_view - position_view, view_normal, tap_n, material_mask, 0.75)
                             : rtgi_geometry_weight(tap_view - position_view, view_normal, tap_n, footprint, max_chord);
-                        if (gw > 0.35) {
-                            ++geom_hits;
+#ifdef BLOCKLIGHT_USE_4SLOT_DI
+                        // Never skip (odd, odd) pixels where frac == (0, 0) and
+                        // bw == 0 for 3 of 4 corners: unite ALL coplanar 2x2 taps
+                        // so every pixel parity sees identical emitter coverage!
+                        if (gw <= 0.25 && (bw * gw) <= 1e-4) {
+                            continue;
                         }
+                        float wy = max(bw, 0.20) * gw;
+                        // Unpack 4-slot coplanar emitter list + smooth avg_restir_y
+                        // built by deferred1_d across 12 rotated half-res neighbors!
+                        uvec4 t_keys;
+                        bool t_many;
+                        float t_ay;
+                        bl_unpack_4slot_di(
+                            load_spatial_di_u4_off(tap, target_res.x, spatial_bank_off, di_buf_len),
+                            t_keys, t_many, t_ay
+                        );
+                        if (t_many) {
+                            has_many_emitters = true;
+                        }
+                        if (t_ay > 0.0) {
+                            many_y_sum += wy * t_ay;
+                            many_y_w += wy;
+                        }
+                        for (int j = 0; j < 4; ++j) {
+                            uint ck = (j == 0) ? t_keys.x : ((j == 1) ? t_keys.y : ((j == 2) ? t_keys.z : t_keys.w));
+                            if ((ck >> 31u) == 0u) {
+                                break;
+                            }
+                            if (ck != cells.x && ck != cells.y && ck != cells.z && ck != cells.w) {
+                                if (cell_cnt == 0) { cells.x = ck; cell_cnt = 1; }
+                                else if (cell_cnt == 1) { cells.y = ck; cell_cnt = 2; }
+                                else if (cell_cnt == 2) { cells.z = ck; cell_cnt = 3; }
+                                else if (cell_cnt == 3) { cells.w = ck; cell_cnt = 4; }
+                                else {
+                                    has_many_emitters = true;
+                                    // deferred1_d sorts brightest-first: protect
+                                    // neighbor top-2 dominant emitters over weak slot 3.
+                                    if (j <= 1) { cells.w = ck; }
+                                }
+                            }
+                        }
+#else
                         float w = bw * gw;
                         if (w <= 1e-4) {
                             continue;
                         }
-
-                        uint rk = (k == 0) ? r0x : ((k == 1) ? r1x : ((k == 2) ? r2x : r3x));
-                        if ((rk >> 31u) == 0u) {
-                            continue;
-                        }
-                        uvec2 rp_zw = load_spatial_di_zw_off(tap, target_res.x, spatial_bank_off, di_buf_len);
-                        lit_w += w;
-                        float r_lum = uintBitsToFloat(rp_zw.x) * uintBitsToFloat(rp_zw.y);
-                        if (rtgi_finite(vec4(r_lum, 0.0, 0.0, 0.0)) && r_lum > 0.0) {
-                            restir_lum_sum += w * r_lum;
-                        }
+                        bi_valid_mask |= (1u << uint(k));
                         uint ck = (rk & 0x0FFFFFFFu) | (1u << 31u);
                         if (ck != cells.x && ck != cells.y && ck != cells.z && ck != cells.w) {
                             if (cell_cnt == 0) {
@@ -412,17 +561,16 @@ void main() {
                                 cells.w = ck;
                                 cell_cnt = 4;
                             } else {
-                                dropped_w += w;
+                                has_many_emitters = true;
                             }
                         }
+#endif
                     }
 
-                    // Probe 4 cardinal half-res neighbors when lighting is visible
-                    // (> 0.015 luma) to both catch weak 2nd-4th emitters AND
-                    // detect 5+ emitter clusters (lava lakes / glowstone walls).
-                    float avg_restir_y = (lit_w > 1e-4) ? (restir_lum_sum * rcp(lit_w)) : 0.0;
-                    bool has_many_emitters = dropped_w > 0.0;
-                    if (cell_cnt > 0 && avg_restir_y > 0.015) {
+#ifndef BLOCKLIGHT_USE_4SLOT_DI
+                    // Probe 4 cardinal half-res neighbors to catch weak 2nd-4th
+                    // emitters AND detect 5+ emitter clusters (lava lakes / walls).
+                    if (cell_cnt > 0) {
                         int ex_n = 4 + int(frameCounter < -1);
                         for (int e = 0; e < ex_n; ++e) {
                             ivec2 eoff;
@@ -474,7 +622,9 @@ void main() {
                                 }
                             }
                         }
-                    } else if (cell_cnt == 0 && geom_hits == 0) {
+                    } else
+#endif
+                    if (cell_cnt == 0) {
                         // 3x3 coplanar fallback for 1-pixel silhouette edges.
                         ivec2 center_cell = rtgi_cell(texel, grid);
                         float best_score = 0.0;
@@ -516,8 +666,23 @@ void main() {
                             float score = gw * rcp(1.0 + dot(dp, dp));
                             if (score > best_score) {
                                 best_score = score;
+#ifdef BLOCKLIGHT_USE_4SLOT_DI
+                                uvec4 f_keys;
+                                bool f_many;
+                                float f_ay;
+                                bl_unpack_4slot_di(
+                                    load_spatial_di_u4_off(tap, target_res.x, spatial_bank_off, di_buf_len),
+                                    f_keys, f_many, f_ay
+                                );
+                                cells = f_keys;
+                                cell_cnt = int((f_keys.x >> 31u) + (f_keys.y >> 31u) + (f_keys.z >> 31u) + (f_keys.w >> 31u));
+                                has_many_emitters = f_many;
+                                many_y_sum = f_ay;
+                                many_y_w = (f_ay > 0.0) ? 1.0 : 0.0;
+#else
                                 cells.x = (rk & 0x0FFFFFFFu) | (1u << 31u);
                                 cell_cnt = 1;
+#endif
                             }
                         }
                     }
@@ -545,8 +710,48 @@ void main() {
                             cells.x = min(a, b); cells.y = max(a, b);
                         }
 
-                        f16 many_restir_y = f16((has_many_emitters && lit_w > 1e-4) ? min(avg_restir_y, 65000.0) : 0.0);
-                        vec3 origin = rtgi_receiver_origin(voxel_sampler, voxel_pos, flat_normal, material_mask);
+                        // 5+ emitter cluster energy oracle: smooth multi-tap average
+                        // from deferred1_d when 4-slot DI is active.
+                        float avg_restir_y = 0.0;
+#ifdef BLOCKLIGHT_USE_4SLOT_DI
+                        if (has_many_emitters && many_y_w > 1e-4) {
+                            avg_restir_y = many_y_sum * rcp(many_y_w);
+                        }
+#else
+                        if (has_many_emitters && bi_valid_mask != 0u) {
+                            float mw = 0.0;
+                            float msum = 0.0;
+                            for (int k = 0; k < 4; ++k) {
+                                if ((bi_valid_mask & (1u << uint(k))) == 0u) {
+                                    continue;
+                                }
+                                ivec2 off = ivec2(k & 1, k >> 1);
+                                float bw = rtgi_bilinear_weight(off, frac);
+                                uvec2 zw = load_spatial_di_zw_off(base + off, target_res.x, spatial_bank_off, di_buf_len);
+                                float rl = uintBitsToFloat(zw.x) * uintBitsToFloat(zw.y);
+                                if (rtgi_finite(vec4(rl, 0.0, 0.0, 0.0)) && rl > 0.0) {
+                                    msum += bw * rl;
+                                    mw += bw;
+                                }
+                            }
+                            avg_restir_y = (mw > 1e-4) ? (msum * rcp(mw)) : 0.0;
+                        }
+#endif
+                        uint stbn_p = packUnorm4x8(vec4(sample_stbn(texel, frameCounter).rgb, 0.0));
+                        f16 many_restir_y = f16(has_many_emitters ? min(avg_restir_y, 65000.0) : 0.0);
+                        bool skip_static_dda = false;
+                        if (static_skip_wave && !any_em_changed) {
+                            uint prev_st = bl_load_history_stats(texel, full_size, 1 - bank);
+                            // Bits 24 (valid) + 27 (all_static_clear) == 9u, age >= 8.0,
+                            // AND zero accumulated penumbra (never skip inside soft shadows!).
+                            skip_static_dda = ((prev_st & (9u << 24u)) == (9u << 24u))
+                                && (((prev_st >> 8u) & 255u) >= 80u)
+                                && (((prev_st >> 16u) & 255u) == 0u);
+                        }
+                        my_static_clear = !any_em_changed;
+                        vec4 origin_air = rtgi_receiver_origin_air(voxel_sampler, voxel_pos, flat_normal, material_mask);
+                        vec3 origin = origin_air.xyz;
+                        bool start_is_air = origin_air.w > 0.5;
                         // Pack scalar loop accumulators into f16vec4 (2 VGPRs instead of 4):
                         //   x: accum_pen_w, y: accum_pen_luma_w, z: exact_unocc_y, w: fol_lit_y
                         f16vec4 acc_s = f16vec4(0.0);
@@ -565,11 +770,17 @@ void main() {
                             if (!is_inside_voxel_grid(em_cell)) {
                                 continue;
                             }
-                            uint em_payload = texelFetch(voxel_sampler, em_cell, 0).r;
+                            uint em_payload = 0u;
 #ifdef HAS_SUBGROUP
-                            if (subgroupAllEqual(ck)) {
+                            bool wave_same_ck = subgroupAllEqual(ck);
+                            if (!wave_same_ck || subgroupElect()) {
+                                em_payload = texelFetch(voxel_sampler, em_cell, 0).r;
+                            }
+                            if (wave_same_ck) {
                                 em_payload = subgroupBroadcastFirst(em_payload);
                             }
+#else
+                            em_payload = texelFetch(voxel_sampler, em_cell, 0).r;
 #endif
                             if (!emitter_index_member(em_payload)) {
                                 continue;
@@ -581,7 +792,21 @@ void main() {
                             // emitter surface (fixes flush floor/wall glowstone &
                             // lava surfaces whose box_center sits behind the plane!).
                             vec3 rel_em = origin - vec3(em_cell);
-                            vec3 sides = emitter_exposed_sides(voxel_sampler, em_cell, block_id, em_box, origin);
+                            vec3 sides = emitter_facing_sides(em_box, rel_em);
+#ifdef HAS_SUBGROUP
+                            uint oct_bits = (sides.x > 0.0 ? 1u : (sides.x < 0.0 ? 2u : 0u))
+                                | ((sides.y > 0.0 ? 1u : (sides.y < 0.0 ? 2u : 0u)) << 2u)
+                                | ((sides.z > 0.0 ? 1u : (sides.z < 0.0 ? 2u : 0u)) << 4u);
+                            bool wave_same_em = wave_same_ck && subgroupAllEqual(oct_bits);
+                            if (!wave_same_em || subgroupElect()) {
+                                sides = emitter_exposed_sides_from_facing(voxel_sampler, em_cell, block_id, em_box, sides);
+                            }
+                            if (wave_same_em) {
+                                sides = subgroupBroadcastFirst(sides);
+                            }
+#else
+                            sides = emitter_exposed_sides_from_facing(voxel_sampler, em_cell, block_id, em_box, sides);
+#endif
                             vec3 fweights = emitter_face_weights(em_box, sides, rel_em);
                             float proj_area = dot(fweights, vec3(1.0));
                             if (proj_area <= 0.0) {
@@ -651,20 +876,22 @@ void main() {
                             vec3 ray_dir = delta_ray * rcp(ray_dist);
 
                             // Unified single-ray visibility:
-                            //   1) Static voxel DDA (early-exits on walls!)
-                            //   2) Entity + animated block-entity triangles (4x4x4 brick-skipped,
-                            //      18-bit 6x6x6 slab mask, skipped on static-occluded rays!)
+                            //   1) Static voxel DDA (skipped 3/4 frames on proven open floors!)
+                            //   2) Entity + animated block-entity triangles (ALWAYS every frame!)
                             //   3) Short-range foliage-only contact shadow (folded into deferred3_i)
                             float vox_end = min(max(ray_dist - 0.03, 0.01), rt_primary_max_distance);
 #if defined BLOCK_ENTITY_SHADOWS && defined BLOCKLIGHT_ENTITY_SHADOWS
-                            vec4 vvis = trace_blocklight_voxel_vis(
-                                voxel_sampler, origin, ray_dir, vox_end, em_cell, true
+                            vec4 vvis = skip_static_dda ? vec4(1.0, 1.0, 1.0, -1.0) : trace_blocklight_voxel_vis(
+                                voxel_sampler, origin, ray_dir, vox_end, em_cell, true, start_is_air
                             );
 #else
-                            vec4 vvis = trace_blocklight_voxel_vis(
-                                voxel_sampler, origin, ray_dir, vox_end, em_cell, false
+                            vec4 vvis = skip_static_dda ? vec4(1.0, 1.0, 1.0, -1.0) : trace_blocklight_voxel_vis(
+                                voxel_sampler, origin, ray_dir, vox_end, em_cell, false, start_is_air
                             );
 #endif
+                            if (!skip_static_dda && (vvis.w >= 0.0 || any(lessThan(vvis.rgb, vec3(0.999))))) {
+                                my_static_clear = false;
+                            }
                             f16vec3 vis_trans = f16vec3(vvis.rgb);
                             float blocker_dist = vvis.w;
                             bool hit_ent = false;
@@ -722,7 +949,11 @@ void main() {
                             raw_di_f *= cluster_scale;
                         }
 
-                        if (float(acc_s.y) > 1e-5) {
+                        // Only assign a shadow penumbra ellipse when blocked light is
+                        // a meaningful share (>= 5%) of total direct emitter energy;
+                        // avoids a tiny wall-blocked distant lamp giving a brightly lit
+                        // floor a 35px blur ellipse or suppressing nearby foliage SSCS.
+                        if (float(acc_s.y) > max(1e-5, 0.05 * float(acc_s.z))) {
                             float inv_al = rcp(float(acc_s.y));
                             penumbra_world = float(acc_s.x) * inv_al;
                             vec3 adir = vec3(accum_dir_w);
@@ -730,7 +961,7 @@ void main() {
                             if (dlen > 1e-5) {
                                 dom_dir_p = packUnorm2x16(encode_unit_vector(adir * rcp(dlen)));
                             }
-                        } else if (float(acc_s.w) > 0.012) {
+                        } else if (float(acc_s.w) > 0.012 && linear_z < 22.0) {
                             dom_dir_p = fol_dir_p;
                             fol_hint = true;
                         }
@@ -746,9 +977,39 @@ void main() {
         }
     }
 
+    // Apply short-range foliage-only contact shadows AFTER the emitter loop
+    // (disjoint VGPR live range!) and BEFORE 3x3 LDS + 20-frame temporal
+    // accumulation + 2-pass SIGMA denoising -> zero 1-SPP black speckles!
+    if (fol_hint) {
+        vec2 fol_jitter = rtgi_raster_jitter(taa_offset, full_size);
+        vec2 fol_ndc = rtgi_raster_ndc(vec2(texel) + 0.5, full_size, fol_jitter);
+        vec2 fol_inv_p = vec2(rcp(gbufferProjection[0].x), rcp(gbufferProjection[1].y));
+        vec3 fol_view = vec3(
+            (fol_ndc.x + gbufferProjection[2].x) * fol_inv_p.x,
+            (fol_ndc.y + gbufferProjection[2].y) * fol_inv_p.y,
+            -1.0
+        ) * linear_z;
+        mat3 mv3 = mat3(gbufferModelView);
+        vec3 fol_vn = mv3 * vec3(flat_n16);
+        vec3 fol_vl = mv3 * decode_unit_vector(unpackUnorm2x16(dom_dir_p));
+        float fol_vis = blocklight_foliage_contact_shadow(
+            fol_view, fol_vn, fol_vl, full_size, full_active, fol_jitter,
+            sample_stbn(texel, frameCounter).r
+        );
+        if (fol_vis < 0.999) {
+            raw_di *= f16(fol_vis);
+            penumbra_world = max(penumbra_world, 0.09);
+            my_static_clear = false;
+        }
+        fol_hint = false;
+    }
+
     vec3 raw_di_out = vec3(raw_di);
     float raw_luma_init = sigma_luma(raw_di_out);
-    float tile_flag = is_world_px ? (any_ent_hit ? 2.0 : 1.0) : 0.0;
+    // Tile flag encoding: 0=invalid, 1=!clear+!ent, 2=clear+!ent, 3=!clear+ent, 4=clear+ent.
+    float tile_flag = is_world_px
+        ? (1.0 + (my_static_clear ? 1.0 : 0.0) + (any_ent_hit ? 2.0 : 0.0))
+        : 0.0;
     tile_raw[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = vec4(raw_di_out, tile_flag);
     tile_aux[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = vec2(penumbra_world, raw_luma_init);
     barrier();
@@ -761,7 +1022,8 @@ void main() {
     vec4 center_raw = tile_raw[local_id.y][local_id.x];
     if (center_raw.a < 0.5) {
         bl_store_history(
-            texel, full_size, bank, vec3(0.0), 0.0, 0.0, 0.0, 0.0, vec3(0.0, 1.0, 0.0), false, false, false
+            texel, full_size, bank, vec3(0.0), 0.0, 0.0, 0.0, 0.0, vec3(0.0, 1.0, 0.0),
+            false, false, false, false
         );
         return;
     }
@@ -796,30 +1058,32 @@ void main() {
     float pen_sum = 0.0;
     float pen_max = pen_c;
     float n_count = 0.0;
-    bool cur_ent_zone = (center_raw.a > 1.5);
+    bool cur_ent_zone = (center_raw.a > 2.5);
+    bool nb_all_static_clear = my_static_clear;
 
-    int nb_n = 9 + int(frameCounter < -1);
-    for (int ni = 0; ni < nb_n; ++ni) {
-        int dx = (ni % 3) - 1;
-        int dy = (ni / 3) - 1;
-        int px = local_id.x + dx;
-        int py = local_id.y + dy;
-        if (px < 0 || px > 7 || py < 0 || py > 3) {
-            continue;
-        }
-        vec4 s = tile_raw[py][px];
-        if (s.a > 0.5) {
-            m1_rgb += s.rgb;
-            m2_rgb += s.rgb * s.rgb;
-            vec2 a = tile_aux[py][px];
-            m1_l += a.y;
-            m2_l += a.y * a.y;
-            pen_sum += a.x;
-            pen_max = max(pen_max, a.x);
-            if (s.a > 1.5) {
-                cur_ent_zone = true;
+    int y0 = max(local_id.y - 1, 0);
+    int y1 = min(local_id.y + 1, 3);
+    int x0 = max(local_id.x - 1, 0);
+    int x1 = min(local_id.x + 1, 7);
+    for (int py = y0; py <= y1; ++py) {
+        for (int px = x0; px <= x1; ++px) {
+            vec4 s = tile_raw[py][px];
+            if (s.a > 0.5) {
+                m1_rgb += s.rgb;
+                m2_rgb += s.rgb * s.rgb;
+                vec2 a = tile_aux[py][px];
+                m1_l += a.y;
+                m2_l += a.y * a.y;
+                pen_sum += a.x;
+                pen_max = max(pen_max, a.x);
+                if (s.a > 2.5) {
+                    cur_ent_zone = true;
+                }
+                if ((int(s.a + 0.25) & 1) != 0) {
+                    nb_all_static_clear = false;
+                }
+                n_count += 1.0;
             }
-            n_count += 1.0;
         }
     }
 
@@ -950,7 +1214,8 @@ void main() {
         accum_dir,
         true,
         cur_ent_zone,
-        fol_hint
+        fol_hint,
+        nb_all_static_clear
     );
 }
 

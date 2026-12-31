@@ -661,18 +661,18 @@ def run_bisect_blocklight(vf: Viewfinder, frames: int, windows: int, warmup: int
         bl_src = originals[bl_rel].decode("utf-8")
         patches_bl = [
             (
-                "if (has_entities && em_y > 0.005 && max_of(vis_trans) > 1e-4) {",
-                f"if (has_entities && em_y > 0.005 && max_of(vis_trans) > 1e-4 && ({slot_expr} != 1)) {{",
+                "if (has_entities && float(ray_meta.x) > 0.005 && max_of(vec3(vis_trans)) > 1e-4) {",
+                f"if (has_entities && float(ray_meta.x) > 0.005 && max_of(vec3(vis_trans)) > 1e-4 && ({slot_expr} != 1)) {{",
                 1,
             ),
             (
-                "vec4 vvis = trace_blocklight_voxel_vis(",
-                f"vec4 vvis = ({slot_expr} == 3) ? vec4(1.0, 1.0, 1.0, -1.0) : trace_blocklight_voxel_vis(",
+                "vec4 vvis = skip_static_dda ? vec4(1.0, 1.0, 1.0, -1.0) : trace_blocklight_voxel_vis(",
+                f"vec4 vvis = (skip_static_dda || ({slot_expr} == 3)) ? vec4(1.0, 1.0, 1.0, -1.0) : trace_blocklight_voxel_vis(",
                 2,
             ),
             (
-                "if (cell_cnt > 0 && avg_restir_y > 0.015) {",
-                f"if (cell_cnt > 0 && avg_restir_y > 0.015 && ({slot_expr} != 4)) {{",
+                "if (cell_cnt > 0) {\n                        int ex_n",
+                f"if (cell_cnt > 0 && ({slot_expr} != 4)) {{\n                        int ex_n",
                 1,
             ),
             (
@@ -682,7 +682,7 @@ def run_bisect_blocklight(vf: Viewfinder, frames: int, windows: int, warmup: int
             ),
             (
                 "BlocklightHistorySample hist = gather_blocklight_history(",
-                f"if ({slot_expr} == 6) {{ bl_store_history(texel, full_size, bank, center_raw.rgb, 0.0, 0.0, 1.0, 0.0, dom_light_dir, true, false, fol_hint); return; }}\n    BlocklightHistorySample hist = gather_blocklight_history(",
+                f"if ({slot_expr} == 6) {{ bl_store_history(texel, full_size, bank, center_raw.rgb, 0.0, 0.0, 1.0, 0.0, vec3(0.0, 1.0, 0.0), true, false, fol_hint, false); return; }}\n    BlocklightHistorySample hist = gather_blocklight_history(",
                 1,
             ),
         ]

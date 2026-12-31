@@ -204,6 +204,76 @@ float emitter_effective_radius(EmitterBox box, int axis) {
     return clamp(0.45 * sqrt(ext[u] * ext[u] + ext[v] * ext[v]), 0.06, 0.72);
 }
 
+// Single-exit by-value geometry evaluation for spatial ReSTIR DI loops:
+// returns vec4(delta, cand_pdf) with w <= 0.0 on invalid so spirv-opt never
+// creates loop-carried OpUndef OpPhis from out parameters.
+vec4 restir_eval_cand_pdf_delta(
+    usampler3D grid, vec3 origin, vec3 normal, RestirSample s, bool two_sided
+) {
+    vec4 res = vec4(0.0);
+    if (s.valid && s.face < 6u && is_inside_voxel_grid(s.cell)) {
+        uint payload = texelFetch(grid, s.cell, 0).r;
+        if (emitter_index_member(payload)) {
+            uint block_id = voxel_block_id(payload);
+            EmitterBox box = voxel_emitter_box_from_payload(payload);
+            int axis = 0;
+            float side = 0.0;
+            restir_decode_face(s.face, axis, side);
+            ivec3 face_nb = s.cell;
+            face_nb[axis] += side > 0.0 ? 1 : -1;
+            if (!voxel_occludes_emitter_face(grid, face_nb, block_id, axis, side, box)) {
+                int u = (axis + 1) % 3;
+                int v = (axis + 2) % 3;
+                vec3 point = vec3(0.0);
+                point[axis] = side > 0.0 ? box.hi[axis] : box.lo[axis];
+                point[u] = mix(box.lo[u], box.hi[u], s.uv.x);
+                point[v] = mix(box.lo[v], box.hi[v], s.uv.y);
+                vec3 light_normal = vec3(0.0);
+                light_normal[axis] = side;
+
+                vec3 delta = (vec3(s.cell) - origin) + point;
+                float distance_sq = dot(delta, delta);
+                if (distance_sq > 0.0 && distance_sq < sqr(rt_primary_max_distance)) {
+                    float inv_dist = inversesqrt(distance_sq);
+                    vec3 direction = delta * inv_dist;
+                    float cos_x = rtgi_receiver_cos(normal, direction, two_sided);
+                    float cos_y = dot(light_normal, -direction);
+                    if (cos_x > 0.0 && cos_y > 0.0) {
+                        vec3 emission = get_voxel_emission(block_id, box);
+                        float p = restir_target_pdf_from_geom(emission, cos_x, cos_y, distance_sq);
+                        if (p > 0.0) {
+                            res = vec4(delta, p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return res;
+}
+
+// Single-exit by-value visibility trace: returns vec4(transmittance, vis_ok ? 1.0 : 0.0).
+vec4 restir_trace_vis_cell_val(
+    usampler3D grid, vec3 origin, ivec3 cell,
+    vec3 light_normal, vec3 delta, float distance_sq
+) {
+    vec4 res = vec4(0.0);
+    float dist = sqrt(distance_sq);
+    vec3 direction = delta / dist;
+    float tol = max(voxel_endpoint_epsilon, 1e-4 * dist);
+    float end = min(dist + tol, rt_primary_max_distance);
+#if defined BLOCK_ENTITY_SHADOWS && defined BLOCKLIGHT_ENTITY_SHADOWS && defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
+    VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility_no_be);
+#else
+    VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility);
+#endif
+    if (hit.status == voxel_hit_surface && hit.cell == cell
+        && hit.normal == light_normal && abs(hit.distance - dist) <= tol) {
+        res = vec4(hit.transmittance, 1.0);
+    }
+    return res;
+}
+
 bool restir_trace_visibility_cell(
     usampler3D grid, vec3 origin, ivec3 cell,
     vec3 light_normal, vec3 delta, float distance_sq, out vec3 transmittance
@@ -227,24 +297,24 @@ bool restir_trace_visibility_cell(
 }
 
 // Returns 0 (occluded), 1 (visible untinted), or 2 (visible tinted) by value.
+// Uses compact single-exit trace_blocklight_voxel_vis() matching deferred3_h
+// (eliminates heavy trace_voxel_segment VGPR bloat in deferred1_c).
 int restir_trace_visibility_tinted(
     usampler3D grid, vec3 origin, ivec3 cell,
-    vec3 light_normal, vec3 delta, float distance_sq
+    vec3 delta, float distance_sq, bool start_is_air
 ) {
     float dist = sqrt(distance_sq);
-    vec3 direction = delta / dist;
-    float tol = max(voxel_endpoint_epsilon, 1e-4 * dist);
-    float end = min(dist + tol, rt_primary_max_distance);
+    vec3 direction = delta * rcp(dist);
+    float vox_end = min(max(dist - 0.03, 0.01), rt_primary_max_distance);
 #if defined BLOCK_ENTITY_SHADOWS && defined BLOCKLIGHT_ENTITY_SHADOWS && defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
-    VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility_no_be);
+    vec4 vvis = trace_blocklight_voxel_vis(grid, origin, direction, vox_end, cell, true, start_is_air);
 #else
-    VoxelHit hit = trace_voxel_segment(grid, origin, direction, end, voxel_ray_visibility);
+    vec4 vvis = trace_blocklight_voxel_vis(grid, origin, direction, vox_end, cell, false, start_is_air);
 #endif
-    if (hit.status != voxel_hit_surface || hit.cell != cell
-        || hit.normal != light_normal || abs(hit.distance - dist) > tol) {
+    if (vvis.w >= 0.0 || max_of(vvis.rgb) <= 1e-4) {
         return 0;
     }
-    return any(lessThan(hit.transmittance, vec3(0.999))) ? 2 : 1;
+    return any(lessThan(vvis.rgb, vec3(0.999))) ? 2 : 1;
 }
 
 bool restir_trace_visibility(
@@ -273,7 +343,8 @@ bool restir_update(
 // Initial RIS pass returning a packed uvec4 reservoir directly: keeping winner
 // state bit-packed inside the loop and before the visibility DDA minimizes VGPRs.
 uvec4 restir_sample_initial_packed(
-    usampler3D grid, vec3 origin, vec3 normal, uint seed, bool two_sided, int num_candidates
+    usampler3D grid, vec3 origin, vec3 normal, uint seed, bool two_sided, int num_candidates,
+    bool start_is_air
 ) {
     uint best_r0 = 0u;
     uint best_uv = 0u;
@@ -381,15 +452,9 @@ uvec4 restir_sample_initial_packed(
                 int((best_r0 >> 10u) & 255u),
                 int((best_r0 >> 18u) & 1023u)
             );
-            uint best_face = (best_r0 >> 28u) & 7u;
-            int b_ax;
-            float b_sd;
-            restir_decode_face(best_face, b_ax, b_sd);
-            vec3 best_light_normal = vec3(0.0);
-            best_light_normal[b_ax] = b_sd;
             int vis = restir_trace_visibility_tinted(
-                grid, origin, best_cell, best_light_normal,
-                best_delta, dot(best_delta, best_delta)
+                grid, origin, best_cell,
+                best_delta, dot(best_delta, best_delta), start_is_air
             );
             if (vis > 0) {
                 uint r1 = best_uv | empty_y | (vis == 2 ? (1u << 31u) : 0u);
@@ -404,7 +469,7 @@ RestirReservoir restir_sample_initial(
     usampler3D grid, vec3 origin, vec3 normal, uint seed, bool two_sided, int num_candidates
 ) {
     return restir_unpack(restir_sample_initial_packed(
-        grid, origin, normal, seed, two_sided, num_candidates
+        grid, origin, normal, seed, two_sided, num_candidates, false
     ));
 }
 

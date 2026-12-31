@@ -7,12 +7,19 @@
 #define RTGI_USE_RESTIR_DI
 #endif
 
-// Split-pass macros allow deferred1_b (DI-only) and deferred1_c (GI + WorldCache)
+// Split-pass macros allow deferred1_d (DI-only) and deferred1_e (GI + WorldCache)
 // to compile as separate low-VGPR kernels with zero cross-stage register bloat.
 #if defined RTGI_SPATIAL_STAGE_DI
-#define RTGI_SPATIAL_DO_DI
 #if !defined RTGI_RESTIR_GI && !defined RTGI_WORLD_CACHE
+#define RTGI_SPATIAL_DO_DI
 #define RTGI_SPATIAL_FINALIZE
+#elif GI_DEBUG == GI_DEBUG_EMITTER
+#define RTGI_SPATIAL_DO_DI
+#elif defined RTGI_USE_RESTIR_DI
+// Decoupled full-res Channel 3 (deferred3_h) traces exact full-res visibility
+// itself, so deferred1_d only needs an ultra-fast zero-DDA coplanar hole-filler
+// (eliminates distant-block and sparse-RIS black holes in ~0.04 ms!).
+#define RTGI_SPATIAL_DI_FAST_FILL
 #endif
 #elif defined RTGI_SPATIAL_STAGE_GI
 #ifdef RTGI_RESTIR_GI
@@ -36,7 +43,226 @@
 #define RTGI_SPATIAL_FINALIZE
 #endif
 
-#if (defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI) || defined RTGI_SPATIAL_DO_GI || defined RTGI_SPATIAL_DO_WC
+#if defined RTGI_SPATIAL_DI_FAST_FILL
+
+#if RTGI_RESOLUTION == 0
+const vec2 workGroupsRender = vec2(0.25, 0.25);
+#elif RTGI_RESOLUTION == 2
+const vec2 workGroupsRender = vec2(1.0, 1.0);
+#else
+const vec2 workGroupsRender = vec2(0.5, 0.5);
+#endif
+layout(local_size_x = 8, local_size_y = 4) in;
+
+uniform usampler2D rtgi_frame_state_sampler;
+uniform usampler2D rtgi_guide_even_sampler;
+uniform usampler2D rtgi_guide_odd_sampler;
+layout(std430, binding = 3) buffer RtgiRestirDiBuffer {
+    uvec4 di_reservoirs[];
+};
+
+uniform mat4 gbufferModelView;
+uniform mat4 gbufferProjection;
+uniform int frameCounter;
+
+#include "/include/utility/fast_math.glsl"
+#include "/include/lighting/rt/pt_state.glsl"
+#include "/include/lighting/rt/rtgi_surface.glsl"
+
+uvec4 load_guide_fast(ivec2 tap, bool even) {
+    return even ? texelFetch(rtgi_guide_even_sampler, tap, 0)
+                : texelFetch(rtgi_guide_odd_sampler, tap, 0);
+}
+
+void main() {
+    int bank = frameCounter & 1;
+    uvec4 di_stamp = texelFetch(rtgi_frame_state_sampler, ivec2(3, bank), 0);
+    if (di_stamp.x != uint(frameCounter) || di_stamp.y != rtgi_frame_tag) {
+        return;
+    }
+
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    bool even = (bank == 0);
+    ivec2 target_res = even ? textureSize(rtgi_guide_even_sampler, 0)
+                            : textureSize(rtgi_guide_odd_sampler, 0);
+    if (!rtgi_in_bounds(texel, target_res)) {
+        return;
+    }
+
+    uint stride = uint(target_res.x) * uint(target_res.y);
+    uint src_off = uint(bank) * stride;
+    uint dst_off = uint(1 - bank) * stride;
+    uint buf_len = uint(di_reservoirs.length());
+    uint self_idx = uint(texel.y) * uint(target_res.x) + uint(texel.x);
+    if (max(src_off, dst_off) + self_idx >= buf_len) {
+        return;
+    }
+
+    uvec4 c_res = di_reservoirs[src_off + self_idx];
+    uvec4 guide = load_guide_fast(texel, even);
+    float center_d = uintBitsToFloat(guide.y);
+    if ((guide.w & rtgi_guide_covered) == 0u || (guide.w & rtgi_guide_raw_valid) == 0u || !(center_d > 0.0)) {
+        di_reservoirs[dst_off + self_idx] = uvec4(0u);
+        return;
+    }
+
+    uvec4 frame = texelFetch(rtgi_frame_state_sampler, ivec2(0, bank), 0);
+    uvec4 full_layout = texelFetch(rtgi_frame_state_sampler, ivec2(1, bank), 0);
+    uvec4 gi_layout = texelFetch(rtgi_frame_state_sampler, ivec2(2, bank), 0);
+    ivec2 full_size = ivec2(full_layout.xy);
+    ivec2 gi_active = ivec2(gi_layout.zw);
+    vec2 jitter = uintBitsToFloat(frame.zw);
+
+    vec2 inv_proj = vec2(rcp(gbufferProjection[0].x), rcp(gbufferProjection[1].y));
+    vec2 ndc_scale = 2.0 * rcp(vec2(full_size) * taau_render_scale);
+    vec2 ndc_base = (vec2(0.5) - jitter) * ndc_scale - 1.0
+        + vec2(gbufferProjection[2].x, gbufferProjection[2].y);
+
+    vec2 c_px = vec2(guide.x & 65535u, guide.x >> 16u);
+    vec3 center_view = vec3((c_px * ndc_scale + ndc_base) * inv_proj, -1.0) * center_d;
+    vec3 world_normal = rtgi_guide_normal(guide);
+    vec3 view_normal = mat3(gbufferModelView) * world_normal;
+    uint material = rtgi_guide_material(guide);
+    bool two_sided = rtgi_is_foliage(material);
+    float footprint = rtgi_view_footprint(-center_view.z, gi_active, gbufferProjection);
+    float grazing = max(abs(dot(view_normal, normalize(center_view))), 0.02);
+    float max_chord = min(4.0, 0.15 + 3.5 * footprint / grazing);
+
+    uvec4 keys = uvec4(0u);
+    vec4 key_p = vec4(0.0);
+    int key_cnt = 0;
+    bool many = false;
+    float y_sum = 0.0;
+    float y_cnt = 0.0;
+
+    if ((c_res.x >> 31u) != 0u) {
+        keys.x = (c_res.x & 0x0FFFFFFFu) | (1u << 31u);
+        float cp = uintBitsToFloat(c_res.w);
+        key_p.x = (rtgi_finite(vec4(cp, 0.0, 0.0, 0.0)) && cp > 0.0) ? cp : 0.0;
+        key_cnt = 1;
+        float cl = uintBitsToFloat(c_res.z) * cp;
+        if (rtgi_finite(vec4(cl, 0.0, 0.0, 0.0)) && cl > 0.0) {
+            y_sum = cl;
+            y_cnt = 1.0;
+        }
+    }
+
+    // Gather top-4 brightest (highest target_pdf) coplanar emitters + smooth
+    // multi-tap avg_restir_y across 3 frame-rotated concentric rings (12 taps/frame
+    // = 48 distinct half-res taps over 4 frames, 0 visibility DDA!). Sorting slots
+    // brightest-first ensures dominant lights never get crowded out by weak
+    // distant lights on 5+ emitter clusters.
+    int rot = frameCounter & 3;
+    int n_taps = 12 + int(frameCounter < -1);
+    for (int i = 0; i < n_taps; ++i) {
+        int ring = i >> 2;
+        int dir = i & 3;
+        ivec2 off;
+        if (ring == 0) {
+            int s = ((rot & 1) == 0) ? 0 : 1;
+            if (s == 0) {
+                off = (dir == 0) ? ivec2(-1, 0) : ((dir == 1) ? ivec2(1, 0) : ((dir == 2) ? ivec2(0, -1) : ivec2(0, 1)));
+            } else {
+                off = ivec2((dir & 1) == 0 ? -1 : 1, (dir >> 1) == 0 ? -1 : 1);
+            }
+        } else if (ring == 1) {
+            int a = (rot == 0) ? 3 : ((rot == 1) ? 2 : ((rot == 2) ? 1 : 3));
+            int b = (rot == 0) ? 0 : ((rot == 1) ? 2 : ((rot == 2) ? 3 : 1));
+            if (dir == 0) off = ivec2(a, b);
+            else if (dir == 1) off = ivec2(-a, -b);
+            else if (dir == 2) off = ivec2(-b, a);
+            else off = ivec2(b, -a);
+        } else {
+            int a = (rot == 0) ? 6 : ((rot == 1) ? 5 : ((rot == 2) ? 2 : 6));
+            int b = (rot == 0) ? 1 : ((rot == 1) ? 4 : ((rot == 2) ? 6 : -2));
+            if (dir == 0) off = ivec2(a, b);
+            else if (dir == 1) off = ivec2(-a, -b);
+            else if (dir == 2) off = ivec2(-b, a);
+            else off = ivec2(b, -a);
+        }
+        ivec2 tap = texel + off;
+        if (!rtgi_in_bounds(tap, gi_active)) {
+            continue;
+        }
+        uint n_idx = uint(tap.y) * uint(target_res.x) + uint(tap.x);
+        uvec4 n_res = di_reservoirs[src_off + n_idx];
+        if ((n_res.x >> 31u) == 0u) {
+            continue;
+        }
+        uint ck = (n_res.x & 0x0FFFFFFFu) | (1u << 31u);
+        bool is_new = (ck != keys.x && ck != keys.y && ck != keys.z && ck != keys.w);
+        uvec4 n_guide = load_guide_fast(tap, even);
+        float n_d = uintBitsToFloat(n_guide.y);
+        if (!rtgi_guide_matches(n_guide, material) || !(n_d > 0.0)) {
+            continue;
+        }
+        vec3 n_wn = rtgi_guide_normal(n_guide);
+        if (!two_sided && dot(world_normal, n_wn) < 0.90) {
+            continue;
+        }
+        vec2 n_px = vec2(n_guide.x & 65535u, n_guide.x >> 16u);
+        vec3 n_view = vec3((n_px * ndc_scale + ndc_base) * inv_proj, -1.0) * n_d;
+        vec3 n_vn = mat3(gbufferModelView) * n_wn;
+        float gw = two_sided
+            ? rtgi_foliage_weight(n_view - center_view, view_normal, n_vn, material, 0.75)
+            : rtgi_geometry_weight(n_view - center_view, view_normal, n_vn, footprint, max_chord);
+        if (gw <= 0.25) {
+            continue;
+        }
+        float npdf = uintBitsToFloat(n_res.w);
+        float nl = uintBitsToFloat(n_res.z) * npdf;
+        if (rtgi_finite(vec4(nl, npdf, 0.0, 0.0)) && nl > 0.0) {
+            // Clip single-sample ReSTIR RIS fireflies (>2.5x running mean) so
+            // 5+ emitter cluster_scale stays completely blotch-free while
+            // preserving exact multi-block lava/glowstone cluster radiance.
+            if (y_cnt >= 2.0) {
+                nl = min(nl, 2.5 * (y_sum * rcp(y_cnt)));
+            }
+            y_sum += nl;
+            y_cnt += 1.0;
+        } else {
+            npdf = 0.0;
+        }
+        if (is_new) {
+            if (key_cnt == 0) { keys.x = ck; key_p.x = npdf; key_cnt = 1; }
+            else if (key_cnt == 1) { keys.y = ck; key_p.y = npdf; key_cnt = 2; }
+            else if (key_cnt == 2) { keys.z = ck; key_p.z = npdf; key_cnt = 3; }
+            else if (key_cnt == 3) { keys.w = ck; key_p.w = npdf; key_cnt = 4; }
+            else {
+                many = true;
+                // Keep the 4 brightest emitters (highest target_pdf) so weak
+                // distant lights never evict dominant local lights!
+                float min_p = min(min(key_p.x, key_p.y), min(key_p.z, key_p.w));
+                if (npdf > min_p) {
+                    if (key_p.x == min_p) { keys.x = ck; key_p.x = npdf; }
+                    else if (key_p.y == min_p) { keys.y = ck; key_p.y = npdf; }
+                    else if (key_p.z == min_p) { keys.z = ck; key_p.z = npdf; }
+                    else { keys.w = ck; key_p.w = npdf; }
+                }
+            }
+        }
+    }
+
+    // Sort active slots by target_pdf descending so slots 0..1 are always the
+    // brightest emitters when merged across 2x2 in deferred3_h.
+    if (key_cnt >= 2) {
+        if (key_p.x < key_p.y) { uint tk = keys.x; keys.x = keys.y; keys.y = tk; float tp = key_p.x; key_p.x = key_p.y; key_p.y = tp; }
+        if (key_cnt >= 3) {
+            if (key_p.y < key_p.z) { uint tk = keys.y; keys.y = keys.z; keys.z = tk; float tp = key_p.y; key_p.y = key_p.z; key_p.z = tp; }
+            if (key_p.x < key_p.y) { uint tk = keys.x; keys.x = keys.y; keys.y = tk; float tp = key_p.x; key_p.x = key_p.y; key_p.y = tp; }
+        }
+        if (key_cnt >= 4) {
+            if (key_p.z < key_p.w) { uint tk = keys.z; keys.z = keys.w; keys.w = tk; float tp = key_p.z; key_p.z = key_p.w; key_p.w = tp; }
+            if (key_p.y < key_p.z) { uint tk = keys.y; keys.y = keys.z; keys.z = tk; float tp = key_p.y; key_p.y = key_p.z; key_p.z = tp; }
+            if (key_p.x < key_p.y) { uint tk = keys.x; keys.x = keys.y; keys.y = tk; float tp = key_p.x; key_p.x = key_p.y; key_p.y = tp; }
+        }
+    }
+
+    float avg_y = (y_cnt > 0.5) ? (y_sum * rcp(y_cnt)) : 0.0;
+    di_reservoirs[dst_off + self_idx] = (key_cnt > 0) ? bl_pack_4slot_di(keys, many, avg_y) : uvec4(0u);
+}
+
+#elif (defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI) || defined RTGI_SPATIAL_DO_GI || defined RTGI_SPATIAL_DO_WC
 
 #if RTGI_RESOLUTION == 0
 const vec2 workGroupsRender = vec2(0.25, 0.25);
@@ -347,6 +573,11 @@ void main() {
 #else
         int spatial_budget = restir_spatial_max_neighbors;
 #endif
+        vec2 sp_inv_proj = vec2(rcp(gbufferProjection[0].x), rcp(gbufferProjection[1].y));
+        vec2 sp_ndc_scale = 2.0 * rcp(vec2(grid.full_size) * taau_render_scale);
+        vec2 sp_ndc_base = (vec2(0.5) - jitter) * sp_ndc_scale - 1.0
+            + vec2(gbufferProjection[2].x, gbufferProjection[2].y);
+
         for (int k = 0; k < spatial_budget; ++k) {
             float angle = base_angle + (tau / float(spatial_budget))
                 * (float(k) + random_dimension(seed, 1 + 2 * k));
@@ -363,11 +594,12 @@ void main() {
                 continue;
             }
             uvec4 n_guide = load_guide(tap, even);
-            vec3 n_view;
-            if (!rtgi_guide_matches(n_guide, material)
-                || !rtgi_view_from_guide(n_guide, grid.full_size, jitter, gbufferProjection, n_view)) {
+            float n_d = uintBitsToFloat(n_guide.y);
+            if (!rtgi_guide_matches(n_guide, material) || !(n_d > 0.0)) {
                 continue;
             }
+            vec2 n_px = vec2(n_guide.x & 65535u, n_guide.x >> 16u);
+            vec3 n_view = vec3((n_px * sp_ndc_scale + sp_ndc_base) * sp_inv_proj, -1.0) * n_d;
             vec3 n_world_normal = rtgi_guide_normal(n_guide);
             vec3 n_view_normal = mat3(gbufferModelView) * n_world_normal;
             float gw = two_sided
@@ -540,8 +772,14 @@ void main() {
                             p_i_of_c = nr.target_pdf;
                         } else {
                             uvec4 nb_guide = load_guide(nb_tap, even);
-                            vec3 nb_view;
-                            if (rtgi_view_from_guide(nb_guide, grid.full_size, jitter, gbufferProjection, nb_view)) {
+                            float nb_d = uintBitsToFloat(nb_guide.y);
+                            if ((nb_guide.w & rtgi_guide_covered) != 0u && nb_d > 0.0) {
+                                vec2 nb_inv_proj = vec2(rcp(gbufferProjection[0].x), rcp(gbufferProjection[1].y));
+                                vec2 nb_ndc_scale = 2.0 * rcp(vec2(grid.full_size) * taau_render_scale);
+                                vec2 nb_ndc_base = (vec2(0.5) - jitter) * nb_ndc_scale - 1.0
+                                    + vec2(gbufferProjection[2].x, gbufferProjection[2].y);
+                                vec2 nb_px = vec2(nb_guide.x & 65535u, nb_guide.x >> 16u);
+                                vec3 nb_view = vec3((nb_px * nb_ndc_scale + nb_ndc_base) * nb_inv_proj, -1.0) * nb_d;
                                 vec3 nb_normal = rtgi_guide_normal(nb_guide);
                                 vec3 nb_voxel = scene_to_voxel_space(transform(gbufferModelViewInverse, nb_view));
 #if INFO <= 3 && !defined RTGI_SPATIAL_DO_GI
@@ -554,8 +792,8 @@ void main() {
                                 if (nb_dist_sq > 0.0 && nb_dist_sq < sqr(rt_primary_max_distance)) {
                                     vec3 nb_dir = nb_delta * inversesqrt(nb_dist_sq);
                                     float nb_cx = rtgi_receiver_cos(nb_normal, nb_dir, two_sided);
-                                    int c_ax;
-                                    float c_sd;
+                                    int c_ax = 0;
+                                    float c_sd = 0.0;
                                     restir_decode_face((c_r0 >> 28u) & 7u, c_ax, c_sd);
                                     vec3 c_ln = vec3(0.0);
                                     c_ln[c_ax] = c_sd;
@@ -571,7 +809,7 @@ void main() {
                                             int((c_r0 >> 10u) & 255u),
                                             int((c_r0 >> 18u) & 1023u)
                                         );
-                                        vec3 dummy_trans;
+                                        vec3 dummy_trans = vec3(0.0);
                                         if (restir_trace_visibility_cell(voxel_sampler, nb_origin,
                                                                          c_cell, c_ln, nb_delta,
                                                                          nb_dist_sq, dummy_trans)) {
@@ -608,17 +846,15 @@ void main() {
                                 }
                             }
                             if (!hit_last) {
-                                uint b_id;
-                                vec3 em, tmp_ln;
-                                float cx, cy;
-                                if (restir_eval_geometry(voxel_sampler, origin, world_normal, nr.sample_data,
-                                                         two_sided, b_id, em, tmp_ln, trace_delta,
-                                                         trace_d2, cx, cy)) {
-                                    cand_pdf = restir_target_pdf_from_geom(em, cx, cy, trace_d2);
-                                    if (cand_pdf > 0.0) {
-                                        do_trace = true;
-                                        trace_r0 = nr_r0;
-                                    }
+                                vec4 cand_dp = restir_eval_cand_pdf_delta(
+                                    voxel_sampler, origin, world_normal, nr.sample_data, two_sided
+                                );
+                                if (cand_dp.w > 0.0) {
+                                    trace_delta = cand_dp.xyz;
+                                    trace_d2 = dot(trace_delta, trace_delta);
+                                    cand_pdf = cand_dp.w;
+                                    do_trace = true;
+                                    trace_r0 = nr_r0;
                                 }
                                 update_last = (i < 2);
                             }
@@ -638,14 +874,16 @@ void main() {
                         int((trace_r0 >> 10u) & 255u),
                         int((trace_r0 >> 18u) & 1023u)
                     );
-                    int t_ax;
-                    float t_sd;
+                    int t_ax = 0;
+                    float t_sd = 0.0;
                     restir_decode_face((trace_r0 >> 28u) & 7u, t_ax, t_sd);
                     vec3 t_ln = vec3(0.0);
                     t_ln[t_ax] = t_sd;
-                    vis_ok = restir_trace_visibility_cell(
-                        voxel_sampler, origin, t_cell, t_ln, trace_delta, trace_d2, trans
+                    vec4 vis_v = restir_trace_vis_cell_val(
+                        voxel_sampler, origin, t_cell, t_ln, trace_delta, trace_d2
                     );
+                    vis_ok = vis_v.w > 0.5;
+                    trans = vis_v.rgb;
                 }
 
                 if (is_center_step) {
