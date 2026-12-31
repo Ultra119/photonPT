@@ -5,15 +5,16 @@
 #include "voxel_dda.glsl"
 #include "rtgi_surface.glsl"
 
-const uint restir_gi_temporal_cap = 6u;
-const int restir_gi_spatial_neighbors = 4;
+const uint restir_gi_temporal_cap = 24u;
+const int restir_gi_spatial_neighbors = 20;
 
 // Two-bank race-free decoupled temporal/spatial layout in bufferObject.0:
 //   bank 0: persistent temporal-only history written by deferred1_e, read by next deferred1_b
 //   bank 1: transient temporal output written by deferred1_b, read by current deferred1_e
 // Keeping bank 0 strictly temporal-only (Ouyang 2021 / GRIS) eliminates both
 // multi-frame spatial random-walk blobs and the 90-degree corner m_c = 1.0
-// feedback attractor while low temporal_cap = 6 prevents per-pixel lock-in.
+// feedback attractor, while temporal_cap = 24 paired with 20-tap spatial reuse
+// lifts M_eff to ~504 so sparse high-contrast 2nd-bounce light converges cleanly.
 const int restir_gi_history_bank = 0;
 const int restir_gi_temporal_bank = 1;
 

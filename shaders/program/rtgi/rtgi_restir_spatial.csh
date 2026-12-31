@@ -688,10 +688,6 @@ void main() {
 #endif
 #if (defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI) || defined RTGI_SPATIAL_DO_GI
     vec3 origin = vec3(0.0);
-    // Pack validated neighbor texels as 1 uint each (4 VGPRs total instead of
-    // 32 VGPRs for neighbor_tap + neighbor_origin + neighbor_normal arrays).
-    uvec4 neighbor_tap_p = uvec4(0u);
-    int valid_neighbors = 0;
     uint pixel_key = uint(texel.x) | (uint(texel.y) << 16u);
     uint seed = lowbias32(pixel_key ^ 0x517cc1b7u) ^ lowbias32(uint(frameCounter) + 0x94d049bbu);
 
@@ -702,7 +698,15 @@ void main() {
 #endif
     if (run_spatial) {
         origin = rtgi_receiver_origin(voxel_sampler, voxel_pos, world_normal, material);
+    }
+#endif
 
+#if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
+    // Pack validated neighbor texels as 1 uint each (4 VGPRs total instead of
+    // 32 VGPRs for neighbor_tap + neighbor_origin + neighbor_normal arrays).
+    uvec4 neighbor_tap_p = uvec4(0u);
+    int valid_neighbors = 0;
+    if (run_di) {
         vec3 view_normal = mat3(gbufferModelView) * world_normal;
         float footprint = rtgi_view_footprint(-center_view.z, grid.gi_active, gbufferProjection);
         float grazing = max(abs(dot(view_normal, normalize(center_view))), 0.02);
@@ -724,16 +728,15 @@ void main() {
         // surfaces never clone correlated emitter reservoirs into 1-block blobs.
         float search_radius = min(max_search_radius, max(2.5, 0.35 / max(footprint, 1e-4)));
 
-        // Shared geometry-validated spatial neighbor search for ReSTIR DI and GI.
         vec4 stbn_sp = sample_stbn(texel + ivec2(17, 31), frameCounter);
 
         float base_angle = stbn_sp.b * tau;
 #if INFO <= 3
         int spatial_budget = two_sided
-            ? min(restir_spatial_max_neighbors, 2)
-            : restir_spatial_max_neighbors;
+            ? min(restir_di_spatial_max_neighbors, 2)
+            : restir_di_spatial_max_neighbors;
 #else
-        int spatial_budget = restir_spatial_max_neighbors;
+        int spatial_budget = restir_di_spatial_max_neighbors;
 #endif
         vec2 sp_inv_proj = vec2(rcp(gbufferProjection[0].x), rcp(gbufferProjection[1].y));
         vec2 sp_ndc_scale = 2.0 * rcp(vec2(grid.full_size) * taau_render_scale);
@@ -1116,20 +1119,13 @@ void main() {
 
 #ifdef RTGI_SPATIAL_DO_GI
     {
-        // Pack small center & loop state bits into one uint to break the
-        // RDNA2 MaxWaves=2->3 (<=168 VGPR) threshold cleanly.
-        //   bits  0.. 1 : c_kind
-        //   bits  2.. 4 : c_nface
-        //   bits  5..10 : c_count (0..63)
-        //   bit  11     : c_tinted
-        //   bit  12     : center_valid
-        //   bits 13..16 : gi_valid_mask (4 bits)
-        //   bits 17..23 : gi_total_count (0..127)
-        //   bits 24..27 : win_idx_enc (0=none, 1..4=nb 0..3, 5=center)
-        //   bit  28     : gi_visible
-        //   bits 29..30 : last_gi_nb_p1 (0=none, 1..3=neighbor 0..2)
-        //   bit  31     : last_gi_vis
-        uint gi_st = (1u << 28u);
+        // Single-pass streaming canonical Pairwise MIS over a 16-tap blue-noise
+        // Vogel disk with post-RIS single-winner visibility (exact unbiased w_sum
+        // cancellation: Ouyang 2021 / Lin 2022 GRIS). Keeping the DDA ray outside
+        // the neighbor loop cuts visibility rays 4x and keeps VGPR pressure low
+        // while lifting M_eff to ~272 so sparse 2nd-bounce light converges without
+        // 1/5-block blobs.
+        uint c_flags = 0u; // bits 0..1: kind, 2..4: nface, 5..10: count, 11: tinted, 12: valid
         vec3 c_pos = vec3(0.0);
         float c_lum = 0.0;
         float c_weight = 0.0;
@@ -1143,11 +1139,11 @@ void main() {
             store_gi_reservoir(texel, target_res, restir_gi_history_bank, cg_slot);
             RestirGiReservoir cg = restir_gi_unpack(cg_slot);
             uint cc = min(cg.count, 63u);
-            gi_st |= (cc << 5u) | (cc << 17u);
+            c_flags |= (cc << 5u);
             if (cg.sample_data.kind != restir_gi_kind_empty && cg.weight > 0.0) {
                 float live_p = restir_gi_target_pdf(origin, world_normal, cg.sample_data, two_sided);
                 if (live_p > 0.0) {
-                    gi_st |= (cg.sample_data.kind & 3u)
+                    c_flags |= (cg.sample_data.kind & 3u)
                         | ((cg.sample_data.normal_face & 7u) << 2u)
                         | (cg.tinted ? (1u << 11u) : 0u)
                         | (1u << 12u);
@@ -1160,240 +1156,212 @@ void main() {
             }
         }
 
-        float m_gi_neighbors = 0.0;
-        for (int i = 0; i < valid_neighbors; ++i) {
-            ivec2 nb_tap = ivec2(int(nb_tap_get(neighbor_tap_p, uint(i)) & 65535u), int(nb_tap_get(neighbor_tap_p, uint(i)) >> 16u));
-            uint n_cnt = load_gi_reservoir_count(
-                nb_tap, target_res, restir_gi_temporal_bank
-            );
-            if (n_cnt > 0u) {
-                gi_st |= (1u << uint(13 + i));
-                m_gi_neighbors += float(n_cnt);
-            }
-        }
+        uint c_kind = c_flags & 3u;
+        uint c_nface = (c_flags >> 2u) & 7u;
+        uint c_count = (c_flags >> 5u) & 63u;
+        bool c_tinted = ((c_flags >> 11u) & 1u) != 0u;
+        bool center_valid = ((c_flags >> 12u) & 1u) != 0u;
 
         float comb_w_sum = 0.0;
         float win_pdf = 0.0;
-        uint win_trans_p = packUnorm4x8(vec4(1.0, 1.0, 1.0, 0.0));
-        uint last_gi_trans_p = packUnorm4x8(vec4(1.0, 1.0, 1.0, 0.0));
-        uint gi_seed = lowbias32(seed ^ 0x3c6ef372u);
+        uint win_tap_p = 0u;
+        int win_mode = 0; // 0 = none, 1 = neighbor, 2 = center
+        uint gi_rng = lowbias32(seed ^ 0x3c6ef372u);
 
-        f16vec3 world_normal_h = f16vec3(world_normal);
         {
-            float m_c = 0.0;
-            uint gi_valid_mask = (gi_st >> 13u) & 15u;
-            int loop_end = (gi_valid_mask == 0u) ? 0 : valid_neighbors;
-            int dyn_end = loop_end + int(frameCounter < -1);
-            for (int i = 0; i <= dyn_end; ++i) {
-                bool is_center_step = (i == loop_end);
-                bool do_trace = false;
-                bool update_last = false;
-                vec3 trace_pos = vec3(0.0);
-                uint trace_kind = restir_gi_kind_empty;
+            vec3 view_normal = mat3(gbufferModelView) * world_normal;
+            float footprint = rtgi_view_footprint(-center_view.z, grid.gi_active, gbufferProjection);
+            float grazing = max(abs(dot(view_normal, normalize(center_view))), 0.02);
+            float max_chord = min(0.85, 0.38 + 2.75 * footprint);
+            float n_xy_len = length(view_normal.xy);
+            vec2 fore_dir = n_xy_len > 1e-4 ? (view_normal.xy / n_xy_len) : vec2(0.0);
+            float fore_squash = clamp(grazing, 0.05, 1.0);
 
-                float p_c_raw = 0.0;
-                float cand_w_i = 0.0;
-                uint vis_trans_p = 0x00FFFFFFu;
-
-                uint c_kind = gi_st & 3u;
-                uint c_nface = (gi_st >> 2u) & 7u;
-                uint c_count = (gi_st >> 5u) & 63u;
-                bool c_tinted = ((gi_st >> 11u) & 1u) != 0u;
-                bool center_valid = ((gi_st >> 12u) & 1u) != 0u;
-
-                if (is_center_step) {
-                    if (((gi_st >> 13u) & 15u) == 0u) {
-                        if (center_valid) {
-                            gi_st = (gi_st & ~(15u << 24u)) | (5u << 24u);
-                            win_pdf = c_pdf;
-                            comb_w_sum = c_weight * c_pdf;
-                            win_trans_p = c_trans_p;
-                        }
-                    } else if (center_valid) {
-                        float w_c = m_c * c_pdf * c_weight;
-                        float u_pick = random_dimension(gi_seed, restir_spatial_max_neighbors);
-                        if (w_c > 0.0 && rtgi_finite(vec4(w_c, c_pdf, 0.0, 0.0))) {
-                            comb_w_sum += w_c;
-                            if (u_pick * comb_w_sum < w_c) {
-                                gi_st = (gi_st & ~(15u << 24u)) | (5u << 24u);
-                                win_pdf = c_pdf;
-                                win_trans_p = c_trans_p;
-                            }
-                        }
-                    }
-                    if (((gi_st >> 24u) & 15u) == 5u && comb_w_sum > 0.0 && win_pdf > 0.0 && c_tinted) {
-                        do_trace = true;
-                        trace_pos = c_pos;
-                        trace_kind = c_kind;
-                    }
-                } else {
-                    if (((gi_st >> uint(13 + i)) & 1u) == 0u) {
-                        continue;
-                    }
-                    ivec2 nb_tap = ivec2(int(nb_tap_get(neighbor_tap_p, uint(i)) & 65535u), int(nb_tap_get(neighbor_tap_p, uint(i)) >> 16u));
-                    RestirGiSlot nb_slot = load_gi_reservoir(nb_tap, target_res, restir_gi_temporal_bank);
-                    RestirGiReservoir nr = restir_gi_unpack(nb_slot);
-                    uint tc = min(((gi_st >> 17u) & 127u) + nr.count, 127u);
-                    gi_st = (gi_st & ~(127u << 17u)) | (tc << 17u);
-                    float alpha_i = float(nr.count) / max(m_gi_neighbors, 1.0);
-
-                    bool nr_active = nr.sample_data.kind != restir_gi_kind_empty
-                        && nr.weight > 0.0 && nr.target_pdf > 0.0;
-                    bool same_gi_geom = center_valid && nr_active
-                        && nr.sample_data.kind == c_kind
-                        && nr.sample_data.pos_or_dir == c_pos
-                        && (nr.sample_data.kind == restir_gi_kind_env
-                            || nr.sample_data.normal_face == c_nface);
-
-                    vec3 nb_origin = vec3(0.0);
-                    vec3 nb_normal = vec3(0.0);
-                    bool nb_geom_ok = false;
-                    if (center_valid || nr_active) {
-                        uvec4 nb_guide = load_guide(nb_tap, even);
-                        vec3 nb_view;
-                        if (rtgi_view_from_guide(nb_guide, grid.full_size, jitter, gbufferProjection, nb_view)) {
-                            nb_normal = rtgi_guide_normal(nb_guide);
-                            vec3 nb_voxel = scene_to_voxel_space(transform(gbufferModelViewInverse, nb_view));
-                            nb_origin = rtgi_receiver_origin(voxel_sampler, nb_voxel, nb_normal, material);
-                            nb_geom_ok = true;
-                        }
-                    }
-                    if (!nb_geom_ok) {
-                        continue;
-                    }
-
-                    vec3 wn = vec3(world_normal_h);
-                    if (center_valid) {
-                        RestirGiSample cs = RestirGiSample(c_pos, c_nface, vec3(0.0), ivec3(-1), c_kind);
-                        float p_i_of_c = 0.0;
-                        vec2 jac_ci = restir_gi_shift_jacobian_pair(
-                            origin, wn, nb_origin, nb_normal, cs, two_sided
-                        );
-                        if (jac_ci.x > 0.0) {
-                            float p_i_raw = c_lum * (jac_ci.y * rcp_pi);
-                            if (p_i_raw > 0.0) {
-#if INFO <= 3
-                                p_i_of_c = p_i_raw * jac_ci.x;
+#if RTGI_RESOLUTION == 0
+            const float max_search_radius = 16.0;
+#elif RTGI_RESOLUTION == 2
+            const float max_search_radius = 40.0;
 #else
-                                if (same_gi_geom) {
-                                    p_i_of_c = p_i_raw * jac_ci.x;
-                                } else if ((restir_gi_trace_visibility_packed(
-                                        voxel_sampler, nb_origin, cs.pos_or_dir, cs.kind) >> 31u) != 0u) {
-                                    p_i_of_c = p_i_raw * jac_ci.x;
-                                }
+            const float max_search_radius = 28.0;
 #endif
-                            }
-                        }
-                        float num = float(c_count) * c_pdf;
-                        m_c += alpha_i * (num / max(num + m_gi_neighbors * p_i_of_c, 1e-20));
-                    }
+            // Bound spatial reuse in world space (~0.35 blocks) so distant surfaces
+            // never blur across blocks, while close walls span a wide enough pixel
+            // disk to dissolve reservoir clumping cleanly.
+            float search_radius = min(max_search_radius, max(2.5, 0.35 / max(footprint, 1e-4)));
 
-                    if (nr_active) {
-                        vec2 jac_ic = restir_gi_shift_jacobian_pair(
-                            nb_origin, nb_normal, origin, wn, nr.sample_data, two_sided
-                        );
-                        if (jac_ic.x > 0.0) {
-                            float nr_lum = dot(nr.sample_data.radiance, luminance_weights);
-                            p_c_raw = (nr_lum > 0.0 && rtgi_finite(vec4(nr_lum, 0.0, 0.0, 0.0)))
-                                ? nr_lum * (jac_ic.y * rcp_pi) : 0.0;
-                            if (p_c_raw > 0.0) {
-                                float p_c_of_i = p_c_raw * jac_ic.x;
-                                float denom = m_gi_neighbors * nr.target_pdf
-                                    + float(c_count) * p_c_of_i;
-                                float m_i = alpha_i * (m_gi_neighbors * nr.target_pdf)
-                                    / max(denom, 1e-20);
-                                cand_w_i = m_i * p_c_of_i * nr.weight;
-                                if (same_gi_geom && !c_tinted) {
-                                    vis_trans_p = (1u << 31u) | (c_trans_p & 0x00FFFFFFu);
-                                } else {
-                                    // 1-VGPR exact deduplication against last traced neighbor (L1 cached).
-                                    uint last_p1 = (gi_st >> 29u) & 3u;
-                                    bool hit_last = false;
-                                    if (last_p1 > 0u) {
-                                        uint lt_p = nb_tap_get(neighbor_tap_p, last_p1 - 1u);
-                                        RestirGiSlot prev_slot = load_gi_reservoir(
-                                            ivec2(int(lt_p & 65535u), int(lt_p >> 16u)),
-                                            target_res, restir_gi_temporal_bank
-                                        );
-                                        uint prev_kind = (prev_slot.w1.x >> 28u) & 3u;
-                                        if (prev_kind == nr.sample_data.kind
-                                            && prev_slot.w0.xyz == nb_slot.w0.xyz) {
-                                            hit_last = true;
-                                            vis_trans_p = (((gi_st >> 31u) & 1u) << 31u) | (last_gi_trans_p & 0x00FFFFFFu);
-                                        }
-                                    }
-                                    if (!hit_last) {
-                                        do_trace = true;
-                                        update_last = (i < 3);
-                                        trace_pos = nr.sample_data.pos_or_dir;
-                                        trace_kind = nr.sample_data.kind;
-                                    }
+            // Wave32-uniform Golden-Angle Vogel disk (rotated per frame):
+            // 100% translation-invariant (zero 8x4 tile seams) while keeping all
+            // 32 lanes' guide & SSBO0 fetches coalesced in L1/L2 cache lines.
+            float f_idx = float(frameCounter & 1023);
+            float base_angle = fract(f_idx * 0.61803399) * tau;
+            float rad_jitter = fract(f_idx * 0.38196601);
+            vec2 rot_dir = vec2(cos(base_angle), sin(base_angle));
+            const float ga_cos = -0.73736888;
+            const float ga_sin = 0.67549029;
+#if INFO <= 3
+            int spatial_budget = two_sided ? 6 : restir_gi_spatial_neighbors;
+#else
+            int spatial_budget = restir_gi_spatial_neighbors;
+#endif
+            vec2 sp_inv_proj = vec2(rcp(gbufferProjection[0].x), rcp(gbufferProjection[1].y));
+            vec2 sp_ndc_scale = 2.0 * rcp(vec2(grid.full_size) * taau_render_scale);
+            vec2 sp_ndc_base = (vec2(0.5) - jitter) * sp_ndc_scale - 1.0
+                + vec2(gbufferProjection[2].x, gbufferProjection[2].y);
+
+            float m_scale = float(spatial_budget) * max(float(c_count), 1.0);
+            float m_gi_neighbors = 0.0;
+            float m_c_unnorm = 0.0;
+            float inv_budget = rcp(float(spatial_budget));
+            int dyn_budget = spatial_budget + int(frameCounter < -1);
+            for (int k = 0; k < dyn_budget; ++k) {
+                float rad = search_radius * sqrt((float(k) + rad_jitter) * inv_budget);
+                vec2 offset_px = rad * rot_dir;
+                rot_dir = vec2(
+                    rot_dir.x * ga_cos - rot_dir.y * ga_sin,
+                    rot_dir.x * ga_sin + rot_dir.y * ga_cos
+                );
+                if (!two_sided) {
+                    offset_px -= (1.0 - fore_squash) * dot(offset_px, fore_dir) * fore_dir;
+                }
+                ivec2 tap = texel + ivec2(round(offset_px));
+                if (tap == texel || !rtgi_in_bounds(tap, grid.gi_active)) {
+                    continue;
+                }
+                uvec4 n_guide = load_guide(tap, even);
+                float n_d = uintBitsToFloat(n_guide.y);
+                if (!rtgi_guide_matches(n_guide, material) || !(n_d > 0.0)) {
+                    continue;
+                }
+                vec3 n_world_normal = rtgi_guide_normal(n_guide);
+                if (!two_sided && dot(world_normal, n_world_normal) < 0.90) {
+                    continue;
+                }
+                vec2 n_px = vec2(n_guide.x & 65535u, n_guide.x >> 16u);
+                vec3 n_view = vec3((n_px * sp_ndc_scale + sp_ndc_base) * sp_inv_proj, -1.0) * n_d;
+                vec3 n_view_normal = mat3(gbufferModelView) * n_world_normal;
+                float gw = two_sided
+                    ? rtgi_foliage_weight(n_view - center_view, view_normal, n_view_normal, material, 0.90)
+                    : rtgi_geometry_weight(n_view - center_view, view_normal, n_view_normal,
+                                           footprint, max_chord);
+                if (gw <= 0.5) {
+                    continue;
+                }
+                vec3 n_voxel = scene_to_voxel_space(transform(gbufferModelViewInverse, n_view));
+                if (any(lessThan(n_voxel, vec3(0.0))) || any(greaterThanEqual(n_voxel, rt_voxel_size_f))) {
+                    continue;
+                }
+
+                RestirGiSlot nb_slot = load_gi_reservoir(tap, target_res, restir_gi_temporal_bank);
+                RestirGiReservoir nr = restir_gi_unpack(nb_slot);
+                if (nr.count == 0u) {
+                    continue;
+                }
+                float n_cnt = float(nr.count);
+                m_gi_neighbors += n_cnt;
+
+                vec3 nb_origin = n_voxel + voxel_receiver_bias * n_world_normal;
+                if (center_valid) {
+                    RestirGiSample cs = RestirGiSample(c_pos, c_nface, vec3(0.0), ivec3(-1), c_kind);
+                    float p_i_of_c = 0.0;
+                    vec2 jac_ci = restir_gi_shift_jacobian_pair(
+                        origin, world_normal, nb_origin, n_world_normal, cs, two_sided
+                    );
+                    if (jac_ci.x > 0.0) {
+                        float p_i_raw = c_lum * (jac_ci.y * rcp_pi);
+                        if (p_i_raw > 0.0) {
+                            p_i_of_c = p_i_raw * jac_ci.x;
+                        }
+                    }
+                    float num_c = float(c_count) * c_pdf;
+                    m_c_unnorm += n_cnt * (num_c / max(num_c + m_scale * p_i_of_c, 1e-20));
+                }
+
+                bool nr_active = nr.sample_data.kind != restir_gi_kind_empty
+                    && nr.weight > 0.0 && nr.target_pdf > 0.0;
+                if (nr_active) {
+                    vec2 jac_ic = restir_gi_shift_jacobian_pair(
+                        nb_origin, n_world_normal, origin, world_normal, nr.sample_data, two_sided
+                    );
+                    if (jac_ic.x > 0.0) {
+                        float nr_lum = dot(nr.sample_data.radiance, luminance_weights);
+                        float p_c_raw = (nr_lum > 0.0 && rtgi_finite(vec4(nr_lum, 0.0, 0.0, 0.0)))
+                            ? nr_lum * (jac_ic.y * rcp_pi) : 0.0;
+                        if (p_c_raw > 0.0) {
+                            float p_c_of_i = p_c_raw * jac_ic.x;
+                            float num_i = m_scale * nr.target_pdf;
+                            float m_i_unnorm = n_cnt * (num_i / max(num_i + float(c_count) * p_c_of_i, 1e-20));
+                            float cand_w_i = m_i_unnorm * p_c_of_i * nr.weight;
+                            if (cand_w_i > 0.0 && rtgi_finite(vec4(cand_w_i, p_c_raw, 0.0, 0.0))) {
+                                gi_rng = lowbias32(gi_rng);
+                                float u_pick = float(gi_rng >> 8u) * (1.0 / 16777216.0);
+                                comb_w_sum += cand_w_i;
+                                if (u_pick * comb_w_sum < cand_w_i) {
+                                    win_mode = 1;
+                                    win_tap_p = uint(tap.x) | (uint(tap.y) << 16u);
+                                    win_pdf = p_c_raw;
                                 }
                             }
-                        }
-                    }
-                }
-
-                if (do_trace) {
-                    vis_trans_p = restir_gi_trace_visibility_packed(
-                        voxel_sampler, origin, trace_pos, trace_kind
-                    );
-                }
-
-                bool vis_ok = (vis_trans_p >> 31u) != 0u;
-                uint trans_rgb_p = vis_trans_p & 0x00FFFFFFu;
-
-                if (is_center_step) {
-                    if (do_trace) {
-                        if (!vis_ok) {
-                            gi_st &= ~(1u << 28u);
-                        }
-                        win_trans_p = trans_rgb_p;
-                    }
-                    break;
-                }
-
-                if (update_last) {
-                    gi_st = (gi_st & ~(7u << 29u)) | (uint(i + 1) << 29u) | (vis_ok ? (1u << 31u) : 0u);
-                    last_gi_trans_p = trans_rgb_p;
-                }
-
-                if (vis_ok) {
-                    float u_pick = random_dimension(gi_seed, i);
-                    if (cand_w_i > 0.0 && rtgi_finite(vec4(cand_w_i, p_c_raw, 0.0, 0.0))) {
-                        comb_w_sum += cand_w_i;
-                        if (u_pick * comb_w_sum < cand_w_i) {
-                            gi_st = (gi_st & ~(15u << 24u)) | (uint(i + 1) << 24u);
-                            win_pdf = p_c_raw;
-                            win_trans_p = trans_rgb_p;
                         }
                     }
                 }
             }
+
+            if (m_gi_neighbors <= 0.0) {
+                if (center_valid) {
+                    win_mode = 2;
+                    win_pdf = c_pdf;
+                    comb_w_sum = c_weight * c_pdf;
+                }
+            } else {
+                if (center_valid) {
+                    float w_c = m_c_unnorm * c_pdf * c_weight;
+                    if (w_c > 0.0 && rtgi_finite(vec4(w_c, c_pdf, 0.0, 0.0))) {
+                        gi_rng = lowbias32(gi_rng);
+                        float u_pick = float(gi_rng >> 8u) * (1.0 / 16777216.0);
+                        comb_w_sum += w_c;
+                        if (u_pick * comb_w_sum < w_c) {
+                            win_mode = 2;
+                            win_pdf = c_pdf;
+                        }
+                    }
+                }
+                comb_w_sum /= m_gi_neighbors;
+            }
         }
 
-        // Reconstruct winning reservoir from L1 cache after the DDA loop exits.
-        RestirGiReservoir combined_gi = restir_gi_empty_reservoir();
-        combined_gi.count = (gi_st >> 17u) & 127u;
-        vec3 gi_winning_trans = unpackUnorm4x8(win_trans_p).rgb;
-        uint win_enc = (gi_st >> 24u) & 15u;
-        if (win_enc > 0u && win_pdf > 0.0 && comb_w_sum > 0.0 && ((gi_st >> 28u) & 1u) != 0u) {
-            ivec2 win_tap = (win_enc == 5u)
+        // Single post-RIS visibility ray for the winning candidate (skipped when
+        // center wins with untinted transmittance or neighbor shares center's hit).
+        vec3 indirect_gi = vec3(0.0);
+        if (win_mode != 0 && win_pdf > 0.0 && comb_w_sum > 0.0) {
+            ivec2 win_tap = (win_mode == 2)
                 ? texel
-                : ivec2(int(nb_tap_get(neighbor_tap_p, win_enc - 1u) & 65535u), int(nb_tap_get(neighbor_tap_p, win_enc - 1u) >> 16u));
+                : ivec2(int(win_tap_p & 65535u), int(win_tap_p >> 16u));
             RestirGiReservoir wr = restir_gi_unpack(
                 load_gi_reservoir(win_tap, target_res, restir_gi_temporal_bank)
             );
-            combined_gi.sample_data = wr.sample_data;
-            combined_gi.target_pdf = win_pdf;
-            combined_gi.weight = comb_w_sum / win_pdf;
-        }
-
-        vec3 indirect_gi = vec3(0.0);
-        if (combined_gi.sample_data.kind != restir_gi_kind_empty && combined_gi.weight > 0.0) {
-            indirect_gi = restir_gi_shade(
-                origin, world_normal, combined_gi, gi_winning_trans, two_sided
-            );
+            bool need_vis = (win_mode == 1) || c_tinted;
+            if (win_mode == 1 && center_valid && !c_tinted
+                && wr.sample_data.kind == c_kind
+                && wr.sample_data.pos_or_dir == c_pos
+                && (wr.sample_data.kind == restir_gi_kind_env || wr.sample_data.normal_face == c_nface)) {
+                need_vis = false;
+            }
+            bool vis_ok = true;
+            vec3 win_trans = unpackUnorm4x8(c_trans_p).rgb;
+            if (need_vis) {
+                uint vp = restir_gi_trace_visibility_packed(
+                    voxel_sampler, origin, wr.sample_data.pos_or_dir, wr.sample_data.kind
+                );
+                vis_ok = (vp >> 31u) != 0u;
+                win_trans = unpackUnorm4x8(vp & 0x00FFFFFFu).rgb;
+            }
+            if (vis_ok && wr.sample_data.kind != restir_gi_kind_empty) {
+                wr.target_pdf = win_pdf;
+                wr.weight = comb_w_sum / win_pdf;
+                indirect_gi = restir_gi_shade(
+                    origin, world_normal, wr, win_trans, two_sided
+                );
+            }
         }
         bool ok_gi = rtgi_finite(vec4(indirect_gi, 0.0))
             && all(greaterThanEqual(indirect_gi, vec3(0.0)));
