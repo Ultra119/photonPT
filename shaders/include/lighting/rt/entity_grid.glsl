@@ -14,6 +14,7 @@
 // Structured layout (16-byte aligned for 128-bit vectorized `uvec4` loads):
 //   ent_cam_pad[512]     : 2,048 B    (CameraStateBuffer)
 //   ent_hdr[16]          : 64 B       (even/odd counts, active_tri_count, ref_cursor, even/odd AABBs)
+//   ent_brick_occ[28]    : 112 B      (4x4x4 coarse brick occupancy: 12x6x12 = 864 bits, 2 L0 lines)
 //   ent_occ[1728]        : 6,912 B    (1-bit-per-cell occupancy, 6.9 KiB L1-resident)
 //   ent_counts[55296]    : 221,184 B  (cleared to 0 by shadowcomp1_a)
 //   ent_offsets[55296]   : 221,184 B  ((start & 0xFFFF) | (cnt << 16))
@@ -34,11 +35,13 @@ const ivec3 ENT_GRID_DIM = ivec3(ENT_GRID_DIM_X, ENT_GRID_DIM_Y, ENT_GRID_DIM_Z)
 const vec3 ENT_GRID_DIM_F = vec3(48.0, 24.0, 48.0);
 const uint ENT_GRID_CELLS = 55296u;
 const uint ENT_OCC_WORDS = 1728u;
+const uint ENT_BRICK_WORDS = 28u;
 const uint ENT_MAX_TRIS = 16384u;
 const uint ENT_MAX_REFS = 65536u;
 
 const uint ENT_FLAG_TRANSLUCENT = 1u;
 const uint ENT_FLAG_BLOCK_ENTITY = 2u;
+const uint ENT_FLAG_QUAD = 4u;
 
 const uint VOXEL_SHAPE_BLOCK_ENTITY_BIT = 1u << 28u;
 
@@ -49,6 +52,7 @@ layout(std430, binding = 9) buffer EntityGridBuffer {
 #endif
     uint ent_cam_pad[512];
     uint ent_hdr[16];
+    uint ent_brick_occ[28];
     uint ent_occ[1728];
     uint ent_counts[55296];
     uint ent_offsets[55296];
@@ -88,70 +92,60 @@ bool entity_grid_has_triangles() {
     return ent_tris.length() >= ENT_MAX_TRIS * 3u && ent_hdr[2u] > 0u;
 }
 
-// Flat Wave32-friendly DDA with tight 1/16th per-cell sub-AABB rejection and
-// 128-bit vectorized uvec4 triangle loads.
+struct EntityGridAABB {
+    vec3 bmin;
+    vec3 bmax;
+    bool valid;
+};
+
+EntityGridAABB entity_grid_load_aabb(int frame_counter) {
+    EntityGridAABB box = EntityGridAABB(vec3(0.0), vec3(0.0), false);
+    if (!entity_grid_has_triangles()) {
+        return box;
+    }
+    uint parity = uint(frame_counter & 1);
+    uint aabb_base = 4u + parity * 6u;
+    uint min_inv_x = ent_hdr[aabb_base + 0u];
+    uint max_qx = ent_hdr[aabb_base + 3u];
+    if (min_inv_x == 0u || max_qx == 0u) {
+        return box;
+    }
+    box.bmin = vec3(
+        float(0xFFFFu - min_inv_x),
+        float(0xFFFFu - ent_hdr[aabb_base + 1u]),
+        float(0xFFFFu - ent_hdr[aabb_base + 2u])
+    ) * (1.0 / 256.0);
+    box.bmax = vec3(
+        float(max_qx),
+        float(ent_hdr[aabb_base + 4u]),
+        float(ent_hdr[aabb_base + 5u])
+    ) * (1.0 / 256.0);
+    box.valid = true;
+    return box;
+}
+
+// Flat Wave32-friendly DDA with L0-resident 4x4x4 coarse brick skipping,
+// tight 1/16th per-cell sub-AABB rejection, and 128-bit vectorized uvec4 loads.
+// Caller supplies entity-space origin `ro`, ray_dir, safe inv_d, t_min, and
+// pre-clipped [t_enter, t_exit] against the global EntityGridAABB.
 // Returns vec4(transmittance.rgb, closest_hit_dist) by value (0 out params):
 //   w < 0.0  : completely unoccluded (transmittance = 1.0)
 //   rgb == 0 : opaque hit at distance w
 //   rgb > 0  : translucent hit(s) with colored tint, closest hit w
-vec4 entity_trace_visibility(
-    vec3 origin_vox,
+vec4 entity_trace_visibility_aabb(
+    vec3 ro,
     vec3 ray_dir,
+    vec3 inv_d,
     float t_min,
-    float t_max,
-    int frame_counter
+    float t_enter,
+    float t_exit
 ) {
-    if (t_max <= t_min || !entity_grid_has_triangles()) {
-        return vec4(1.0, 1.0, 1.0, -1.0);
-    }
-
-    uint parity = uint(frame_counter & 1);
-    uint aabb_base = 4u + parity * 6u;
-    vec3 ro = voxel_to_entity_space(origin_vox);
-    vec3 safe_d = vec3(
-        abs(ray_dir.x) < 1e-6 ? (ray_dir.x < 0.0 ? -1e-6 : 1e-6) : ray_dir.x,
-        abs(ray_dir.y) < 1e-6 ? (ray_dir.y < 0.0 ? -1e-6 : 1e-6) : ray_dir.y,
-        abs(ray_dir.z) < 1e-6 ? (ray_dir.z < 0.0 ? -1e-6 : 1e-6) : ray_dir.z
-    );
-    vec3 inv_d = rcp(safe_d);
-
-    float t_enter;
-    float t_exit;
-    {
-        uint min_inv_x = ent_hdr[aabb_base + 0u];
-        uint max_qx = ent_hdr[aabb_base + 3u];
-        if (min_inv_x == 0u || max_qx == 0u) {
-            return vec4(1.0, 1.0, 1.0, -1.0);
-        }
-        vec3 aabb_min = vec3(
-            float(0xFFFFu - min_inv_x),
-            float(0xFFFFu - ent_hdr[aabb_base + 1u]),
-            float(0xFFFFu - ent_hdr[aabb_base + 2u])
-        ) * (1.0 / 256.0);
-        vec3 aabb_max = vec3(
-            float(max_qx),
-            float(ent_hdr[aabb_base + 4u]),
-            float(ent_hdr[aabb_base + 5u])
-        ) * (1.0 / 256.0);
-
-        vec3 t0 = (aabb_min - ro) * inv_d;
-        vec3 t1 = (aabb_max - ro) * inv_d;
-        t_enter = max(max_of(min(t0, t1)), t_min);
-        t_exit = min(min_of(max(t0, t1)), t_max);
-    }
-    if (!(t_exit > t_enter)) {
-        return vec4(1.0, 1.0, 1.0, -1.0);
-    }
-
     vec3 p_start = clamp(ro + ray_dir * (t_enter + 1e-4), vec3(0.0), ENT_GRID_DIM_F - vec3(1e-4));
     ivec3 cell = ivec3(floor(p_start));
-    ivec3 step_i = ivec3(
-        ray_dir.x >= 0.0 ? 1 : -1,
-        ray_dir.y >= 0.0 ? 1 : -1,
-        ray_dir.z >= 0.0 ? 1 : -1
-    );
-    vec3 t_max_v = (vec3(cell + max(step_i, ivec3(0))) - ro) * inv_d;
-    vec3 t_delta = abs(inv_d);
+    uint step_bits = (ray_dir.x >= 0.0 ? 1u : 0u)
+        | (ray_dir.y >= 0.0 ? 2u : 0u)
+        | (ray_dir.z >= 0.0 ? 4u : 0u);
+    vec3 t_max_v = (vec3(cell + ivec3(step_bits & 1u, (step_bits >> 1u) & 1u, step_bits >> 2u)) - ro) * inv_d;
 
     f16vec3 tr = f16vec3(1.0);
     float best_t = t_exit;
@@ -161,6 +155,35 @@ vec4 entity_trace_visibility(
 
     int max_steps = 48 + int(t_exit < -1.0);
     for (int s = 0; s < max_steps; ++s) {
+        ivec3 sp = ivec3(step_bits & 1u, (step_bits >> 1u) & 1u, step_bits >> 2u);
+        // 4x4x4 coarse brick early-skip (27 uints = 108 bytes, L0-resident).
+        ivec3 bc = cell >> 2;
+        uint b_idx = uint((bc.y * 12 + bc.z) * 12 + bc.x);
+        if ((ent_brick_occ[b_idx >> 5u] & (1u << (b_idx & 31u))) == 0u) {
+            ivec3 b_next = (bc + sp) << 2;
+            vec3 b_t = (vec3(b_next) - ro) * inv_d;
+            float b_exit = min_of(b_t);
+            if (b_exit >= best_t) {
+                break;
+            }
+            bvec3 b_mask = lessThanEqual(b_t, min(b_t.yzx, b_t.zxy));
+            vec3 p_adv = ro + ray_dir * b_exit;
+            ivec3 b_lo = bc << 2;
+            ivec3 next_cell = clamp(ivec3(floor(p_adv)), b_lo, b_lo + ivec3(3));
+            ivec3 b_step_cell = b_next + (sp - ivec3(1));
+            cell = ivec3(
+                b_mask.x ? b_step_cell.x : next_cell.x,
+                b_mask.y ? b_step_cell.y : next_cell.y,
+                b_mask.z ? b_step_cell.z : next_cell.z
+            );
+            if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ENT_GRID_DIM))) {
+                break;
+            }
+            cell_t0 = b_exit;
+            t_max_v = (vec3(cell + sp) - ro) * inv_d;
+            continue;
+        }
+
         float cell_t1 = min(min_of(t_max_v), best_t);
         uint c_idx = entity_cell_index(cell);
         uint occ = ent_occ[c_idx >> 5u];
@@ -186,21 +209,30 @@ vec4 entity_trace_visibility(
             if (sub_exit > sub_enter) {
                 uint meta = ent_offsets[c_idx];
                 uint start = meta & 0xFFFFu;
-                uint cnt = min(meta >> 16u, 96u);
+                uint cnt = min(meta >> 16u, min(96u, start < ENT_MAX_REFS ? (ENT_MAX_REFS - start) : 0u));
+                // Tight 6x6x6 local slab bitmask of ray segment [sub_enter, sub_exit]
+                // inside this cell (conservative +/-0.01 pad -> 0 false misses).
+                vec3 rp0 = ro + ray_dir * sub_enter - vec3(cell);
+                vec3 rp1 = ro + ray_dir * sub_exit - vec3(cell);
+                vec3 r_lo6 = clamp(min(rp0, rp1) - vec3(0.01), vec3(0.0), vec3(1.0)) * 6.0;
+                vec3 r_hi6 = clamp(max(rp0, rp1) + vec3(0.01), vec3(0.0), vec3(1.0)) * 6.0;
+                uvec3 rql = uvec3(clamp(floor(r_lo6), vec3(0.0), vec3(5.0)));
+                uvec3 rqh = max(uvec3(clamp(ceil(r_hi6) - 1.0, vec3(0.0), vec3(5.0))), rql);
+                uint ray_slab = ((2u << rqh.x) - (1u << rql.x))
+                    | (((2u << rqh.y) - (1u << rql.y)) << 6u)
+                    | (((2u << rqh.z) - (1u << rql.z)) << 12u);
+
                 uint k_end = cnt + uint(t_exit < -1.0);
                 for (uint k = 0u; k < k_end; ++k) {
-                    uint ref_i = start + k;
-                    if (ref_i >= ENT_MAX_REFS) {
-                        break;
+                    uint ref_w = ent_refs[start + k];
+                    uint ov = (ref_w >> 14u) & ray_slab;
+                    if ((ov & 0x3Fu) == 0u || (ov & 0xFC0u) == 0u || (ov & 0x3F000u) == 0u) {
+                        continue;
                     }
-                    uint tb = ent_refs[ref_i] * 3u;
-                    uvec4 w0 = ent_tris[tb + 0u];
-                    uvec4 w1 = ent_tris[tb + 1u];
-                    uvec4 w2 = ent_tris[tb + 2u];
-
-                    vec3 v0 = uintBitsToFloat(w0.xyz);
-                    vec3 e1 = uintBitsToFloat(w1.xyz);
-                    vec3 e2 = uintBitsToFloat(w2.xyz);
+                    uint tb = (ref_w & 0x3FFFu) * 3u;
+                    vec3 v0 = uintBitsToFloat(ent_tris[tb + 0u].xyz);
+                    vec3 e1 = uintBitsToFloat(ent_tris[tb + 1u].xyz);
+                    vec3 e2 = uintBitsToFloat(ent_tris[tb + 2u].xyz);
 
                     vec3 pvec = cross(ray_dir, e2);
                     float det = dot(e1, pvec);
@@ -215,15 +247,18 @@ vec4 entity_trace_visibility(
                     }
                     vec3 qvec = cross(tvec, e1);
                     float bv = dot(ray_dir, qvec) * inv_det;
-                    if (bv < 0.0 || (bu + bv) > 1.0) {
+                    if (bv < 0.0 || bv > 1.0) {
                         continue;
                     }
                     float thit = dot(e2, qvec) * inv_det;
-                    if (thit <= t_enter || thit >= best_t) {
+                    if (thit <= t_min || thit >= best_t) {
                         continue;
                     }
 
-                    uint meta0 = w0.w;
+                    uint meta0 = ent_tris[tb + 0u].w;
+                    if ((meta0 & (ENT_FLAG_QUAD << 24u)) == 0u && (bu + bv) > 1.0) {
+                        continue;
+                    }
                     uint mask16 = meta0 & 0xFFFFu;
                     if (mask16 != 0xFFFFu) {
                         uint bit = entity_tri_cutout_bit(vec2(bu, bv));
@@ -236,7 +271,7 @@ vec4 entity_trace_visibility(
                     if ((flags & ENT_FLAG_TRANSLUCENT) != 0u) {
                         if (thit >= cell_t0 - 1e-4 && thit <= cell_t1 + 1e-4) {
                             float alpha = float((meta0 >> 16u) & 255u) * (1.0 / 255.0);
-                            vec3 alb = unpackUnorm4x8(w1.w).rgb;
+                            vec3 alb = unpackUnorm4x8(ent_tris[tb + 1u].w).rgb;
                             vec3 tint_tr = mix(vec3(1.0), clamp(alb * 1.45, vec3(0.05), vec3(0.95)), clamp01(alpha * 0.85));
                             tr *= f16vec3(tint_tr);
                             if (closest_any < 0.0 || thit < closest_any) {
@@ -244,12 +279,15 @@ vec4 entity_trace_visibility(
                             }
                         }
                     } else {
+                        if (thit <= cell_t1 + 1e-4) {
+                            return vec4(0.0, 0.0, 0.0, thit);
+                        }
                         best_t = thit;
                         closest_any = thit;
                         hit_opaque = true;
                     }
                 }
-                if (hit_opaque) {
+                if (hit_opaque && best_t <= cell_t1 + 1e-4) {
                     return vec4(0.0, 0.0, 0.0, best_t);
                 }
             }
@@ -261,14 +299,45 @@ vec4 entity_trace_visibility(
         cell_t0 = cell_t1;
 
         bvec3 step_mask = lessThanEqual(t_max_v, min(t_max_v.yzx, t_max_v.zxy));
-        cell += ivec3(step_mask) * step_i;
-        t_max_v += mix(vec3(0.0), t_delta, step_mask);
+        cell += ivec3(step_mask) * (sp * 2 - ivec3(1));
+        t_max_v += mix(vec3(0.0), abs(inv_d), step_mask);
         if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ENT_GRID_DIM))) {
             break;
         }
     }
 
-    return vec4(vec3(tr), closest_any);
+    return hit_opaque ? vec4(0.0, 0.0, 0.0, best_t) : vec4(vec3(tr), closest_any);
+}
+
+vec4 entity_trace_visibility(
+    vec3 origin_vox,
+    vec3 ray_dir,
+    float t_min,
+    float t_max,
+    int frame_counter
+) {
+    if (t_max <= t_min) {
+        return vec4(1.0, 1.0, 1.0, -1.0);
+    }
+    EntityGridAABB box = entity_grid_load_aabb(frame_counter);
+    if (!box.valid) {
+        return vec4(1.0, 1.0, 1.0, -1.0);
+    }
+    vec3 ro = voxel_to_entity_space(origin_vox);
+    vec3 safe_d = vec3(
+        abs(ray_dir.x) < 1e-6 ? (ray_dir.x < 0.0 ? -1e-6 : 1e-6) : ray_dir.x,
+        abs(ray_dir.y) < 1e-6 ? (ray_dir.y < 0.0 ? -1e-6 : 1e-6) : ray_dir.y,
+        abs(ray_dir.z) < 1e-6 ? (ray_dir.z < 0.0 ? -1e-6 : 1e-6) : ray_dir.z
+    );
+    vec3 inv_d = rcp(safe_d);
+    vec3 t0 = (box.bmin - ro) * inv_d;
+    vec3 t1 = (box.bmax - ro) * inv_d;
+    float t_enter = max(max_of(min(t0, t1)), t_min);
+    float t_exit = min(min_of(max(t0, t1)), t_max);
+    if (!(t_exit > t_enter)) {
+        return vec4(1.0, 1.0, 1.0, -1.0);
+    }
+    return entity_trace_visibility_aabb(ro, ray_dir, inv_d, t_min, t_enter, t_exit);
 }
 
 #endif // ENTITY_GRID_READONLY

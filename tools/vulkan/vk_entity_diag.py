@@ -116,6 +116,30 @@ def inspect_di(vf: Viewfinder) -> None:
     print(f"bufferObject.3: {len(raw)} bytes, half_n={half_n} (960x503={w_gi*h_gi})")
     arr = np.frombuffer(raw, dtype=np.uint32).reshape(2, h_gi, w_gi, 4)
     for bank in (0, 1):
+        full_r0 = arr[bank, :, :, 0]
+        full_val = (full_r0 >> 31) != 0
+        full_cells = np.where(full_val, full_r0 & 0x0FFFFFFF, 0)
+        # Count unique valid emitters in each 2x2 half-res stencil and 4x2 (8x4 full-res wave) tile
+        c00 = full_cells[:-1, :-1]; c10 = full_cells[:-1, 1:]
+        c01 = full_cells[1:, :-1];  c11 = full_cells[1:, 1:]
+        any_v = (c00 | c10 | c01 | c11) != 0
+        n1 = (c00 != 0).astype(np.int32)
+        n2 = ((c10 != 0) & (c10 != c00)).astype(np.int32)
+        n3 = ((c01 != 0) & (c01 != c00) & (c01 != c10)).astype(np.int32)
+        n4 = ((c11 != 0) & (c11 != c00) & (c11 != c10) & (c11 != c01)).astype(np.int32)
+        cnt2x2 = n1 + n2 + n3 + n4
+        if np.any(any_v):
+            hist = [int(np.sum(cnt2x2[any_v] == k)) for k in (1, 2, 3, 4)]
+            tot = int(np.sum(any_v))
+            print(f"Bank {bank} whole-screen 2x2 lit={tot}: 1em={hist[0]/tot*100:.1f}% 2em={hist[1]/tot*100:.1f}% 3em={hist[2]/tot*100:.1f}% 4em={hist[3]/tot*100:.1f}%")
+            # Also check 4x2 half-res tiles (= 8x4 full-res Wave32!)
+            th, tw = (h_gi // 2) * 2, (w_gi // 4) * 4
+            tiles = full_cells[:th, :tw].reshape(th // 2, 2, tw // 4, 4).transpose(0, 2, 1, 3).reshape(-1, 8)
+            t_lit = np.any(tiles != 0, axis=1)
+            t_uniq = [len(set(row[row != 0].tolist())) for row in tiles[t_lit]]
+            if t_uniq:
+                tu = np.array(t_uniq)
+                print(f"  Wave32 8x4 tiles lit={len(tu)}: 1em={np.mean(tu==1)*100:.1f}% 2em={np.mean(tu==2)*100:.1f}% 3em={np.mean(tu==3)*100:.1f}% 4+em={np.mean(tu>=4)*100:.1f}% max={tu.max()}")
         patch = arr[bank, 60:76, 480:496, :]  # corresponds to y=120..152, x=960..992
         r0 = patch[:, :, 0]
         valid = (r0 >> 31) != 0
@@ -139,6 +163,64 @@ def inspect_di(vf: Viewfinder) -> None:
             )
 
 
+def inspect_grid(vf: Viewfinder) -> None:
+    import numpy as np
+    res = vf.tool("dump_ssbo", index=9)
+    path_str = res.get("path") or res.get("file") or res.get("outputPath") or res.get("binPath")
+    raw = Path(path_str).read_bytes()
+    u32 = np.frombuffer(raw, dtype=np.uint32)
+    off = 512
+    hdr = u32[off:off+16]; off += 16
+    brick_occ = u32[off:off+28]; off += 28
+    occ = u32[off:off+1728]; off += 1728
+    counts = u32[off:off+55296]; off += 55296
+    offsets = u32[off:off+55296]; off += 55296
+    cursors = u32[off:off+55296]; off += 55296
+    caabb = u32[off:off+55296]; off += 55296
+    cnts = offsets >> 16
+    nonempty = np.where(cnts > 0)[0]
+    brick_bits = sum(bin(int(w)).count("1") for w in brick_occ)
+    occ_bits = sum(bin(int(w)).count("1") for w in occ)
+    print(f"active_tris={hdr[2]} ref_cursor={hdr[3]} brick_bits={brick_bits}/864 occ_cells={occ_bits}/55296 nonempty_offsets={len(nonempty)}")
+    if len(nonempty) > 0:
+        top_idx = nonempty[np.argsort(-cnts[nonempty])[:15]]
+        print(f"  cell tri counts: min={cnts[nonempty].min()} med={int(np.median(cnts[nonempty]))} p90={int(np.percentile(cnts[nonempty], 90))} max={cnts[nonempty].max()}")
+        for ci in top_idx:
+            cx = int(ci % 48); cyz = int(ci // 48); cz = cyz % 48; cy = cyz // 48
+            ab = int(caabb[ci])
+            lo = (ab & 15, (ab >> 4) & 15, (ab >> 8) & 15)
+            hi = (((ab >> 12) & 15) + 1, ((ab >> 16) & 15) + 1, ((ab >> 20) & 15) + 1)
+            print(f"    cell({cx:2d},{cy:2d},{cz:2d}): cnt={int(cnts[ci]):3d} sub_aabb={lo}..{hi}")
+    # Inspect captured triangles stats
+    refs = u32[off:off+65536]; off += 65536
+    n_tri = int(hdr[2])
+    if n_tri > 0:
+        tris = u32[off:off + n_tri * 12].reshape(n_tri, 12)
+        v0 = tris[:, 0:3].view(np.float32)
+        e1 = tris[:, 4:7].view(np.float32)
+        e2 = tris[:, 8:11].view(np.float32)
+        meta0 = tris[:, 3]
+        mask16 = meta0 & 0xFFFF
+        alpha = (meta0 >> 16) & 0xFF
+        flags = meta0 >> 24
+        ids = tris[:, 11]
+        areas = 0.5 * np.linalg.norm(np.cross(e1, e2), axis=1)
+        uniq_ids, id_cnts = np.unique(ids, return_counts=True)
+        print(f"  tris={n_tri}: full_mask={int(np.sum(mask16==0xFFFF))} cutout={int(np.sum(mask16!=0xFFFF))} trans={int(np.sum((flags&1)!=0))} be={int(np.sum((flags&2)!=0))}")
+        print(f"  areas: min={areas.min():.5f} p10={np.percentile(areas,10):.4f} p50={np.percentile(areas,50):.4f} max={areas.max():.4f} (<0.005: {int(np.sum(areas<0.005))})")
+        print(f"  entityIds: {list(zip(uniq_ids.tolist(), id_cnts.tolist()))}")
+        # Check how many triangles form rectangular quads with the adjacent triangle (v0_i + e1_i + e2_i == v0_j)
+        # Check unique plane normals / coplanar pairs
+        normals = np.cross(e1, e2)
+        nlen = np.linalg.norm(normals, axis=1, keepdims=True)
+        normals = normals / np.maximum(nlen, 1e-8)
+        coplanar_adj = 0
+        for i in range(0, n_tri - 1, 2):
+            if abs(np.dot(normals[i], normals[i+1])) > 0.999 and abs(np.dot(v0[i+1] - v0[i], normals[i])) < 1e-3:
+                coplanar_adj += 1
+        print(f"  adjacent coplanar pairs (quads): {coplanar_adj}/{n_tri // 2}")
+
+
 def main() -> int:
     vf = Viewfinder()
     if "--sigma" in sys.argv:
@@ -146,6 +228,9 @@ def main() -> int:
         return 0
     if "--di" in sys.argv:
         inspect_di(vf)
+        return 0
+    if "--grid" in sys.argv:
+        inspect_grid(vf)
         return 0
     hdr_res = vf.tool("inspect_ssbo", index=9, offset=2048, bytes=64)
     words = unpack_uints(hdr_res)
@@ -167,7 +252,7 @@ def main() -> int:
 
     n_tri = min(words[2], 2)
     if n_tri > 0:
-        tri_off = 2048 + (16 + 1728 + 4 * 55296 + 65536) * 4
+        tri_off = 2048 + (16 + 28 + 1728 + 4 * 55296 + 65536) * 4
         tri_res = vf.tool("inspect_ssbo", index=9, offset=tri_off, bytes=n_tri * 48)
         twords = unpack_uints(tri_res)
         print(f"=== First {n_tri} captured triangles ===")

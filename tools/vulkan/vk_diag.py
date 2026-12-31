@@ -56,6 +56,17 @@ SHADOW_SLOTS = [
     "BASE_A2",
 ]
 
+BLOCKLIGHT_SLOTS = [
+    "BASE_A1",
+    "no_entity_trace",
+    "ent_dda_only",
+    "no_voxel_dda",
+    "no_cardinal",
+    "max_1_emitter",
+    "no_temporal",
+    "BASE_A2",
+]
+
 
 def gpu_telemetry():
     power_w = None
@@ -333,7 +344,11 @@ def cmd_info(vf: Viewfinder):
         print(" ", e)
 
 
-def cmd_profile(vf: Viewfinder, frames: int, windows: int, warmup: int, freeze: bool, nan: bool, cardinals: bool):
+def cmd_profile(vf: Viewfinder, frames: int, windows: int, warmup: int, freeze: bool, nan: bool, cardinals: bool, do_reload: bool = False, settle: float = 2.0):
+    if do_reload:
+        _reload_and_verify(vf, "profile")
+        if settle > 0:
+            time.sleep(settle)
     if freeze:
         try:
             vf.tool("control_ticks", action="freeze")
@@ -625,6 +640,98 @@ def run_bisect_cinema(vf: Viewfinder, frames: int, windows: int, warmup: int, se
     )
 
 
+def run_bisect_blocklight(vf: Viewfinder, frames: int, windows: int, warmup: int, settle: float):
+    n_slots = len(BLOCKLIGHT_SLOTS)
+    slot_len = warmup + frames * windows + 45
+
+    touched = [
+        "shaders/program/d1_clouds_setup.csh",
+        "shaders/program/shadows/blocklight_trace_temporal.csh",
+        "shaders/include/lighting/rt/entity_grid.glsl",
+    ]
+    originals = {f: (ROOT / f).read_bytes() for f in touched}
+    print(f"\n[blocklight] 1-reload multiplexed sweep: {n_slots} slots x {slot_len} frames (~{n_slots*slot_len/80:.0f}s) ...", flush=True)
+    try:
+        setup_path = ROOT / "shaders/program/d1_clouds_setup.csh"
+        setup_path.write_text(_inject_fc_probe_setup(originals["shaders/program/d1_clouds_setup.csh"].decode("utf-8")), encoding="utf-8")
+
+        slot_expr = f"((frameCounter / {slot_len}) % {n_slots})"
+
+        bl_rel = "shaders/program/shadows/blocklight_trace_temporal.csh"
+        bl_src = originals[bl_rel].decode("utf-8")
+        patches_bl = [
+            (
+                "if (has_entities && em_y > 0.005 && max_of(vis_trans) > 1e-4) {",
+                f"if (has_entities && em_y > 0.005 && max_of(vis_trans) > 1e-4 && ({slot_expr} != 1)) {{",
+                1,
+            ),
+            (
+                "vec4 vvis = trace_blocklight_voxel_vis(",
+                f"vec4 vvis = ({slot_expr} == 3) ? vec4(1.0, 1.0, 1.0, -1.0) : trace_blocklight_voxel_vis(",
+                2,
+            ),
+            (
+                "if (cell_cnt > 0 && avg_restir_y > 0.015) {",
+                f"if (cell_cnt > 0 && avg_restir_y > 0.015 && ({slot_expr} != 4)) {{",
+                1,
+            ),
+            (
+                "int s_end = cell_cnt + int(frameCounter < -1);",
+                f"int s_end = (({slot_expr} == 5) ? min(cell_cnt, 1) : cell_cnt) + int(frameCounter < -1);",
+                1,
+            ),
+            (
+                "BlocklightHistorySample hist = gather_blocklight_history(",
+                f"if ({slot_expr} == 6) {{ bl_store_history(texel, full_size, bank, center_raw.rgb, 0.0, 0.0, 1.0, 0.0, dom_light_dir, true, false, fol_hint); return; }}\n    BlocklightHistorySample hist = gather_blocklight_history(",
+                1,
+            ),
+        ]
+        for target, repl, cnt in patches_bl:
+            if target not in bl_src:
+                raise RuntimeError(f"blocklight bisect anchor not found: {target}")
+            bl_src = bl_src.replace(target, repl, cnt)
+        (ROOT / bl_rel).write_text(bl_src, encoding="utf-8")
+
+        eg_rel = "shaders/include/lighting/rt/entity_grid.glsl"
+        eg_src = originals[eg_rel].decode("utf-8")
+        patches_eg = [
+            (
+                "uint k_end = cnt + uint(t_exit < -1.0);",
+                f"uint k_end = (({slot_expr} == 2) ? 0u : cnt) + uint(t_exit < -1.0);",
+                1,
+            ),
+        ]
+        for target, repl, cnt in patches_eg:
+            if target not in eg_src:
+                raise RuntimeError(f"entity_grid bisect anchor not found: {target}")
+            eg_src = eg_src.replace(target, repl, cnt)
+        (ROOT / eg_rel).write_text(eg_src, encoding="utf-8")
+
+        _reload_and_verify(vf, "blocklight_mux")
+        captured = _sweep_multiplexed_slots(vf, n_slots, slot_len, BLOCKLIGHT_SLOTS, frames, windows, warmup, settle)
+    finally:
+        for rel, data in originals.items():
+            (ROOT / rel).write_bytes(data)
+        _reload_and_verify(vf, "blocklight_restore")
+
+    a1, a2 = captured[0], captured[n_slots - 1]
+    b_d3h = 0.5 * (a1["pass_med"].get("deferred3_h", 0.0) + a2["pass_med"].get("deferred3_h", 0.0))
+    b_w = 0.5 * (a1["wall_ms"] + a2["wall_ms"])
+    anchor_d = abs(a2["pass_med"].get("deferred3_h", 0.0) - a1["pass_med"].get("deferred3_h", 0.0))
+
+    print(f"\n=== DEFERRED3_H 1-RELOAD BISECTION (base={b_d3h:.3f} ms, anchor Δ={anchor_d:.3f} ms) ===")
+    print(f"  {'Probe':22s} {'d3_h (ms)':>10s} {'Saved(-Δ)':>10s} {'%d3_h':>7s} {'Δwall':>8s}")
+    print("  " + "-" * 64)
+    for slot_id in range(1, n_slots - 1):
+        name = BLOCKLIGHT_SLOTS[slot_id]
+        st = captured.get(slot_id)
+        if not st:
+            continue
+        d3h = st["pass_med"].get("deferred3_h", 0.0)
+        saved = b_d3h - d3h
+        print(f"  {name:22s} {d3h:9.3f}m {saved:+9.3f}m {saved/max(b_d3h,1e-6)*100:6.1f}% {st['wall_ms']-b_w:+8.3f}")
+
+
 def cmd_bisect(vf: Viewfinder, suite: str, frames: int, windows: int, warmup: int, settle: float):
     try:
         vf.tool("control_ticks", action="freeze")
@@ -639,6 +746,8 @@ def cmd_bisect(vf: Viewfinder, suite: str, frames: int, windows: int, warmup: in
             run_bisect_shadow(vf, frames, windows, warmup, settle)
         elif s == "cinema":
             run_bisect_cinema(vf, frames, windows, warmup, settle)
+        elif s == "blocklight":
+            run_bisect_blocklight(vf, frames, windows, warmup, settle)
 
 
 def main():
@@ -654,9 +763,11 @@ def main():
     p_prof.add_argument("--no-freeze", action="store_true")
     p_prof.add_argument("--nan", action="store_true")
     p_prof.add_argument("--no-cardinals", action="store_true", help="Skip automatic dark-cardinal RADV audit")
+    p_prof.add_argument("--reload", action="store_true", help="Reload shaders before profiling")
+    p_prof.add_argument("--settle", type=float, default=2.0)
 
-    p_bis = sub.add_parser("bisect", help="Run 1-reload time-multiplexed bisection (unrec / shadow / cinema / all)")
-    p_bis.add_argument("--suite", choices=["unrec", "shadow", "cinema", "all"], default="unrec")
+    p_bis = sub.add_parser("bisect", help="Run 1-reload time-multiplexed bisection (unrec / shadow / cinema / blocklight / all)")
+    p_bis.add_argument("--suite", choices=["unrec", "shadow", "cinema", "blocklight", "all"], default="unrec")
     p_bis.add_argument("--frames", type=int, default=40)
     p_bis.add_argument("--windows", type=int, default=2)
     p_bis.add_argument("--warmup", type=int, default=15)
@@ -667,7 +778,7 @@ def main():
     if args.cmd == "info":
         cmd_info(vf)
     elif args.cmd == "profile":
-        cmd_profile(vf, args.frames, args.windows, args.warmup, not args.no_freeze, args.nan, not args.no_cardinals)
+        cmd_profile(vf, args.frames, args.windows, args.warmup, not args.no_freeze, args.nan, not args.no_cardinals, args.reload, args.settle)
     elif args.cmd == "bisect":
         cmd_bisect(vf, args.suite, args.frames, args.windows, args.warmup, args.settle)
 
