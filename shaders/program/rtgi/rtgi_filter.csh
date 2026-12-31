@@ -346,9 +346,10 @@ void main() {
             int opp = 7 - k;
             if (((oob_mask >> uint(opp)) & 1u) == 0u) {
                 float sym = clamp01(rtgi_get_tg(tg03, tg47, opp) / max(gw, 1e-4));
-                // Suppress one-sided wide-stride pulls perpendicular to 90-degree
-                // inner corners while keeping full symmetric support along the seam.
-                w *= mix(0.35 * young_factor, 1.0, sym);
+                // Gently damp one-sided wide-stride pulls perpendicular to 90-degree
+                // inner corners without starving the corner band down to 0 or
+                // toggling 0<->1 when TAA jitter flips an adjacent corner anchor.
+                w *= mix(mix(0.20, 0.45, young_factor), 1.0, sym);
             }
         }
         float sv_se = max(sv.a, spatial_se_gate);
@@ -459,10 +460,6 @@ void main() {
         if (weight <= 0.0) {
             continue;
         }
-        if (!is_foliage) {
-            float sym = clamp01(rtgi_get_tg(tg03, tg47, 7 - k) / max(weight, 1e-4));
-            weight *= mix(0.30, 1.0, sym);
-        }
         vec4 sample_value = vec4(
             (k == 0) ? tv0 : ((k == 1) ? tv1 : ((k == 2) ? tv2 : ((k == 3) ? tv3
           : ((k == 4) ? tv4 : ((k == 5) ? tv5 : ((k == 6) ? tv6 : tv7))))))
@@ -493,10 +490,10 @@ void main() {
 
 #if RTGI_FILTER_PASS == 2
     const float phi_pass = 0.70 * RTGI_FILTER_PHI;
-    const float sym_floor = 0.05;
+    const float sym_floor = 0.35;
 #else
     const float phi_pass = 0.85 * RTGI_FILTER_PHI;
-    const float sym_floor = 0.15;
+    const float sym_floor = 0.65;
 #endif
 
     // Process the 4 opposite pairs so unpaired taps perpendicular to a 90-degree
