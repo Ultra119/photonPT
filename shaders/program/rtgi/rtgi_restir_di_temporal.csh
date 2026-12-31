@@ -100,7 +100,9 @@ bool restir_find_previous_tap(
                 return true;
             }
         }
-        return false;
+        // Under TAA, subpixel jitter shifts by +/-0.5px even on a stationary
+        // camera; fall through to 2x2 reprojection on miss so distant roof
+        // stairs and grass blades keep M=28 instead of resetting to M=2!
     }
 
     vec3 previous_view = transform(gbufferPreviousModelView, scene_pos + displacement);
@@ -170,7 +172,7 @@ bool restir_find_previous_tap(
 RestirReservoir restir_temporal_reuse(
     bool prev_found, ivec2 best_tap, ivec2 target_res, uint prev_norm_p, int prev_bank,
     vec3 origin, uint norm_p, uvec4 initial_p, uint seed, bool two_sided, bool start_is_air,
-    inout bool emitter_removed, out uint prev_bounce_witness_p
+    bool borrowed_spatial, inout bool emitter_removed, out uint prev_bounce_witness_p
 ) {
     prev_bounce_witness_p = 0u;
     if (!prev_found) {
@@ -222,7 +224,7 @@ RestirReservoir restir_temporal_reuse(
     // Re-unpack prev & initial reservoirs and decode normals AFTER prev visibility
     // DDA so none of those VGPRs overlap with trace_voxel_segment().
     prev = restir_unpack(packed_prev);
-    prev.count = min(prev.count, restir_temporal_cap);
+    prev.count = min(prev.count, borrowed_spatial ? 6u : restir_temporal_cap);
     prev.sample_data.cell -= grid_shift;
 
     RestirReservoir initial = restir_unpack(initial_p);
@@ -344,10 +346,9 @@ void main() {
     bool two_sided = rtgi_is_foliage(material);
 
 #if INFO <= 3 && (defined RTGI_RESTIR_GI || defined RTGI_WORLD_CACHE) && GI_DEBUG != GI_DEBUG_EMITTER
-    // Wave32-aligned 4-phase hold for stationary converged half-res discovery tiles:
-    // deferred3_h already traces full-res visibility every frame, so 3/4 of converged
-    // tiles carry forward their unbiased temporal DI reservoir while still validating
-    // emitter_index_member() every frame for 1-frame broken-torch reset!
+    // Wave32-aligned 4-phase hold strictly for already-lit, fully converged
+    // (M >= 24) stationary half-res tiles: empty/shadowed pixels and unconverged
+    // distant/edge pixels ALWAYS run at 100% full rate + 4 candidates!
     uint wg_phase = (gl_WorkGroupID.x & 1u) | ((gl_WorkGroupID.y & 1u) << 1u);
     if (has_emitters && prev_any_emitter_seen && prev_state_ok
         && wg_phase != (uint(frameCounter) & 3u)) {
@@ -367,10 +368,7 @@ void main() {
                 && (two_sided || dot(world_normal, rtgi_guide_normal(p_guide)) >= 0.90)) {
                 uvec4 p_res = load_di_reservoir(texel, target_res, prev_bank);
                 uint p_cnt = (p_res.y >> 20u) & 2047u;
-                // Only hold already-lit reservoirs (>=12 frames) or deeply dark
-                // reservoirs (>=28 frames); never stall empty pixels that haven't
-                // converged yet.
-                if (((p_res.x >> 31u) != 0u && p_cnt >= 12u) || p_cnt >= 28u) {
+                if ((p_res.x >> 31u) != 0u && p_cnt >= 24u) {
                     bool still_valid = true;
                     bool hold_removed = false;
                     if ((p_res.x >> 31u) != 0u) {
@@ -435,10 +433,63 @@ void main() {
         texel, cur_linear_z, grid, target_res, bank, prev_hdr, prev_state_ok,
         scene_pos, world_normal, material, prev_tap, prev_world_normal
     );
-    // Pack texel, prev_tap, and prev_world_normal tightly across restir_sample_initial
-    // so deferred1_c stays within the RDNA2 96-VGPR (10W) occupancy bucket.
+    bool borrowed_spatial = false;
+#if INFO <= 3 && (defined RTGI_RESTIR_GI || defined RTGI_WORLD_CACHE) && GI_DEBUG != GI_DEBUG_EMITTER
+    // Spatial-temporal emitter propagation for distant/weak/empty half-res
+    // pixels (overcomes underground-lava octree dilution on distant roofs &
+    // grass!): borrows a coplanar lit neighbor from prev_bank, verified by
+    // exact visibility at `origin` inside restir_temporal_reuse (0 shadow leak!).
+    if (has_emitters && prev_found) {
+        uvec4 p_cur = load_di_reservoir(prev_tap, target_res, prev_bank);
+        bool p_empty = (p_cur.x >> 31u) == 0u;
+        float cur_pdf = p_empty ? 0.0 : uintBitsToFloat(p_cur.w);
+        if (p_empty || (cur_pdf < 0.05 && (((texel.x + texel.y + frameCounter) & 1) == 0))) {
+            bool prev_even = (prev_bank == 0);
+            int rot = (frameCounter + (texel.x ^ texel.y)) & 3;
+            float z_tol = max(0.08, 0.05 * cur_linear_z);
+            float best_npdf = max(cur_pdf * 2.5, 1e-6);
+            for (int si = 0; si < 2; ++si) {
+                int r = (si == 0) ? 2 : 5;
+                ivec2 off = (rot == 0) ? ivec2(r, 0)
+                    : ((rot == 1) ? ivec2(-r, 0) : ((rot == 2) ? ivec2(0, r) : ivec2(0, -r)));
+                ivec2 nb = prev_tap + off;
+                if (!rtgi_in_bounds(nb, grid.gi_active)) {
+                    continue;
+                }
+                uvec4 nb_res = load_di_reservoir(nb, target_res, prev_bank);
+                if ((nb_res.x >> 31u) == 0u) {
+                    continue;
+                }
+                float nb_pdf = uintBitsToFloat(nb_res.w);
+                if (!(nb_pdf > best_npdf)) {
+                    continue;
+                }
+                uvec4 nb_g = prev_even ? texelFetch(rtgi_guide_even_sampler, nb, 0)
+                                       : texelFetch(rtgi_guide_odd_sampler, nb, 0);
+                float nb_d = uintBitsToFloat(nb_g.y);
+                if (!rtgi_guide_matches(nb_g, material) || !(nb_d > 0.0)
+                    || abs(nb_d - cur_linear_z) > z_tol) {
+                    continue;
+                }
+                vec3 nb_wn = rtgi_guide_normal(nb_g);
+                if (!two_sided && dot(world_normal, nb_wn) < 0.90) {
+                    continue;
+                }
+                best_npdf = nb_pdf;
+                prev_tap = nb;
+                prev_world_normal = nb_wn;
+                borrowed_spatial = true;
+            }
+        }
+    }
+#endif
+    // Pack texel, prev_tap (+ borrowed flag in bit 30), and prev_world_normal tightly
+    // across restir_sample_initial so deferred1_c stays within 96 VGPR (10W).
     uint texel_p = uint(texel.x) | (uint(texel.y) << 16u);
-    uint prev_tap_p = prev_found ? (uint(prev_tap.x) | (uint(prev_tap.y) << 16u)) : 0xFFFFFFFFu;
+    uint prev_tap_p = prev_found
+        ? ((uint(prev_tap.x) & 16383u) | ((uint(prev_tap.y) & 16383u) << 14u)
+           | (borrowed_spatial ? (1u << 30u) : 0u))
+        : 0xFFFFFFFFu;
     uint prev_norm_p = packUnorm2x16(encode_unit_vector(prev_world_normal));
 
     bool emitter_removed = false;
@@ -449,13 +500,14 @@ void main() {
     if (has_emitters) {
         int cand_n = di_candidates;
 #if INFO <= 3
-        // Temporally converged half-res pixels (>= 12 frames) only need 2 fresh
-        // RIS candidates per frame (still 16 independent candidates across 2x2+4
-        // in deferred3_h + 28-frame history); disoccluded pixels keep full 4.
-        if (prev_any_emitter_seen && prev_tap_p != 0xFFFFFFFFu && cand_n > 2) {
-            ivec2 pt_chk = ivec2(int(prev_tap_p & 65535u), int(prev_tap_p >> 16u));
-            uint p_cnt = (load_di_reservoir(pt_chk, target_res, prev_bank).y >> 20u) & 2047u;
-            if (p_cnt >= 12u) {
+        // Already-lit, fully converged half-res pixels (>= 24 frames) only need
+        // 2 fresh RIS candidates per frame; empty/distant/disoccluded pixels keep
+        // full 4 candidates for clean convergence!
+        if (prev_any_emitter_seen && prev_tap_p != 0xFFFFFFFFu && (prev_tap_p & (1u << 30u)) == 0u && cand_n > 2) {
+            ivec2 pt_chk = ivec2(int(prev_tap_p & 16383u), int((prev_tap_p >> 14u) & 16383u));
+            uvec4 prev_chk = load_di_reservoir(pt_chk, target_res, prev_bank);
+            uint p_cnt = (prev_chk.y >> 20u) & 2047u;
+            if ((prev_chk.x >> 31u) != 0u && p_cnt >= 24u) {
                 cand_n = 2;
             }
         }
@@ -466,11 +518,12 @@ void main() {
         );
     }
     if (prev_any_emitter_seen && prev_tap_p != 0xFFFFFFFFu) {
-        ivec2 pt = ivec2(int(prev_tap_p & 65535u), int(prev_tap_p >> 16u));
+        ivec2 pt = ivec2(int(prev_tap_p & 16383u), int((prev_tap_p >> 14u) & 16383u));
+        bool was_borrowed = (prev_tap_p & (1u << 30u)) != 0u;
         RestirReservoir temporal_res = restir_temporal_reuse(
             true, pt, target_res, prev_norm_p, prev_bank,
             origin, norm_p, initial_p, lowbias32(seed ^ 0xc2b2ae3du), two_sided, start_is_air,
-            emitter_removed, prev_bounce_witness_p
+            was_borrowed, emitter_removed, prev_bounce_witness_p
         );
         packed_reservoir = has_emitters ? restir_pack(temporal_res) : uvec4(0u);
     } else {

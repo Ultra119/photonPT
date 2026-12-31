@@ -505,8 +505,270 @@ def inspect_mottle(vf: Viewfinder) -> None:
             print(f"    y={py+dy:4d}: {row}")
 
 
+def inspect_voxels(vf: Viewfinder) -> None:
+    import numpy as np
+    r1 = vf.tool("dump_texture", name="voxel_img", format="raw")
+    r2 = vf.tool("dump_texture", name="voxel_shape_img", format="raw")
+    p1 = r1.get("path") or r1.get("file") or r1.get("outputPath")
+    p2 = r2.get("path") or r2.get("file") or r2.get("outputPath")
+    v = np.frombuffer(Path(p1).read_bytes(), dtype=np.uint32).reshape(256, 128, 256)  # z, y, x
+    s = np.frombuffer(Path(p2).read_bytes(), dtype=np.uint32).reshape(256, 128, 256)
+    # Inspect ALL emitters across entire 256x128x256 volume
+    em_mask = (v >> 31) != 0
+    ez, ey, ex = np.where(em_mask)
+    print(f"ALL emitters in 256x128x256: {len(ez)}")
+    seen = {}
+    for z, y, x in zip(ez, ey, ex):
+        p = int(v[z, y, x])
+        bid = (p >> 24) & 0x7F
+        qlo = (p & 15, (p >> 4) & 15, (p >> 8) & 15)
+        qhi = (((p >> 12) & 15) + 1, ((p >> 16) & 15) + 1, ((p >> 20) & 15) + 1)
+        full = (qlo == (0, 0, 0) and qhi == (16, 16, 16))
+        key = (bid, qlo, qhi, full)
+        seen[key] = seen.get(key, 0) + 1
+    for (bid, qlo, qhi, full), cnt in sorted(seen.items(), key=lambda kv: -kv[1])[:40]:
+        print(f"  emitter id={bid:3d} cnt={cnt:4d} lo={qlo} hi={qhi} full={full}")
+    # Also check ALL shape==7 (VOXEL_SHAPE_OTHER) and check any cells with shape==0 that have non-zero voxel_shape_img!
+    non_em = (v != 0) & ((v >> 31) == 0)
+    sh = (v >> 19) & 15
+    bad_cube = non_em & (sh == 0) & ((s >> 30) == 3)  # shape==CUBE in voxel_img yet partial bit set in voxel_shape_img!
+    print(f"Non-emitter shape==0 with partial voxel_shape_img: {int(np.sum(bad_cube))}")
+    if np.any(bad_cube):
+        bz, by, bx = np.where(bad_cube)
+        bids, bcnts = np.unique((v[bz, by, bx] >> 24) & 0x7F, return_counts=True)
+        print("  bad_cube block_ids:", list(zip(bids.tolist(), bcnts.tolist())))
+    # Check ALL shape==7 cells by block_id
+    sh7 = non_em & (sh == 7)
+    s7z, s7y, s7x = np.where(sh7)
+    print(f"ALL shape==7 (VOXEL_SHAPE_OTHER) cells: {len(s7z)}")
+    s7_bids, s7_cnts = np.unique((v[s7z, s7y, s7x] >> 24) & 0x7F, return_counts=True)
+    print("  shape==7 block_ids:", list(zip(s7_bids.tolist(), s7_cnts.tolist())))
+    # Check shape==7 where voxel_shape_img has NO custom box (sw >> 30 != 3 -> treated as full cube!)
+    sh7_nobox = sh7 & ((s >> 30) != 3)
+    print(f"  shape==7 WITHOUT custom box (sw>>30 != 3): {int(np.sum(sh7_nobox))}")
+    # Check shape==7 where custom box IS full cube (0,0,0)..(16,16,16)
+    s_lo = (s & 15) | ((s >> 4) & 15) | ((s >> 8) & 15)
+    s_hi = (((s >> 12) & 15) == 15) & (((s >> 16) & 15) == 15) & (((s >> 20) & 15) == 15)
+    sh7_full = sh7 & ((s >> 30) == 3) & (s_lo == 0) & s_hi
+    print(f"  shape==7 WITH full-cube AABB (0..16)^3: {int(np.sum(sh7_full))}")
+    if np.any(sh7_full):
+        fz, fy, fx = np.where(sh7_full)
+        fb, fc = np.unique((v[fz, fy, fx] >> 24) & 0x7F, return_counts=True)
+        print("    shape==7 full-cube block_ids:", list(zip(fb.tolist(), fc.tolist())))
+    # Also check Channel 1 sun shadow & render settings
+    rs = vf.tool("get_render_settings")
+    print("render_settings:", {k: rs.get(k) for k in ("width", "height", "shadowDistance", "shadowResolution", "shaderPack") if k in rs})
+
+
+def inspect_fireflies(vf: Viewfinder) -> None:
+    import numpy as np
+    from scipy.ndimage import uniform_filter
+
+    res2 = vf.tool("dump_ssbo", index=2)
+    path2 = res2.get("path") or res2.get("file") or res2.get("outputPath") or res2.get("binPath")
+    arr2 = np.frombuffer(Path(path2).read_bytes(), dtype=np.uint32).reshape(-1, 2)
+    n_px = arr2.shape[0] // 10
+    w, h = 1920, n_px // 1920
+
+    res3 = vf.tool("dump_ssbo", index=3)
+    path3 = res3.get("path") or res3.get("file") or res3.get("outputPath") or res3.get("binPath")
+    hw, hh = w // 2, h // 2
+    arr3 = np.frombuffer(Path(path3).read_bytes(), dtype=np.uint32).reshape(2, hh, hw, 4)
+
+    # Detect which bank in arr3 is 4-slot packed vs raw ReSTIR
+    slot1_0 = float(np.mean((arr3[0, :, :, 1] >> 31) != 0))
+    slot1_1 = float(np.mean((arr3[1, :, :, 1] >> 31) != 0))
+    b4 = 0 if slot1_0 > slot1_1 else 1
+    bc = 1 - b4
+
+    active_bank = 0
+    for b in (0, 1):
+        base = (6 + b * 2) * n_px
+        stats = arr2[base:base + 2 * n_px].reshape(n_px, 2, 2)[:, 1, 0]
+        if int(np.sum(((stats >> 24) & 1) != 0)) > n_px // 2:
+            active_bank = b
+            break
+
+    base = (6 + active_bank * 2) * n_px
+    slots = arr2[base:base + 2 * n_px].reshape(h, w, 2, 2)
+    f16 = slots[:, :, 0, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    hist_l = 0.2627 * f16[:, :, 0] + 0.6780 * f16[:, :, 1] + 0.0593 * f16[:, :, 2]
+    stats = slots[:, :, 1, 0]
+    valid = ((stats >> 24) & 1) != 0
+    age = ((stats >> 8) & 255) * 0.1
+    sig_rel = (stats & 255) * (2.0 / 255.0)
+    pen = ((stats >> 16) & 255) * (2.5 / 255.0)
+
+    opp_base = (6 + (1 - active_bank) * 2) * n_px
+    opp_slots = arr2[opp_base:opp_base + 2 * n_px].reshape(h, w, 2, 2)
+    out_f16 = opp_slots[:, :, 1, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    out_l = 0.2627 * out_f16[:, :, 0] + 0.6780 * out_f16[:, :, 1] + 0.0593 * out_f16[:, :, 2]
+
+    g_base = active_bank * 2 * n_px
+    g_slots = arr2[g_base:g_base + 2 * n_px].reshape(h, w, 2, 2)
+    g_z = (g_slots[:, :, 1, 1] & 0xFFFF).astype(np.uint16).view(np.float16).astype(np.float32)
+    g_nc = (g_slots[:, :, 1, 1] >> 16)
+
+    # Coplanar mask: +/-2px neighbors have same depth (<4% z) and same quantized normal
+    z_c = g_z[2:-2, 2:-2]
+    z_tol = np.maximum(0.08, 0.04 * z_c)
+    nc_c = g_nc[2:-2, 2:-2]
+    cop = (
+        valid[2:-2, 2:-2] & (z_c > 0.0)
+        & (np.abs(g_z[:-4, 2:-2] - z_c) < z_tol) & (np.abs(g_z[4:, 2:-2] - z_c) < z_tol)
+        & (np.abs(g_z[2:-2, :-4] - z_c) < z_tol) & (np.abs(g_z[2:-2, 4:] - z_c) < z_tol)
+        & (g_nc[:-4, 2:-2] == nc_c) & (g_nc[4:, 2:-2] == nc_c)
+        & (g_nc[2:-2, :-4] == nc_c) & (g_nc[2:-2, 4:] == nc_c)
+    )
+    nb_med = np.median(np.stack([
+        out_l[:-4, 2:-2], out_l[4:, 2:-2], out_l[2:-2, :-4], out_l[2:-2, 4:]
+    ], axis=0), axis=0)
+    c_out = out_l[2:-2, 2:-2]
+    c_hist = hist_l[2:-2, 2:-2]
+
+    # Coplanar bright spikes ("starbursts"): center > 1.5x coplanar neighbor median
+    bright_sp = cop & (c_out > 0.015) & (nb_med > 0.002) & (c_out > 1.5 * nb_med)
+    # Coplanar dark spikes: center < 0.65x coplanar neighbor median
+    dark_sp = cop & (nb_med > 0.008) & (c_out < 0.65 * nb_med)
+    # Also check non-coplanar (foliage/grass/stairs) bright spikes where center > 2.5x local 5x5 median
+    blur5 = uniform_filter(out_l, size=5)
+
+    print(f"Active bank={active_bank}, arr3 4slot_bank={b4} (s1_0={slot1_0:.2f}, s1_1={slot1_1:.2f})")
+    print(f"  Coplanar bright spikes (>1.5x nb_med): {int(np.sum(bright_sp))}")
+    print(f"  Coplanar dark spikes   (<0.65x nb_med): {int(np.sum(dark_sp))}")
+
+    def _fmt_keys(u4):
+        ks = []
+        for c in range(4):
+            v = int(u4[c])
+            if (v >> 31) != 0:
+                ks.append(f"({v&1023},{(v>>10)&255},{(v>>18)&1023})")
+        return "[" + ",".join(ks) + "]"
+
+    for label, mask, sort_hi in (
+        ("Top 12 COPLANAR bright spikes (>1.5x nb_med)", bright_sp, True),
+        ("Top 12 COPLANAR dark spikes (<0.65x nb_med)", dark_sp, False),
+    ):
+        ys, xs = np.where(mask)
+        if len(ys) == 0:
+            continue
+        ratios = c_out[ys, xs] / np.maximum(nb_med[ys, xs], 1e-4)
+        order = np.argsort(-ratios if sort_hi else ratios)[:12]
+        print(f"  {label}:")
+        for i in order:
+            ry, rx = int(ys[i]), int(xs[i])
+            y, x = ry + 2, rx + 2
+            hy, hx = min(y // 2, hh - 1), min(x // 2, hw - 1)
+            u4 = arr3[b4, hy, hx, :]
+            ns, mb, ay = _unpack_4slot_avg_y(u4)
+            uc = arr3[bc, hy, hx, :]
+            cw = float(uc[2:3].view(np.float32)[0]) * float(uc[3:4].view(np.float32)[0]) if (uc[0] >> 31) else 0.0
+            cm = int((uc[1] >> 20) & 2047)
+            print(
+                f"    ({x:4d},{y:4d}) z={g_z[y,x]:5.1f} r={ratios[i]:5.2f}x out={out_l[y,x]:.4f} hist={hist_l[y,x]:.4f} nb={nb_med[ry,rx]:.4f} "
+                f"age={age[y,x]:4.1f} sig={sig_rel[y,x]:.2f} pen={pen[y,x]:.2f} "
+                f"di4=(n={int(ns)} m={int(mb)} ay={float(ay):.3f} {_fmt_keys(u4)}) di_c=(M={cm} Wp={cw:.3f})"
+            )
+
+    # Distant coplanar surface noise check (z in [12..45m], lit)
+    dist_m = cop & (z_c >= 12.0) & (z_c <= 45.0) & (nb_med > 0.004)
+    if np.any(dist_m):
+        rel_d = (c_out[dist_m] - nb_med[dist_m]) / nb_med[dist_m]
+        print(
+            f"  Distant COPLANAR z=[12..45m] lit={int(np.sum(dist_m))}: rel std={np.std(rel_d):.4f} "
+            f"p01={np.percentile(rel_d,1):+.3f} p05={np.percentile(rel_d,5):+.3f} "
+            f"p95={np.percentile(rel_d,95):+.3f} p99={np.percentile(rel_d,99):+.3f} "
+            f"<-20%:{int(np.sum(rel_d<-0.20))} >+20%:{int(np.sum(rel_d>0.20))}"
+        )
+
+
+def inspect_grass(vf: Viewfinder) -> None:
+    import numpy as np
+    from scipy.ndimage import uniform_filter
+
+    # Dump colortex1 (material mask in gbuffer0.y high byte), bufferObject.2 (Ch3 DI), rtgi_accum_img (Ch2 GI)
+    r_g1 = vf.tool("dump_texture", name="colortex1", format="raw")
+    r_gi = vf.tool("dump_texture", name="rtgi_accum_img", format="raw")
+    r_b2 = vf.tool("dump_ssbo", index=2)
+    p_g1 = r_g1.get("path") or r_g1.get("file") or r_g1.get("outputPath")
+    p_gi = r_gi.get("path") or r_gi.get("file") or r_gi.get("outputPath")
+    p_b2 = r_b2.get("path") or r_b2.get("file") or r_b2.get("outputPath")
+
+    arr2 = np.frombuffer(Path(p_b2).read_bytes(), dtype=np.uint32).reshape(-1, 2)
+    n_px = arr2.shape[0] // 10
+    w, h = 1920, n_px // 1920
+
+    # Inspect colortex1 format size
+    raw_g1 = Path(p_g1).read_bytes()
+    bpg = len(raw_g1) // (w * h)
+    print(f"colortex1: {len(raw_g1)} B ({bpg} B/px)")
+    if bpg == 16:
+        g1 = np.frombuffer(raw_g1, dtype=np.float32).reshape(h, w, 4)
+        u16_y = np.round(np.clip(g1[:, :, 1], 0.0, 1.0) * 65535.0).astype(np.uint32)
+    elif bpg == 8:
+        g1 = np.frombuffer(raw_g1, dtype=np.uint16).reshape(h, w, 4)
+        u16_y = g1[:, :, 1].astype(np.uint32)
+    else:
+        g1 = np.frombuffer(raw_g1, dtype=np.uint8).reshape(h, w, bpg)
+        u16_y = g1[:, :, 1].astype(np.uint32) * 257
+    mat = (u16_y >> 8) & 0xFF
+    is_fol = ((mat >= 2) & (mat <= 5)) | (mat == 14) | (mat == 15)
+    print(f"Foliage pixels: {int(np.sum(is_fol))} (grass/plants 2-4,14-15: {int(np.sum(is_fol & (mat != 5)))}, leaves 5: {int(np.sum(mat == 5))})")
+
+    active_bank = 0
+    for b in (0, 1):
+        base = (6 + b * 2) * n_px
+        stats = arr2[base:base + 2 * n_px].reshape(n_px, 2, 2)[:, 1, 0]
+        if int(np.sum(((stats >> 24) & 1) != 0)) > n_px // 2:
+            active_bank = b
+            break
+    base = (6 + active_bank * 2) * n_px
+    slots = arr2[base:base + 2 * n_px].reshape(h, w, 2, 2)
+    stats = slots[:, :, 1, 0]
+    age = ((stats >> 8) & 255) * 0.1
+    sig_rel = (stats & 255) * (2.0 / 255.0)
+    pen = ((stats >> 16) & 255) * (2.5 / 255.0)
+    opp_base = (6 + (1 - active_bank) * 2) * n_px
+    opp_slots = arr2[opp_base:opp_base + 2 * n_px].reshape(h, w, 2, 2)
+    out_f16 = opp_slots[:, :, 1, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    di_l = 0.2627 * out_f16[:, :, 0] + 0.6780 * out_f16[:, :, 1] + 0.0593 * out_f16[:, :, 2]
+
+    b5_di = uniform_filter(di_l, size=5)
+    fol_lit = is_fol & (di_l > 0.005)
+    if np.any(fol_lit):
+        r_fol = di_l[fol_lit] / np.maximum(b5_di[fol_lit], 0.003)
+        print(
+            f"Ch3 DI on foliage (n={int(np.sum(fol_lit))}): p50={np.percentile(di_l[fol_lit],50):.4f} "
+            f"p99={np.percentile(di_l[fol_lit],99):.4f} max={np.max(di_l[fol_lit]):.4f} "
+            f"ratio>2x:{int(np.sum(r_fol>2.0))} ratio>3x:{int(np.sum(r_fol>3.0))} age<5:{100*np.mean(age[fol_lit]<5.0):.1f}%"
+        )
+
+    # Check Ch2 Indirect GI (rtgi_accum_img, rgba32f half-res)
+    raw_gi = Path(p_gi).read_bytes()
+    gi = np.frombuffer(raw_gi, dtype=np.float32).reshape(h // 2, w // 2, 4)
+    gi_l = 0.2627 * gi[:, :, 0] + 0.6780 * gi[:, :, 1] + 0.0593 * gi[:, :, 2]
+    b5_gi = uniform_filter(gi_l, size=5)
+    gi_lit = gi_l > 0.005
+    if np.any(gi_lit):
+        r_gi_arr = gi_l[gi_lit] / np.maximum(b5_gi[gi_lit], 0.003)
+        print(
+            f"Ch2 RTGI accum (n={int(np.sum(gi_lit))}): p50={np.percentile(gi_l[gi_lit],50):.4f} "
+            f"p99={np.percentile(gi_l[gi_lit],99):.4f} max={np.max(gi_l[gi_lit]):.4f} "
+            f"ratio>2x:{int(np.sum(r_gi_arr>2.0))} ratio>3x:{int(np.sum(r_gi_arr>3.0))}"
+        )
+
+
 def main() -> int:
     vf = Viewfinder()
+    if "--voxels" in sys.argv:
+        inspect_voxels(vf)
+        return 0
+    if "--fireflies" in sys.argv:
+        inspect_fireflies(vf)
+        return 0
+    if "--grass" in sys.argv:
+        inspect_grass(vf)
+        return 0
     if "--sigma" in sys.argv:
         inspect_sigma(vf)
         return 0

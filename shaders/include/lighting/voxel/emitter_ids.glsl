@@ -39,10 +39,22 @@ bool voxel_emitter_id(uint block_id) {
         || (voxel_torch_id <= block_id && block_id <= voxel_dragon_egg_id);
 }
 
-// Wispy foliage emitters (Nether fungi, eyeblossoms) stay pass-through in DDA
-// rather than blocking rays as solid boxes.
+// Wispy/flat foliage emitters (Nether fungi, eyeblossoms, glow lichen, glow
+// berries) stay pass-through in DDA rather than blocking rays as solid boxes.
 bool voxel_thin_plant_emitter(uint block_id) {
-    return block_id == 49u || block_id == 59u;
+    return block_id == 34u || block_id == 49u || block_id == 59u || block_id == 61u;
+}
+
+// Non-full-cube emitters (torches, lanterns, end rods, campfires, candles,
+// brewing stands, amethyst clusters, sea pickles, enchanting tables, dragon
+// eggs, emissive plants): never promoted to 1x1x1 opaque cubes in sun/AO DDA
+// (their exact sun shadows come pixel-accurately from shadowtex1).
+bool voxel_non_full_emitter(uint block_id) {
+    return voxel_thin_plant_emitter(block_id)
+        || block_id == 33u || block_id == 36u || block_id == 41u || block_id == 43u
+        || block_id == 48u || block_id == 50u || block_id == 54u || block_id == 55u
+        || (block_id >= voxel_torch_id && block_id <= voxel_redstone_torch_id)
+        || block_id == voxel_dragon_egg_id;
 }
 
 // Emitters indexed for NEE / ReSTIR DI; excludes ubiquitous dim L1 sculk

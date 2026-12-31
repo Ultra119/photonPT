@@ -900,8 +900,8 @@ bool voxel_is_exact_sun_occluder(uint payload) {
         return false;
     }
     if ((payload >> 31u) != 0u) {
-        return emitter_box_is_full_cube(voxel_emitter_box_from_payload(payload))
-            && !voxel_thin_plant_emitter(block_id);
+        return !voxel_non_full_emitter(block_id)
+            && emitter_box_is_full_cube(voxel_emitter_box_from_payload(payload));
     }
     if ((payload & (1u << 23u)) != 0u) {
         return false;
@@ -1457,7 +1457,8 @@ bool trace_any_hit_cached(
             bool opaque_occluder = !voxel_empty_for_transport(block_id)
                 && !(81u <= block_id && block_id <= 96u)
                 && (is_emitter
-                    ? emitter_box_is_full_cube(voxel_emitter_box_from_payload(payload))
+                    ? (!voxel_non_full_emitter(block_id)
+                        && emitter_box_is_full_cube(voxel_emitter_box_from_payload(payload)))
                     : (payload & (1u << 23u)) == 0u);
             if (opaque_occluder) {
                 uint shape = is_emitter ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);

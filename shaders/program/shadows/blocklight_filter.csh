@@ -59,9 +59,15 @@ void main() {
     bool hist_valid, hist_ent_zone;
     bl_unpack_stats(hist_s1.x, hist_sigma_rel, hist_age, hist_penumbra, hist_valid, hist_ent_zone);
 
-    // Sky/hand pixels (!hist_valid) are never read by Pass 2 (guide_z == 0) or
-    // deferred4 (surface.kind == rtgi_world), so skip SSBO writes completely!
+    // Always clear prev_bank output on invalid/sky/hand pixels so raw uint32
+    // history stats bits are never read as fp16 radiance (e.g. translucent/water
+    // or waving-grass boundary pixels in deferred4!).
     if (!hist_valid || hist_age <= 0.0) {
+#if BLOCKLIGHT_FILTER_PASS == 1
+        bl_store_spatial_a(texel, full_size, prev_bank, vec3(0.0), 0.0);
+#else
+        bl_store_output_raw(texel, full_size, prev_bank, uvec2(0u));
+#endif
         return;
     }
 
@@ -83,9 +89,10 @@ void main() {
     float center_sigma_abs = max0(a_bs.y);
 #endif
 
-    // Instant early-out on unlit dark pixels (outside emitter range) BEFORE
-    // touching the shared full-res guide in bufferObject.2.
-    bool has_signal = (center_luma > 1e-4) || (hist_fast_luma > 1e-4) || (hist_penumbra > 1e-3);
+    // Instant early-out on unlit dark pixels (outside emitter range) OR freshly
+    // disoccluded dark pixels in total shadow (center_luma <= 1e-4 && no penumbra)
+    // so camera rotation NEVER blurs warm torchlight across shadow edges!
+    bool has_signal = (center_luma > 1e-4) || (hist_penumbra > 1e-3);
     if (!has_signal) {
 #if BLOCKLIGHT_FILTER_PASS == 1
         bl_store_spatial_a(texel, full_size, prev_bank, vec3(0.0), 0.0);
@@ -156,8 +163,11 @@ void main() {
     );
     vec3 view_dom_light = mat3(gbufferModelView) * decode_unit_vector(unpackUnorm2x16(hist_s1.y));
 
+    // Only relax luma edge-stopping on young pixels INSIDE an actual shadow
+    // penumbra; never smear warm torchlight across hard shadow edges on camera turn!
     float young_edge_w = (1.0 - smoothstep(1.0, 4.0, hist_age))
-        * smoothstep(0.06, 0.25, center_sigma_rel);
+        * smoothstep(0.06, 0.25, center_sigma_rel)
+        * smoothstep(0.5, 1.5, penumbra_px);
     float noise_blur_w = smoothstep(0.10, 0.42, center_sigma_rel);
 
 #if BLOCKLIGHT_FILTER_PASS == 1

@@ -126,7 +126,7 @@ void main() {
     bool two_sided = rtgi_is_foliage(material);
     float footprint = rtgi_view_footprint(-center_view.z, gi_active, gbufferProjection);
     float grazing = max(abs(dot(view_normal, normalize(center_view))), 0.02);
-    float max_chord = min(4.0, 0.15 + 3.5 * footprint / grazing);
+    float max_chord = min(3.5, 0.12 + 3.0 * footprint / grazing);
 
     uvec4 keys = uvec4(0u);
     vec4 key_p = vec4(0.0);
@@ -134,51 +134,39 @@ void main() {
     bool many = false;
     float y_sum = 0.0;
     float y_cnt = 0.0;
+    bool self_lit = (c_res.x >> 31u) != 0u;
 
-    if ((c_res.x >> 31u) != 0u) {
+    if (self_lit) {
         keys.x = (c_res.x & 0x0FFFFFFFu) | (1u << 31u);
         float cp = uintBitsToFloat(c_res.w);
         key_p.x = (rtgi_finite(vec4(cp, 0.0, 0.0, 0.0)) && cp > 0.0) ? cp : 0.0;
         key_cnt = 1;
+        uint c_cnt = (c_res.y >> 20u) & 2047u;
         float cl = uintBitsToFloat(c_res.z) * cp;
-        if (rtgi_finite(vec4(cl, 0.0, 0.0, 0.0)) && cl > 0.0) {
+        if (c_cnt >= 8u && rtgi_finite(vec4(cl, 0.0, 0.0, 0.0)) && cl > 0.0) {
             y_sum = cl;
             y_cnt = 1.0;
         }
     }
 
     // Gather top-4 brightest (highest target_pdf) coplanar emitters + smooth
-    // multi-tap avg_restir_y across 3 frame-rotated concentric rings (12 taps/frame
-    // = 48 distinct half-res taps over 4 frames, 0 visibility DDA!). Sorting slots
-    // brightest-first ensures dominant lights never get crowded out by weak
-    // distant lights on 5+ emitter clusters.
-    int rot = frameCounter & 3;
+    // converged avg_restir_y across a compact 12-tap neighborhood: static inner
+    // rings (r=1 cardinal, r=2 diagonal) for rock-solid near stability + 2-phase
+    // alternating outer ring (r=4 cardinal / r=3 diagonal) to erase distant
+    // sparse-discovery patchwork without frame-to-frame starbursts.
     int n_taps = 12 + int(frameCounter < -1);
     for (int i = 0; i < n_taps; ++i) {
         int ring = i >> 2;
         int dir = i & 3;
         ivec2 off;
         if (ring == 0) {
-            int s = ((rot & 1) == 0) ? 0 : 1;
-            if (s == 0) {
-                off = (dir == 0) ? ivec2(-1, 0) : ((dir == 1) ? ivec2(1, 0) : ((dir == 2) ? ivec2(0, -1) : ivec2(0, 1)));
-            } else {
-                off = ivec2((dir & 1) == 0 ? -1 : 1, (dir >> 1) == 0 ? -1 : 1);
-            }
+            off = (dir == 0) ? ivec2(-1, 0) : ((dir == 1) ? ivec2(1, 0) : ((dir == 2) ? ivec2(0, -1) : ivec2(0, 1)));
         } else if (ring == 1) {
-            int a = (rot == 0) ? 3 : ((rot == 1) ? 2 : ((rot == 2) ? 1 : 3));
-            int b = (rot == 0) ? 0 : ((rot == 1) ? 2 : ((rot == 2) ? 3 : 1));
-            if (dir == 0) off = ivec2(a, b);
-            else if (dir == 1) off = ivec2(-a, -b);
-            else if (dir == 2) off = ivec2(-b, a);
-            else off = ivec2(b, -a);
+            off = ivec2((dir & 1) == 0 ? -2 : 2, (dir >> 1) == 0 ? -2 : 2);
+        } else if ((frameCounter & 1) == 0) {
+            off = (dir == 0) ? ivec2(-4, 0) : ((dir == 1) ? ivec2(4, 0) : ((dir == 2) ? ivec2(0, -4) : ivec2(0, 4)));
         } else {
-            int a = (rot == 0) ? 6 : ((rot == 1) ? 5 : ((rot == 2) ? 2 : 6));
-            int b = (rot == 0) ? 1 : ((rot == 1) ? 4 : ((rot == 2) ? 6 : -2));
-            if (dir == 0) off = ivec2(a, b);
-            else if (dir == 1) off = ivec2(-a, -b);
-            else if (dir == 2) off = ivec2(-b, a);
-            else off = ivec2(b, -a);
+            off = ivec2((dir & 1) == 0 ? -3 : 3, (dir >> 1) == 0 ? -3 : 3);
         }
         ivec2 tap = texel + off;
         if (!rtgi_in_bounds(tap, gi_active)) {
@@ -204,24 +192,28 @@ void main() {
         vec3 n_view = vec3((n_px * ndc_scale + ndc_base) * inv_proj, -1.0) * n_d;
         vec3 n_vn = mat3(gbufferModelView) * n_wn;
         float gw = two_sided
-            ? rtgi_foliage_weight(n_view - center_view, view_normal, n_vn, material, 0.75)
+            ? rtgi_foliage_weight(n_view - center_view, view_normal, n_vn, material, 0.55)
             : rtgi_geometry_weight(n_view - center_view, view_normal, n_vn, footprint, max_chord);
         if (gw <= 0.25) {
             continue;
         }
         float npdf = uintBitsToFloat(n_res.w);
-        float nl = uintBitsToFloat(n_res.z) * npdf;
-        if (rtgi_finite(vec4(nl, npdf, 0.0, 0.0)) && nl > 0.0) {
-            // Clip single-sample ReSTIR RIS fireflies (>2.5x running mean) so
-            // 5+ emitter cluster_scale stays completely blotch-free while
-            // preserving exact multi-block lava/glowstone cluster radiance.
-            if (y_cnt >= 2.0) {
-                nl = min(nl, 2.5 * (y_sum * rcp(y_cnt)));
-            }
-            y_sum += nl;
-            y_cnt += 1.0;
-        } else {
+        if (!rtgi_finite(vec4(npdf, 0.0, 0.0, 0.0)) || !(npdf > 0.0)) {
             npdf = 0.0;
+        }
+        // Only accumulate avg_restir_y when the center pixel itself is lit
+        // (never leak 5+ cluster scaling into shadowed pixels!) and only from
+        // converged reservoirs (M >= 8, rejecting camera-turn M=1..4 spikes!).
+        if (self_lit && !two_sided) {
+            uint n_cnt = (n_res.y >> 20u) & 2047u;
+            float nl = uintBitsToFloat(n_res.z) * npdf;
+            if (n_cnt >= 8u && rtgi_finite(vec4(nl, 0.0, 0.0, 0.0)) && nl > 0.0) {
+                if (y_cnt >= 2.0) {
+                    nl = min(nl, 2.0 * (y_sum * rcp(y_cnt)));
+                }
+                y_sum += nl;
+                y_cnt += 1.0;
+            }
         }
         if (is_new) {
             if (key_cnt == 0) { keys.x = ck; key_p.x = npdf; key_cnt = 1; }
@@ -229,7 +221,7 @@ void main() {
             else if (key_cnt == 2) { keys.z = ck; key_p.z = npdf; key_cnt = 3; }
             else if (key_cnt == 3) { keys.w = ck; key_p.w = npdf; key_cnt = 4; }
             else {
-                many = true;
+                many = self_lit && !two_sided;
                 // Keep the 4 brightest emitters (highest target_pdf) so weak
                 // distant lights never evict dominant local lights!
                 float min_p = min(min(key_p.x, key_p.y), min(key_p.z, key_p.w));
@@ -258,7 +250,7 @@ void main() {
         }
     }
 
-    float avg_y = (y_cnt > 0.5) ? (y_sum * rcp(y_cnt)) : 0.0;
+    float avg_y = (self_lit && !two_sided && y_cnt >= 3.0) ? (y_sum * rcp(y_cnt)) : 0.0;
     di_reservoirs[dst_off + self_idx] = (key_cnt > 0) ? bl_pack_4slot_di(keys, many, avg_y) : uvec4(0u);
 }
 

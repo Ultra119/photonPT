@@ -76,6 +76,7 @@ uniform vec2 taa_offset;
 
 shared vec4 tile_raw[4][8]; // rgb: raw_di, a: 0 = invalid, 1 = static world, 2 = entity-occluded world
 shared vec2 tile_aux[4][8]; // x: penumbra_world, y: raw_luma
+shared uint tile_g[4][8];   // packed (linear_z_f16, normal_code_u16) for geometry-aware 3x3 LDS
 
 #if (defined RTGI_RESTIR_GI || defined RTGI_WORLD_CACHE) && GI_DEBUG != GI_DEBUG_EMITTER
 #define BLOCKLIGHT_USE_4SLOT_DI
@@ -220,7 +221,8 @@ BlocklightHistorySample gather_blocklight_history(
                 return h;
             }
         }
-        return out_h;
+        // Under TAA, subpixel jitter crosses thin distant stair/grass edges;
+        // fall through to 2x2 reprojection instead of resetting age to 1.0!
     }
 
     vec2 cur_jitter = rtgi_raster_jitter(taa_offset, full_size);
@@ -757,6 +759,7 @@ void main() {
                         f16vec4 acc_s = f16vec4(0.0);
                         f16vec3 accum_dir_w = f16vec3(0.0);
                         uint fol_dir_p = 0u;
+                        f16 min_em_y = f16(65000.0);
 
                         int s_end = cell_cnt + int(frameCounter < -1);
                         for (int s = 0; s < s_end; ++s) {
@@ -840,7 +843,9 @@ void main() {
                             if (em_y <= 1e-5) {
                                 continue;
                             }
-                            acc_s.z += f16(min(em_y, 65000.0));
+                            f16 em_y16 = f16(min(em_y, 65000.0));
+                            acc_s.z += em_y16;
+                            min_em_y = min(min_em_y, em_y16);
 
                             vec3 ext = max(em_box.hi - em_box.lo, vec3(0.04));
                             f16vec4 ray_meta = f16vec4(
@@ -941,11 +946,17 @@ void main() {
                         }
 
                         // For 5+ emitter clusters (lava lakes / glowstone walls),
-                        // scale total direct energy cleanly to match the 2x2
-                        // coplanar ReSTIR DI luminance (exact 1.0 for 1-4 lights!).
+                        // scale total direct energy cleanly to match the smooth
+                        // converged ReSTIR DI luminance (exact 1.0 for 1-4 lights
+                        // and foliage!). Cap scale by top-4 brightness evenness so
+                        // 1-2 bright torches + weak distant lights can NEVER spike
+                        // into starburst fireflies on ReSTIR outliers.
                         vec3 raw_di_f = vec3(raw_di);
-                        if (float(many_restir_y) > 0.0 && float(acc_s.z) > 1e-4) {
-                            float cluster_scale = clamp(float(many_restir_y) * rcp(float(acc_s.z)), 1.0, 12.0);
+                        if (!two_sided && cell_cnt >= 4 && float(many_restir_y) > 0.0
+                            && float(acc_s.z) > 1e-4 && float(min_em_y) < 60000.0) {
+                            float top4_even = clamp01(4.0 * float(min_em_y) * rcp(float(acc_s.z)));
+                            float max_cscale = mix(1.15, 8.0, top4_even * top4_even);
+                            float cluster_scale = clamp(float(many_restir_y) * rcp(float(acc_s.z)), 1.0, max_cscale);
                             raw_di_f *= cluster_scale;
                         }
 
@@ -1012,6 +1023,9 @@ void main() {
         : 0.0;
     tile_raw[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = vec4(raw_di_out, tile_flag);
     tile_aux[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = vec2(penumbra_world, raw_luma_init);
+    tile_g[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = is_world_px
+        ? sigma_pack_guide(linear_z, pack_unorm_2x8(encode_unit_vector(vec3(flat_n16))))
+        : 0u;
     barrier();
 
     if (!in_active) {
@@ -1065,10 +1079,19 @@ void main() {
     int y1 = min(local_id.y + 1, 3);
     int x0 = max(local_id.x - 1, 0);
     int x1 = min(local_id.x + 1, 7);
+    float lds_z_tol = max(0.12, 0.08 * linear_z);
     for (int py = y0; py <= y1; ++py) {
         for (int px = x0; px <= x1; ++px) {
             vec4 s = tile_raw[py][px];
             if (s.a > 0.5) {
+                if (px != local_id.x || py != local_id.y) {
+                    float nb_z, nb_nc;
+                    sigma_unpack_guide(tile_g[py][px], nb_z, nb_nc);
+                    if (abs(nb_z - linear_z) > lds_z_tol
+                        || dot(vec3(flat_n16), decode_unit_vector(unpack_unorm_2x8(nb_nc))) < 0.85) {
+                        continue;
+                    }
+                }
                 m1_rgb += s.rgb;
                 m2_rgb += s.rgb * s.rgb;
                 vec2 a = tile_aux[py][px];
