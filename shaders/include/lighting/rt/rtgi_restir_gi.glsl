@@ -369,7 +369,7 @@ uint restir_gi_trace_visibility_packed(
     }
     // Single unified DDA call so env (sky) and surface lanes inside a mixed
     // Wave32 march in lockstep instead of serializing two inlined DDA loops.
-    VoxelHit hit = trace_voxel_segment(grid, origin, dir, seg_end, voxel_ray_visibility);
+    VoxelHit hit = trace_voxel_segment(grid, origin, dir, seg_end, voxel_ray_visibility_gi);
     if (hit.status == voxel_distance_limit || (is_env && hit.status == voxel_volume_exit)) {
         return (1u << 31u) | (packUnorm4x8(vec4(clamp01(hit.transmittance), 0.0)) & 0x00FFFFFFu);
     }

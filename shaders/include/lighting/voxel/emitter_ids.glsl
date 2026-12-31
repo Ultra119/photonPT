@@ -39,20 +39,24 @@ bool voxel_emitter_id(uint block_id) {
         || (voxel_torch_id <= block_id && block_id <= voxel_dragon_egg_id);
 }
 
-// Wispy/flat foliage emitters (Nether fungi, eyeblossoms, glow lichen, glow
-// berries) stay pass-through in DDA rather than blocking rays as solid boxes.
+// Wispy non-indexed foliage emitters (Nether fungi, eyeblossoms/torchflowers):
+// pass-through in DDA and emit via passed_emission when entered (step > 0).
+// Indexed open emitters (glow_lichen 34, cave_vines 37, amethyst 55, fire, etc.)
+// are handled by voxel_open_emitter() + Channel 3 ReSTIR DI without double-counting.
 bool voxel_thin_plant_emitter(uint block_id) {
-    return block_id == 34u || block_id == 49u || block_id == 59u || block_id == 61u;
+    return block_id == 49u || block_id == 59u;
 }
 
-// Non-full-cube emitters (torches, lanterns, end rods, campfires, candles,
-// brewing stands, amethyst clusters, sea pickles, enchanting tables, dragon
-// eggs, emissive plants): never promoted to 1x1x1 opaque cubes in sun/AO DDA
-// (their exact sun shadows come pixel-accurately from shadowtex1).
+// Non-full-cube emitters (torches, lanterns, end rods, glow lichen, cave vines,
+// campfires, candles, brewing stands, amethyst clusters, sea pickles, enchanting
+// tables, dragon eggs, emissive plants, portals): never promoted to 1x1x1 opaque
+// cubes in voxel_update / sun DDA / AO DDA (exact sun shadows come from shadowtex1).
 bool voxel_non_full_emitter(uint block_id) {
     return voxel_thin_plant_emitter(block_id)
-        || block_id == 33u || block_id == 36u || block_id == 41u || block_id == 43u
+        || block_id == 33u || block_id == 34u || block_id == 36u || block_id == 37u
+        || block_id == 41u || block_id == 43u || block_id == 45u || block_id == 47u
         || block_id == 48u || block_id == 50u || block_id == 54u || block_id == 55u
+        || block_id == 56u || block_id == 57u || block_id == 62u
         || (block_id >= voxel_torch_id && block_id <= voxel_redstone_torch_id)
         || block_id == voxel_dragon_egg_id;
 }

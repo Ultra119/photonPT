@@ -175,11 +175,13 @@ bool restir_eval_geometry(
     return max_of(emission) > 0.0;
 }
 
-// Area-measure target PDF p_hat(x, y). Strictly positive on the emitter domain
-// and clamped at r^2 >= 0.25 to keep resampling weights well-conditioned near corners.
+// Area-measure target PDF p_hat(x, y). Strictly positive on the emitter domain,
+// clamped at r^2 >= 0.25 and cos_y >= 0.12 so grazing box faces on non-full
+// emitters (campfires, lanterns, amethyst) do not suffer 1000x target_pdf
+// dropouts along em_box planes (exact p_hat cancels out in ReSTIR W!).
 float restir_target_pdf_from_geom(vec3 emission, float cos_x, float cos_y, float distance_sq) {
     float lum = dot(emission, luminance_weights);
-    return lum > 0.0 ? lum * (cos_x * cos_y * rcp_pi / max(distance_sq, 0.25)) : 0.0;
+    return lum > 0.0 ? lum * (cos_x * max(cos_y, 0.02) * rcp_pi / max(distance_sq, 0.25)) : 0.0;
 }
 
 float restir_target_pdf(

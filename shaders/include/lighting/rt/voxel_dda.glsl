@@ -21,6 +21,7 @@ const int voxel_ray_ao = 2;
 const int voxel_ray_specular = 3;
 const int voxel_ray_specular_water = 4;
 const int voxel_ray_visibility_no_be = 5;
+const int voxel_ray_visibility_gi = 6;
 
 // All ray distances are in blocks along a unit direction in voxel space.
 struct VoxelRay {
@@ -328,6 +329,12 @@ bool voxel_occludes_emitter_face(
     if (voxel_thin_sheet_edge(emitter_block_id, axis, box)) {
         return true;
     }
+    // Non-full emitters (fire, glow lichen, campfires, lanterns, amethyst, etc.)
+    // are inset from cell walls so adjacent visible walls/floors sit inside their
+    // cell and MUST still receive light from the facing side of the emitter.
+    if (voxel_non_full_emitter(emitter_block_id) || !emitter_box_is_full_cube(box)) {
+        return false;
+    }
     const float flush_eps = 0.03;
     bool flush = side < 0.0 ? (box.lo[axis] <= flush_eps) : (box.hi[axis] >= 1.0 - flush_eps);
     if (!flush || !is_inside_voxel_grid(neighbor)) {
@@ -402,7 +409,7 @@ VoxelHit trace_voxel_segment(
 
     // A segment crosses at most ceil(length * |direction|_1) + 3 grid
     // planes, including the initial fractional cell on each axis.
-    bool is_spec_mode = (mode >= voxel_ray_specular);
+    bool is_spec_mode = (mode == voxel_ray_specular || mode == voxel_ray_specular_water);
     int max_steps = is_spec_mode
         ? min(RT_CLIPMAP_SIZE + 16, 224)
         : voxel_dda_max_steps;
@@ -611,8 +618,15 @@ VoxelHit trace_voxel_segment(
                             : emitter_box_is_full_cube(voxel_emitter_box_from_payload(payload)))) {
                         uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
                         bool thin = voxel_thin_plant_emitter(block_id);
-                        if (thin && mode != voxel_ray_ao && !is_spec_mode) {
-                            if (mode == voxel_ray_path) {
+                        bool open_em = (mode == voxel_ray_path || mode == voxel_ray_visibility_gi)
+                            && (payload >> 31u) != 0u
+                            && voxel_open_emitter(block_id, voxel_emitter_box_from_payload(payload));
+                        if ((thin && mode != voxel_ray_ao && !is_spec_mode) || open_em) {
+                            // Never dump step-0 passed_emission onto the receiver's own
+                            // adjacent wall/floor (eliminates razor-sharp 1x1 glowing
+                            // squares), and let indexed open emitters pass cleanly through
+                            // indirect GI rays without fake box shadows or dark color tints.
+                            if (thin && mode == voxel_ray_path && step > 0) {
                                 vec3 tr_work = max0(vec3(tr) * rec709_to_rec2020);
                                 em += f16vec3(min(tr_work * get_voxel_emission(payload), vec3(65000.0)));
                             }
@@ -1096,7 +1110,10 @@ vec4 trace_blocklight_voxel_vis(
                                 vec2 hit_ds = vec2(-1.0, 0.0);
                                 if ((payload >> 31u) != 0u) {
                                     EmitterBox ebox = voxel_emitter_box_from_payload(payload);
-                                    if (emitter_box_is_full_cube(ebox) && has_entry_face) {
+                                    if (voxel_open_emitter(block_id, ebox)) {
+                                        // Open/thin/flame/crystal emitters never cast fake
+                                        // solid box shadows from other light sources.
+                                    } else if (emitter_box_is_full_cube(ebox) && has_entry_face) {
                                         hit_ds = vec2(t, 1.0);
                                     } else {
                                         hit_ds = voxel_sun_box_hit_ds(

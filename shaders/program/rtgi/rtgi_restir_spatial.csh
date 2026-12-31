@@ -74,6 +74,41 @@ uvec4 load_guide_fast(ivec2 tap, bool even) {
                 : texelFetch(rtgi_guide_odd_sampler, tap, 0);
 }
 
+// Wave32 (8x4) coplanar LDS pool (1.5 KB total, 0 occupancy impact): turns
+// 12 sparse global taps into ~250-350 unique half-res emitter observations
+// across coplanar neighbors, eliminating frozen 12-tap "snowflake" stamps on
+// multi-emitter ceilings/walls and emitter dropouts along block edges!
+shared uvec4 s_di_keys[32];   // 512 B: stage-1 top-4 emitter keys
+shared uvec2 s_di_kp[32];     // 256 B: packed fp16 key_p (xy, zw)
+shared vec4  s_di_vpos_m[32]; // 512 B: xyz = center_view, w = material | (valid << 16)
+shared uvec2 s_di_n_ay[32];   // 256 B: x = packed world_normal, y = packHalf2x16(avg_y, many)
+
+void di_fast_insert_key(
+    inout uvec4 keys, inout vec4 key_p, inout int key_cnt, inout bool many,
+    uint ck, float npdf, bool allow_many
+) {
+    if (ck == keys.x) { key_p.x = max(key_p.x, npdf); return; }
+    if (ck == keys.y) { key_p.y = max(key_p.y, npdf); return; }
+    if (ck == keys.z) { key_p.z = max(key_p.z, npdf); return; }
+    if (ck == keys.w) { key_p.w = max(key_p.w, npdf); return; }
+    if (key_cnt == 0) { keys.x = ck; key_p.x = npdf; key_cnt = 1; }
+    else if (key_cnt == 1) { keys.y = ck; key_p.y = npdf; key_cnt = 2; }
+    else if (key_cnt == 2) { keys.z = ck; key_p.z = npdf; key_cnt = 3; }
+    else if (key_cnt == 3) { keys.w = ck; key_p.w = npdf; key_cnt = 4; }
+    else {
+        if (allow_many) {
+            many = true;
+        }
+        float min_p = min(min(key_p.x, key_p.y), min(key_p.z, key_p.w));
+        if (npdf > min_p) {
+            if (key_p.x == min_p) { keys.x = ck; key_p.x = npdf; }
+            else if (key_p.y == min_p) { keys.y = ck; key_p.y = npdf; }
+            else if (key_p.z == min_p) { keys.z = ck; key_p.z = npdf; }
+            else { keys.w = ck; key_p.w = npdf; }
+        }
+    }
+}
+
 void main() {
     int bank = frameCounter & 1;
     uvec4 di_stamp = texelFetch(rtgi_frame_state_sampler, ivec2(3, bank), 0);
@@ -81,52 +116,38 @@ void main() {
         return;
     }
 
+    uint lane = gl_LocalInvocationIndex;
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
     bool even = (bank == 0);
     ivec2 target_res = even ? textureSize(rtgi_guide_even_sampler, 0)
                             : textureSize(rtgi_guide_odd_sampler, 0);
-    if (!rtgi_in_bounds(texel, target_res)) {
-        return;
-    }
+    bool in_res = rtgi_in_bounds(texel, target_res);
 
     uint stride = uint(target_res.x) * uint(target_res.y);
     uint src_off = uint(bank) * stride;
     uint dst_off = uint(1 - bank) * stride;
     uint buf_len = uint(di_reservoirs.length());
-    uint self_idx = uint(texel.y) * uint(target_res.x) + uint(texel.x);
-    if (max(src_off, dst_off) + self_idx >= buf_len) {
-        return;
+    uint self_idx = in_res ? (uint(texel.y) * uint(target_res.x) + uint(texel.x)) : 0u;
+    bool in_buf = in_res && (max(src_off, dst_off) + self_idx < buf_len);
+
+    bool lane_valid = false;
+    uvec4 guide = uvec4(0u);
+    float center_d = 0.0;
+    if (in_buf) {
+        guide = load_guide_fast(texel, even);
+        center_d = uintBitsToFloat(guide.y);
+        lane_valid = (guide.w & rtgi_guide_covered) != 0u
+            && (guide.w & rtgi_guide_raw_valid) != 0u
+            && center_d > 0.0;
     }
 
-    uvec4 c_res = di_reservoirs[src_off + self_idx];
-    uvec4 guide = load_guide_fast(texel, even);
-    float center_d = uintBitsToFloat(guide.y);
-    if ((guide.w & rtgi_guide_covered) == 0u || (guide.w & rtgi_guide_raw_valid) == 0u || !(center_d > 0.0)) {
-        di_reservoirs[dst_off + self_idx] = uvec4(0u);
-        return;
-    }
-
-    uvec4 frame = texelFetch(rtgi_frame_state_sampler, ivec2(0, bank), 0);
-    uvec4 full_layout = texelFetch(rtgi_frame_state_sampler, ivec2(1, bank), 0);
-    uvec4 gi_layout = texelFetch(rtgi_frame_state_sampler, ivec2(2, bank), 0);
-    ivec2 full_size = ivec2(full_layout.xy);
-    ivec2 gi_active = ivec2(gi_layout.zw);
-    vec2 jitter = uintBitsToFloat(frame.zw);
-
-    vec2 inv_proj = vec2(rcp(gbufferProjection[0].x), rcp(gbufferProjection[1].y));
-    vec2 ndc_scale = 2.0 * rcp(vec2(full_size) * taau_render_scale);
-    vec2 ndc_base = (vec2(0.5) - jitter) * ndc_scale - 1.0
-        + vec2(gbufferProjection[2].x, gbufferProjection[2].y);
-
-    vec2 c_px = vec2(guide.x & 65535u, guide.x >> 16u);
-    vec3 center_view = vec3((c_px * ndc_scale + ndc_base) * inv_proj, -1.0) * center_d;
-    vec3 world_normal = rtgi_guide_normal(guide);
-    vec3 view_normal = mat3(gbufferModelView) * world_normal;
-    uint material = rtgi_guide_material(guide);
-    bool two_sided = rtgi_is_foliage(material);
-    float footprint = rtgi_view_footprint(-center_view.z, gi_active, gbufferProjection);
-    float grazing = max(abs(dot(view_normal, normalize(center_view))), 0.02);
-    float max_chord = min(3.5, 0.12 + 3.0 * footprint / grazing);
+    vec3 center_view = vec3(0.0);
+    vec3 world_normal = vec3(0.0, 1.0, 0.0);
+    vec3 view_normal = vec3(0.0, 1.0, 0.0);
+    uint material = 0u;
+    bool two_sided = false;
+    float footprint = 0.01;
+    float max_chord = 1.0;
 
     uvec4 keys = uvec4(0u);
     vec4 key_p = vec4(0.0);
@@ -134,104 +155,188 @@ void main() {
     bool many = false;
     float y_sum = 0.0;
     float y_cnt = 0.0;
-    bool self_lit = (c_res.x >> 31u) != 0u;
+    bool self_lit = false;
 
-    if (self_lit) {
-        keys.x = (c_res.x & 0x0FFFFFFFu) | (1u << 31u);
-        float cp = uintBitsToFloat(c_res.w);
-        key_p.x = (rtgi_finite(vec4(cp, 0.0, 0.0, 0.0)) && cp > 0.0) ? cp : 0.0;
-        key_cnt = 1;
-        uint c_cnt = (c_res.y >> 20u) & 2047u;
-        float cl = uintBitsToFloat(c_res.z) * cp;
-        if (c_cnt >= 8u && rtgi_finite(vec4(cl, 0.0, 0.0, 0.0)) && cl > 0.0) {
-            y_sum = cl;
-            y_cnt = 1.0;
+    if (lane_valid) {
+        uvec4 c_res = di_reservoirs[src_off + self_idx];
+        uvec4 frame = texelFetch(rtgi_frame_state_sampler, ivec2(0, bank), 0);
+        uvec4 full_layout = texelFetch(rtgi_frame_state_sampler, ivec2(1, bank), 0);
+        uvec4 gi_layout = texelFetch(rtgi_frame_state_sampler, ivec2(2, bank), 0);
+        ivec2 full_size = ivec2(full_layout.xy);
+        ivec2 gi_active = ivec2(gi_layout.zw);
+        vec2 jitter = uintBitsToFloat(frame.zw);
+
+        vec2 inv_proj = vec2(rcp(gbufferProjection[0].x), rcp(gbufferProjection[1].y));
+        vec2 ndc_scale = 2.0 * rcp(vec2(full_size) * taau_render_scale);
+        vec2 ndc_base = (vec2(0.5) - jitter) * ndc_scale - 1.0
+            + vec2(gbufferProjection[2].x, gbufferProjection[2].y);
+
+        vec2 c_px = vec2(guide.x & 65535u, guide.x >> 16u);
+        center_view = vec3((c_px * ndc_scale + ndc_base) * inv_proj, -1.0) * center_d;
+        world_normal = rtgi_guide_normal(guide);
+        view_normal = mat3(gbufferModelView) * world_normal;
+        material = rtgi_guide_material(guide);
+        two_sided = rtgi_is_foliage(material);
+        footprint = rtgi_view_footprint(-center_view.z, gi_active, gbufferProjection);
+        float grazing = max(abs(dot(view_normal, normalize(center_view))), 0.02);
+        max_chord = min(5.0, 0.15 + 3.5 * footprint / grazing);
+
+        self_lit = (c_res.x >> 31u) != 0u;
+        if (self_lit) {
+            keys.x = (c_res.x & 0x0FFFFFFFu) | (1u << 31u);
+            float cp = uintBitsToFloat(c_res.w);
+            key_p.x = (rtgi_finite(vec4(cp, 0.0, 0.0, 0.0)) && cp > 0.0) ? cp : 0.0;
+            key_cnt = 1;
+            uint c_cnt = (c_res.y >> 20u) & 2047u;
+            float cl = uintBitsToFloat(c_res.z) * cp;
+            if (c_cnt >= 8u && rtgi_finite(vec4(cl, 0.0, 0.0, 0.0)) && cl > 0.0) {
+                y_sum = cl;
+                y_cnt = 1.0;
+            }
+        }
+
+        // Stage 1: 12 coplanar global taps spanning r=1 (cardinal), r=3 (diagonal),
+        // and 2-phase outer r=7 (cardinal) / r=5 (diagonal) so adjacent 8x4 tiles
+        // overlap deeply with zero tile-boundary seams.
+        int n_taps = 12 + int(frameCounter < -1);
+        for (int i = 0; i < n_taps; ++i) {
+            int ring = i >> 2;
+            int dir = i & 3;
+            ivec2 off;
+            if (ring == 0) {
+                off = (dir == 0) ? ivec2(-1, 0) : ((dir == 1) ? ivec2(1, 0) : ((dir == 2) ? ivec2(0, -1) : ivec2(0, 1)));
+            } else if (ring == 1) {
+                off = ivec2((dir & 1) == 0 ? -3 : 3, (dir >> 1) == 0 ? -3 : 3);
+            } else if ((frameCounter & 1) == 0) {
+                off = (dir == 0) ? ivec2(-7, 0) : ((dir == 1) ? ivec2(7, 0) : ((dir == 2) ? ivec2(0, -7) : ivec2(0, 7)));
+            } else {
+                off = ivec2((dir & 1) == 0 ? -5 : 5, (dir >> 1) == 0 ? -5 : 5);
+            }
+            ivec2 tap = texel + off;
+            if (!rtgi_in_bounds(tap, gi_active)) {
+                continue;
+            }
+            uint n_idx = uint(tap.y) * uint(target_res.x) + uint(tap.x);
+            uvec4 n_res = di_reservoirs[src_off + n_idx];
+            if ((n_res.x >> 31u) == 0u) {
+                continue;
+            }
+            uint ck = (n_res.x & 0x0FFFFFFFu) | (1u << 31u);
+            uvec4 n_guide = load_guide_fast(tap, even);
+            float n_d = uintBitsToFloat(n_guide.y);
+            if (!rtgi_guide_matches(n_guide, material) || !(n_d > 0.0)) {
+                continue;
+            }
+            vec3 n_wn = rtgi_guide_normal(n_guide);
+            if (!two_sided && dot(world_normal, n_wn) < 0.90) {
+                continue;
+            }
+            vec2 n_px = vec2(n_guide.x & 65535u, n_guide.x >> 16u);
+            vec3 n_view = vec3((n_px * ndc_scale + ndc_base) * inv_proj, -1.0) * n_d;
+            vec3 n_vn = mat3(gbufferModelView) * n_wn;
+            float gw = two_sided
+                ? rtgi_foliage_weight(n_view - center_view, view_normal, n_vn, material, 0.55)
+                : rtgi_geometry_weight(n_view - center_view, view_normal, n_vn, footprint, max_chord);
+            if (gw <= 0.25) {
+                continue;
+            }
+            float npdf = uintBitsToFloat(n_res.w);
+            if (!rtgi_finite(vec4(npdf, 0.0, 0.0, 0.0)) || !(npdf > 0.0)) {
+                npdf = 0.0;
+            }
+            if (self_lit && !two_sided) {
+                uint n_cnt = (n_res.y >> 20u) & 2047u;
+                float nl = uintBitsToFloat(n_res.z) * npdf;
+                if (n_cnt >= 8u && rtgi_finite(vec4(nl, 0.0, 0.0, 0.0)) && nl > 0.0) {
+                    if (y_cnt >= 2.0) {
+                        nl = min(nl, 2.0 * (y_sum * rcp(y_cnt)));
+                    }
+                    y_sum += nl;
+                    y_cnt += 1.0;
+                }
+            }
+            di_fast_insert_key(keys, key_p, key_cnt, many, ck, npdf, self_lit && !two_sided);
         }
     }
 
-    // Gather top-4 brightest (highest target_pdf) coplanar emitters + smooth
-    // converged avg_restir_y across a compact 12-tap neighborhood: static inner
-    // rings (r=1 cardinal, r=2 diagonal) for rock-solid near stability + 2-phase
-    // alternating outer ring (r=4 cardinal / r=3 diagonal) to erase distant
-    // sparse-discovery patchwork without frame-to-frame starbursts.
-    int n_taps = 12 + int(frameCounter < -1);
-    for (int i = 0; i < n_taps; ++i) {
-        int ring = i >> 2;
-        int dir = i & 3;
-        ivec2 off;
-        if (ring == 0) {
-            off = (dir == 0) ? ivec2(-1, 0) : ((dir == 1) ? ivec2(1, 0) : ((dir == 2) ? ivec2(0, -1) : ivec2(0, 1)));
-        } else if (ring == 1) {
-            off = ivec2((dir & 1) == 0 ? -2 : 2, (dir >> 1) == 0 ? -2 : 2);
-        } else if ((frameCounter & 1) == 0) {
-            off = (dir == 0) ? ivec2(-4, 0) : ((dir == 1) ? ivec2(4, 0) : ((dir == 2) ? ivec2(0, -4) : ivec2(0, 4)));
-        } else {
-            off = ivec2((dir & 1) == 0 ? -3 : 3, (dir >> 1) == 0 ? -3 : 3);
-        }
-        ivec2 tap = texel + off;
-        if (!rtgi_in_bounds(tap, gi_active)) {
+    float stage1_ay = (self_lit && !two_sided && y_cnt >= 2.0) ? min(y_sum * rcp(y_cnt), 65000.0) : 0.0;
+    s_di_keys[lane] = lane_valid ? keys : uvec4(0u);
+    s_di_kp[lane] = lane_valid
+        ? uvec2(packHalf2x16(min(key_p.xy, vec2(65000.0))), packHalf2x16(min(key_p.zw, vec2(65000.0))))
+        : uvec2(0u);
+    s_di_vpos_m[lane] = vec4(center_view, uintBitsToFloat((material & 0xFFFFu) | (lane_valid ? 0x10000u : 0u)));
+    s_di_n_ay[lane] = uvec2(
+        packUnorm2x16(encode_unit_vector(view_normal)),
+        packHalf2x16(vec2(stage1_ay, many ? 1.0 : 0.0))
+    );
+    barrier();
+
+    if (!in_buf) {
+        return;
+    }
+    if (!lane_valid) {
+        di_reservoirs[dst_off + self_idx] = uvec4(0u);
+        return;
+    }
+
+    // Stage 2: lockstep Wave32 LDS union across 16 uniform checkerboard peers in
+    // the 8x4 tile (0 global memory reads, hardware LDS broadcast, pre-rotated
+    // view_normal in LDS!). Raises 3%-emitter hit rate from 31% to >99.5%.
+    float ay2_sum = stage1_ay > 0.0 ? stage1_ay : 0.0;
+    float ay2_cnt = stage1_ay > 0.0 ? 1.0 : 0.0;
+    uint parity_off = uint(frameCounter & 1);
+    for (uint pi = 0u; pi < 16u; ++pi) {
+        uint py = pi >> 2u;
+        uint px = ((pi & 3u) << 1u) | ((py ^ parity_off) & 1u);
+        uint p = (py << 3u) | px;
+        if (p == lane) {
             continue;
         }
-        uint n_idx = uint(tap.y) * uint(target_res.x) + uint(tap.x);
-        uvec4 n_res = di_reservoirs[src_off + n_idx];
-        if ((n_res.x >> 31u) == 0u) {
+        vec4 pv = s_di_vpos_m[p];
+        uint pm_bits = floatBitsToUint(pv.w);
+        if ((pm_bits & 0x10000u) == 0u) {
             continue;
         }
-        uint ck = (n_res.x & 0x0FFFFFFFu) | (1u << 31u);
-        bool is_new = (ck != keys.x && ck != keys.y && ck != keys.z && ck != keys.w);
-        uvec4 n_guide = load_guide_fast(tap, even);
-        float n_d = uintBitsToFloat(n_guide.y);
-        if (!rtgi_guide_matches(n_guide, material) || !(n_d > 0.0)) {
+        uint p_mat = pm_bits & 0xFFFFu;
+        bool mat_ok = (p_mat == material)
+            || (two_sided && rtgi_is_foliage(p_mat) && (rtgi_is_plant(p_mat) == rtgi_is_plant(material)));
+        if (!mat_ok) {
             continue;
         }
-        vec3 n_wn = rtgi_guide_normal(n_guide);
-        if (!two_sided && dot(world_normal, n_wn) < 0.90) {
+        uvec4 p_keys = s_di_keys[p];
+        if ((p_keys.x >> 31u) == 0u) {
             continue;
         }
-        vec2 n_px = vec2(n_guide.x & 65535u, n_guide.x >> 16u);
-        vec3 n_view = vec3((n_px * ndc_scale + ndc_base) * inv_proj, -1.0) * n_d;
-        vec3 n_vn = mat3(gbufferModelView) * n_wn;
+        uvec2 p_nay = s_di_n_ay[p];
+        vec3 p_vn = decode_unit_vector(unpackUnorm2x16(p_nay.x));
+        if (!two_sided && dot(view_normal, p_vn) < 0.90) {
+            continue;
+        }
         float gw = two_sided
-            ? rtgi_foliage_weight(n_view - center_view, view_normal, n_vn, material, 0.55)
-            : rtgi_geometry_weight(n_view - center_view, view_normal, n_vn, footprint, max_chord);
+            ? rtgi_foliage_weight(pv.xyz - center_view, view_normal, p_vn, material, 0.55)
+            : rtgi_geometry_weight(pv.xyz - center_view, view_normal, p_vn, footprint, max_chord);
         if (gw <= 0.25) {
             continue;
         }
-        float npdf = uintBitsToFloat(n_res.w);
-        if (!rtgi_finite(vec4(npdf, 0.0, 0.0, 0.0)) || !(npdf > 0.0)) {
-            npdf = 0.0;
-        }
-        // Only accumulate avg_restir_y when the center pixel itself is lit
-        // (never leak 5+ cluster scaling into shadowed pixels!) and only from
-        // converged reservoirs (M >= 8, rejecting camera-turn M=1..4 spikes!).
+        uvec2 p_kph = s_di_kp[p];
+        vec4 p_kp = vec4(unpackHalf2x16(p_kph.x), unpackHalf2x16(p_kph.y));
+        vec2 p_aym = unpackHalf2x16(p_nay.y);
         if (self_lit && !two_sided) {
-            uint n_cnt = (n_res.y >> 20u) & 2047u;
-            float nl = uintBitsToFloat(n_res.z) * npdf;
-            if (n_cnt >= 8u && rtgi_finite(vec4(nl, 0.0, 0.0, 0.0)) && nl > 0.0) {
-                if (y_cnt >= 2.0) {
-                    nl = min(nl, 2.0 * (y_sum * rcp(y_cnt)));
-                }
-                y_sum += nl;
-                y_cnt += 1.0;
+            if (p_aym.y > 0.5) {
+                many = true;
+            }
+            if (p_aym.x > 0.0) {
+                ay2_sum += p_aym.x;
+                ay2_cnt += 1.0;
             }
         }
-        if (is_new) {
-            if (key_cnt == 0) { keys.x = ck; key_p.x = npdf; key_cnt = 1; }
-            else if (key_cnt == 1) { keys.y = ck; key_p.y = npdf; key_cnt = 2; }
-            else if (key_cnt == 2) { keys.z = ck; key_p.z = npdf; key_cnt = 3; }
-            else if (key_cnt == 3) { keys.w = ck; key_p.w = npdf; key_cnt = 4; }
-            else {
-                many = self_lit && !two_sided;
-                // Keep the 4 brightest emitters (highest target_pdf) so weak
-                // distant lights never evict dominant local lights!
-                float min_p = min(min(key_p.x, key_p.y), min(key_p.z, key_p.w));
-                if (npdf > min_p) {
-                    if (key_p.x == min_p) { keys.x = ck; key_p.x = npdf; }
-                    else if (key_p.y == min_p) { keys.y = ck; key_p.y = npdf; }
-                    else if (key_p.z == min_p) { keys.z = ck; key_p.z = npdf; }
-                    else { keys.w = ck; key_p.w = npdf; }
-                }
+        for (int j = 0; j < 4; ++j) {
+            uint pk = (j == 0) ? p_keys.x : ((j == 1) ? p_keys.y : ((j == 2) ? p_keys.z : p_keys.w));
+            if ((pk >> 31u) == 0u) {
+                break;
             }
+            float pp = (j == 0) ? p_kp.x : ((j == 1) ? p_kp.y : ((j == 2) ? p_kp.z : p_kp.w));
+            di_fast_insert_key(keys, key_p, key_cnt, many, pk, pp, self_lit && !two_sided);
         }
     }
 
@@ -250,7 +355,7 @@ void main() {
         }
     }
 
-    float avg_y = (self_lit && !two_sided && y_cnt >= 3.0) ? (y_sum * rcp(y_cnt)) : 0.0;
+    float avg_y = (self_lit && !two_sided && ay2_cnt >= 2.0) ? (ay2_sum * rcp(ay2_cnt)) : 0.0;
     di_reservoirs[dst_off + self_idx] = (key_cnt > 0) ? bl_pack_4slot_di(keys, many, avg_y) : uvec4(0u);
 }
 

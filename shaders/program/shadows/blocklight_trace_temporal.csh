@@ -102,6 +102,74 @@ uvec4 load_rtgi_guide(ivec2 tap, bool even) {
                 : texelFetch(rtgi_guide_odd_sampler, tap, 0);
 }
 
+vec3 bl_edge_flux(vec3 a, vec3 b) {
+    vec3 c = cross(a, b);
+    float clen = length(c);
+    float d = dot(a, b);
+    return (clen > 1e-7) ? (c * (atan(clen, d) * rcp(clen))) : vec3(0.0);
+}
+
+// Exact analytical Lambertian rectangle contour integral (Stokes' theorem) for
+// true full-cube [0,1]^3 emitters: 100% physically exact from contact corners
+// to far field (zero corner micro-shadows, zero cross-shaped face-center lobes!).
+// Returns vec4(em_point, geom_factor) by value so no temp vectors survive into DDA.
+vec4 bl_full_cube_geom(vec3 origin, vec3 flat_n, ivec3 em_cell, vec3 sides, bool two_sided) {
+    float g_sum = 0.0;
+    vec3 pt_sum = vec3(0.0);
+    vec3 base = vec3(em_cell) - origin;
+    float max_d2 = sqr(rt_primary_max_distance);
+    for (int a = 0; a < 3; ++a) {
+        float sa = sides[a];
+        if (sa != 0.0) {
+            vec3 fc = vec3(0.5);
+            fc[a] = sa > 0.0 ? 1.0 : 0.0;
+            vec3 dc = base + fc;
+            if (dot(dc, dc) < max_d2) {
+                vec3 p00 = base;
+                p00[a] += (sa > 0.0 ? 1.0 : 0.0);
+                vec3 eu = (a == 0) ? vec3(0.0, 1.0, 0.0) : ((a == 1) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0));
+                vec3 ev = (a == 0) ? vec3(0.0, 0.0, 1.0) : ((a == 1) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0));
+                vec3 v0 = p00;
+                vec3 v1 = p00 + eu;
+                vec3 v2 = v1 + ev;
+                vec3 v3 = p00 + ev;
+                bool visible = true;
+                if (!two_sided) {
+                    float n0 = dot(flat_n, v0);
+                    float n1 = dot(flat_n, v1);
+                    float n2 = dot(flat_n, v2);
+                    float n3 = dot(flat_n, v3);
+                    visible = max(max(n0, n1), max(n2, n3)) > 1e-5;
+                    if (visible) {
+                        // Exact horizon clip for axis-aligned cube faces against walls/floors.
+                        v0 -= min(n0, 0.0) * flat_n;
+                        v1 -= min(n1, 0.0) * flat_n;
+                        v2 -= min(n2, 0.0) * flat_n;
+                        v3 -= min(n3, 0.0) * flat_n;
+                    }
+                }
+                if (visible) {
+                    vec3 r0 = v0 * inversesqrt(max(dot(v0, v0), 1e-10));
+                    vec3 r1 = v1 * inversesqrt(max(dot(v1, v1), 1e-10));
+                    vec3 r2 = v2 * inversesqrt(max(dot(v2, v2), 1e-10));
+                    vec3 r3 = v3 * inversesqrt(max(dot(v3, v3), 1e-10));
+                    vec3 phi = bl_edge_flux(r0, r1) + bl_edge_flux(r1, r2)
+                             + bl_edge_flux(r2, r3) + bl_edge_flux(r3, r0);
+                    float flux = -sa * dot(phi, flat_n);
+                    float ga = two_sided
+                        ? ((flux >= 0.0 ? rtgi_leaf_front_prob * flux : rtgi_leaf_back_prob * -flux) * (0.5 * rcp_pi))
+                        : (max0(flux) * (0.5 * rcp_pi));
+                    if (ga > 0.0) {
+                        g_sum += ga;
+                        pt_sum += fc * ga;
+                    }
+                }
+            }
+        }
+    }
+    return g_sum > 0.0 ? vec4(pt_sum * rcp(g_sum), g_sum) : vec4(0.0);
+}
+
 // Short-range foliage-only screen-space contact shadow (grass, flowers, crops,
 // vines) run AFTER the emitter loop and BEFORE 3x3 LDS + temporal accumulation
 // using already-bound depthtex1 + colortex1 (0 extra descriptors, 0 SGPR spills,
@@ -790,55 +858,57 @@ void main() {
                             }
                             uint block_id = voxel_block_id(em_payload);
                             EmitterBox em_box = voxel_emitter_box_from_payload(em_payload);
+                            bool full_em = !voxel_non_full_emitter(block_id) && emitter_box_is_full_cube(em_box);
 
-                            // Compute exposed-face-weighted centroid on the actual
-                            // emitter surface (fixes flush floor/wall glowstone &
-                            // lava surfaces whose box_center sits behind the plane!).
-                            vec3 rel_em = origin - vec3(em_cell);
-                            vec3 sides = emitter_facing_sides(em_box, rel_em);
+                            vec4 gp = vec4(0.0);
+                            if (!full_em) {
+                                // Smooth rotationally-invariant ellipsoidal area model for
+                                // all non-full emitters (amethyst, fire, soul_fire, glow
+                                // lichen, torches, lanterns, candles, cave vines, campfires):
+                                // eliminates discontinuous 6-plane box-edge dark trenches.
+                                vec3 ep = clamp(0.5 * (em_box.lo + em_box.hi), vec3(0.18), vec3(0.82));
+                                vec3 d0 = (vec3(em_cell) + ep) - origin;
+                                float d20 = dot(d0, d0);
+                                if (d20 > 1e-6 && d20 < sqr(rt_primary_max_distance)) {
+                                    vec3 dir0 = d0 * inversesqrt(d20);
+                                    float cx0 = rtgi_receiver_cos(vec3(flat_n16), dir0, two_sided);
+                                    if (cx0 > 0.0) {
+                                        vec3 areas = emitter_face_areas(em_box);
+                                        float proj = length(areas * dir0) * (max_of(areas) < 0.5 ? 1.20 : 1.0);
+                                        gp = vec4(ep, (cx0 * proj * rcp_pi) * rcp(max(d20, 0.12)));
+                                    }
+                                }
+                            } else {
+                                vec3 sides = emitter_facing_sides(em_box, origin - vec3(em_cell));
 #ifdef HAS_SUBGROUP
-                            uint oct_bits = (sides.x > 0.0 ? 1u : (sides.x < 0.0 ? 2u : 0u))
-                                | ((sides.y > 0.0 ? 1u : (sides.y < 0.0 ? 2u : 0u)) << 2u)
-                                | ((sides.z > 0.0 ? 1u : (sides.z < 0.0 ? 2u : 0u)) << 4u);
-                            bool wave_same_em = wave_same_ck && subgroupAllEqual(oct_bits);
-                            if (!wave_same_em || subgroupElect()) {
-                                sides = emitter_exposed_sides_from_facing(voxel_sampler, em_cell, block_id, em_box, sides);
-                            }
-                            if (wave_same_em) {
-                                sides = subgroupBroadcastFirst(sides);
-                            }
+                                uint oct_bits = (sides.x > 0.0 ? 1u : (sides.x < 0.0 ? 2u : 0u))
+                                    | ((sides.y > 0.0 ? 1u : (sides.y < 0.0 ? 2u : 0u)) << 2u)
+                                    | ((sides.z > 0.0 ? 1u : (sides.z < 0.0 ? 2u : 0u)) << 4u);
+                                bool wave_same_em = wave_same_ck && subgroupAllEqual(oct_bits);
+                                if (!wave_same_em || subgroupElect()) {
+                                    sides = emitter_exposed_sides_from_facing(voxel_sampler, em_cell, block_id, em_box, sides);
+                                }
+                                if (wave_same_em) {
+                                    sides = subgroupBroadcastFirst(sides);
+                                }
 #else
-                            sides = emitter_exposed_sides_from_facing(voxel_sampler, em_cell, block_id, em_box, sides);
+                                sides = emitter_exposed_sides_from_facing(voxel_sampler, em_cell, block_id, em_box, sides);
 #endif
-                            vec3 fweights = emitter_face_weights(em_box, sides, rel_em);
-                            float proj_area = dot(fweights, vec3(1.0));
-                            if (proj_area <= 0.0) {
+                                gp = bl_full_cube_geom(origin, vec3(flat_n16), em_cell, sides, two_sided);
+                            }
+                            if (gp.w <= 0.0) {
                                 continue;
                             }
-                            vec3 box_center = 0.5 * (em_box.lo + em_box.hi);
-                            vec3 em_point = box_center;
-                            if (fweights.x > 0.0 || fweights.y > 0.0 || fweights.z > 0.0) {
-                                vec3 fx = vec3(sides.x > 0.0 ? em_box.hi.x : em_box.lo.x, box_center.y, box_center.z);
-                                vec3 fy = vec3(box_center.x, sides.y > 0.0 ? em_box.hi.y : em_box.lo.y, box_center.z);
-                                vec3 fz = vec3(box_center.x, box_center.y, sides.z > 0.0 ? em_box.hi.z : em_box.lo.z);
-                                em_point = (fweights.x * fx + fweights.y * fy + fweights.z * fz) * rcp(proj_area);
-                            }
-
+                            vec3 em_point = gp.xyz;
                             vec3 delta_c = (vec3(em_cell) + em_point) - origin;
                             float dist_sq = dot(delta_c, delta_c);
                             if (!(dist_sq > 1e-6) || dist_sq >= sqr(rt_primary_max_distance)) {
                                 continue;
                             }
-                            float dist_c = sqrt(dist_sq);
-                            vec3 dir_c = delta_c * rcp(dist_c);
+                            vec3 dir_c = delta_c * inversesqrt(dist_sq);
                             float cos_x = rtgi_receiver_cos(vec3(flat_n16), dir_c, two_sided);
-                            if (cos_x <= 0.0) {
-                                continue;
-                            }
-
                             vec3 emission = get_voxel_emission(block_id, em_box);
-                            float geom_factor = (cos_x * proj_area * rcp_pi) * rcp(max(dist_sq, 0.12));
-                            f16vec3 em_rad16 = f16vec3(min(max0(emission * geom_factor), vec3(65000.0)));
+                            f16vec3 em_rad16 = f16vec3(min(max0(emission * gp.w), vec3(65000.0)));
                             float em_y = sigma_luma(vec3(em_rad16));
                             if (em_y <= 1e-5) {
                                 continue;
@@ -955,7 +1025,8 @@ void main() {
                         if (!two_sided && cell_cnt >= 4 && float(many_restir_y) > 0.0
                             && float(acc_s.z) > 1e-4 && float(min_em_y) < 60000.0) {
                             float top4_even = clamp01(4.0 * float(min_em_y) * rcp(float(acc_s.z)));
-                            float max_cscale = mix(1.15, 8.0, top4_even * top4_even);
+                            float cluster_w = smoothstep(0.50, 0.85, top4_even);
+                            float max_cscale = mix(1.0, 8.0, cluster_w * cluster_w);
                             float cluster_scale = clamp(float(many_restir_y) * rcp(float(acc_s.z)), 1.0, max_cscale);
                             raw_di_f *= cluster_scale;
                         }

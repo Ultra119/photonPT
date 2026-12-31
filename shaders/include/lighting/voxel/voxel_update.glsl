@@ -251,12 +251,14 @@ void update_rt_voxel_grid(
     }
 
     if (is_emitter) {
+        bool force_non_full = (shape_code == 27u) || voxel_non_full_emitter(block_id);
         float max_axis = n_len > 1e-4 ? max_of(abs(world_normal)) : 1.0;
         // Automatically detect diagonal cross-quads (amethyst clusters, glow
         // berries, fire, torchflowers, lantern chains, modded cross models;
-        // ~0.707) and full-span tilted flame sheets (~0.924) and pull them
-        // inward from cell boundaries so they never turn into fake 1x1x1 cubes.
-        if (max_axis < 0.85 || (max_axis < 0.98 && max_of(abs(v_offset)) >= 0.45)) {
+        // ~0.707), full-span tilted flame sheets (~0.924), and explicit non-cube
+        // flames (fire/soul_fire via shape_code == 27) and pull them inward from
+        // cell boundaries so they never turn into fake 1x1x1 solid cubes.
+        if (shape_code == 27u || max_axis < 0.85 || (max_axis < 0.98 && max_of(abs(v_offset)) >= 0.45)) {
             local_v = clamp(vec3(0.5) + v_offset * 0.625, vec3(0.0), vec3(1.0));
         }
         vec3 scaled = local_v * 16.0;
@@ -271,12 +273,22 @@ void update_rt_voxel_grid(
         for (int iter = 0; iter < 16; ++iter) {
             uint desired;
             if ((cur >> 31u) == 0u) {
-                desired = hdr | pack_emitter_aabb(v_lo, v_hi_m1);
+                uvec3 i_lo = v_lo;
+                uvec3 i_hi = v_hi_m1;
+                if (force_non_full && i_lo == uvec3(0u) && i_hi == uvec3(15u)) {
+                    i_lo = uvec3(1u);
+                    i_hi = uvec3(14u);
+                }
+                desired = hdr | pack_emitter_aabb(i_lo, i_hi);
             } else {
                 uvec3 cur_lo = uvec3(cur & 15u, (cur >> 4u) & 15u, (cur >> 8u) & 15u);
                 uvec3 cur_hi = uvec3((cur >> 12u) & 15u, (cur >> 16u) & 15u, (cur >> 20u) & 15u);
                 uvec3 m_lo = min(cur_lo, v_lo);
                 uvec3 m_hi = max(cur_hi, v_hi_m1);
+                if (force_non_full && m_lo == uvec3(0u) && m_hi == uvec3(15u)) {
+                    m_lo = uvec3(1u);
+                    m_hi = uvec3(14u);
+                }
                 uint merged_hdr = max(cur & 0xFF000000u, hdr);
                 desired = merged_hdr | pack_emitter_aabb(m_lo, m_hi);
             }

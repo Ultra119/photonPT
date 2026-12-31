@@ -30,6 +30,19 @@ bool emitter_box_is_full_cube(EmitterBox box) {
         && all(greaterThanEqual(box.hi, vec3(1.0)));
 }
 
+// Open/thin/flame/crystal non-full emitters (fire, soul_fire, glow_lichen,
+// cave_vines, amethyst, torches, lanterns, candles, end_rod, campfires, etc.)
+// pass through in indirect GI and cross-emitter blocklight visibility so they
+// never cast fake opaque box shadows or color tints onto adjacent walls.
+// Solid-base partial emitters (end_portal_frame, enchanting_table, sculk_sensor,
+// lava_cauldron, dragon_egg) keep accurate sub-voxel occlusion.
+bool voxel_open_emitter(uint block_id, EmitterBox box) {
+    return !emitter_box_is_full_cube(box)
+        && block_id != 45u && block_id != 54u
+        && block_id != 56u && block_id != 57u
+        && block_id != 121u && block_id != voxel_dragon_egg_id;
+}
+
 EmitterBox voxel_emitter_box_from_payload(uint payload) {
     if ((payload >> 31u) == 0u) {
         return EmitterBox(vec3(0.0), vec3(1.0));
