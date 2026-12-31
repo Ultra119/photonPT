@@ -179,16 +179,16 @@ float blocklight_foliage_contact_shadow(
     vec3 center_view,
     vec3 view_normal,
     vec3 view_light_dir,
+    float max_dist,
     ivec2 full_size,
     ivec2 full_active,
     vec2 jitter,
     float dither
 ) {
     float view_depth = -center_view.z;
-    if (view_depth > 22.0) {
+    if (view_depth > 22.0 || max_dist <= 0.10) {
         return 1.0;
     }
-    const float max_dist = 1.8;
     vec3 ray_start = center_view + view_normal * (0.015 + 0.002 * view_depth);
 
     const int steps = 6;
@@ -226,7 +226,9 @@ float blocklight_foliage_contact_shadow(
         float z_thick = clamp(max(0.18 + 0.025 * ray_depth, step_len * 1.1), 0.18, 0.55);
         if (dz > z_bias && dz < z_thick) {
             uint tap_mat = uint(round(255.0 * unpack_unorm_2x8(texelFetch(colortex1, sample_px, 0).y).y));
-            if (rtgi_is_foliage(tap_mat)) {
+            // Never let emissive plants (cave_vines 37, glow_lichen 34, fungi 49,
+            // eyeblossom/torchflower 59) self-shadow their own emitted light!
+            if (rtgi_is_foliage(tap_mat) && !rtgi_is_emissive_plant(tap_mat)) {
                 float dist_fade = 1.0 - smoothstep(0.70, 1.0, frac);
                 vec2 edge = min(screen_px, vec2(full_active) - screen_px);
                 float edge_fade = smoothstep(0.0, 24.0, min(edge.x, edge.y));
@@ -457,6 +459,7 @@ void main() {
     bool any_ent_hit = false;
     bool fol_hint = false;
     bool my_static_clear = false;
+    uint fol_params_p = 0u; // packed fp16 (max_dist, dom_share) when fol_hint is active
 
     if (in_active) {
         RtgiOpaqueDepth surface = rtgi_opaque_depth(texel);
@@ -575,7 +578,10 @@ void main() {
                         if (gw <= 0.25 && (bw * gw) <= 1e-4) {
                             continue;
                         }
-                        float wy = max(bw, 0.20) * gw;
+                        // Use true bilinear weighting for continuous avg_restir_y
+                        // interpolation (0.001 fallback preserves corner coverage
+                        // without introducing 2px half-res stairsteps).
+                        float wy = max(bw, 0.001) * gw;
                         // Unpack 4-slot coplanar emitter list + smooth avg_restir_y
                         // built by deferred1_d across 12 rotated half-res neighbors!
                         uvec4 t_keys;
@@ -862,22 +868,10 @@ void main() {
 
                             vec4 gp = vec4(0.0);
                             if (!full_em) {
-                                // Smooth rotationally-invariant ellipsoidal area model for
-                                // all non-full emitters (amethyst, fire, soul_fire, glow
-                                // lichen, torches, lanterns, candles, cave vines, campfires):
-                                // eliminates discontinuous 6-plane box-edge dark trenches.
-                                vec3 ep = clamp(0.5 * (em_box.lo + em_box.hi), vec3(0.18), vec3(0.82));
-                                vec3 d0 = (vec3(em_cell) + ep) - origin;
-                                float d20 = dot(d0, d0);
-                                if (d20 > 1e-6 && d20 < sqr(rt_primary_max_distance)) {
-                                    vec3 dir0 = d0 * inversesqrt(d20);
-                                    float cx0 = rtgi_receiver_cos(vec3(flat_n16), dir0, two_sided);
-                                    if (cx0 > 0.0) {
-                                        vec3 areas = emitter_face_areas(em_box);
-                                        float proj = length(areas * dir0) * (max_of(areas) < 0.5 ? 1.20 : 1.0);
-                                        gp = vec4(ep, (cx0 * proj * rcp_pi) * rcp(max(d20, 0.12)));
-                                    }
-                                }
+                                // Smooth rotationally-invariant ellipsoidal area model shared
+                                // identically with deferred1_c (rtgi_restir.glsl): eliminates
+                                // 6-plane box-edge trenches AND L1/L2 cluster_scale inflation.
+                                gp = bl_non_full_geom(origin, vec3(flat_n16), em_cell, em_box, two_sided);
                             } else {
                                 vec3 sides = emitter_facing_sides(em_box, origin - vec3(em_cell));
 #ifdef HAS_SUBGROUP
@@ -995,6 +989,9 @@ void main() {
                             if (!two_sided && lit_y > float(acc_s.w) && lit_y > 0.012 && rdist_f < 8.0) {
                                 fol_dir_p = packUnorm2x16(encode_unit_vector(ray_dir));
                                 acc_s.w = f16(min(lit_y, 65000.0));
+                                // Reuse penumbra_world during the loop to track dominant
+                                // emitter distance (zero extra VGPRs; overwritten below).
+                                penumbra_world = rdist_f;
                             }
 
                             float blocked_w = em_yf * clamp01(1.0 - vis_y);
@@ -1018,15 +1015,14 @@ void main() {
                         // For 5+ emitter clusters (lava lakes / glowstone walls),
                         // scale total direct energy cleanly to match the smooth
                         // converged ReSTIR DI luminance (exact 1.0 for 1-4 lights
-                        // and foliage!). Cap scale by top-4 brightness evenness so
-                        // 1-2 bright torches + weak distant lights can NEVER spike
-                        // into starburst fireflies on ReSTIR outliers.
+                        // and foliage!). Smooth quadratic cap by top-4 evenness
+                        // eliminates both ReSTIR starburst outliers (low evenness)
+                        // and threshold-cliff rings / 16x8 flicker on 5-light rooms.
                         vec3 raw_di_f = vec3(raw_di);
                         if (!two_sided && cell_cnt >= 4 && float(many_restir_y) > 0.0
                             && float(acc_s.z) > 1e-4 && float(min_em_y) < 60000.0) {
                             float top4_even = clamp01(4.0 * float(min_em_y) * rcp(float(acc_s.z)));
-                            float cluster_w = smoothstep(0.50, 0.85, top4_even);
-                            float max_cscale = mix(1.0, 8.0, cluster_w * cluster_w);
+                            float max_cscale = 1.0 + 7.0 * (top4_even * top4_even);
                             float cluster_scale = clamp(float(many_restir_y) * rcp(float(acc_s.z)), 1.0, max_cscale);
                             raw_di_f *= cluster_scale;
                         }
@@ -1035,6 +1031,8 @@ void main() {
                         // a meaningful share (>= 5%) of total direct emitter energy;
                         // avoids a tiny wall-blocked distant lamp giving a brightly lit
                         // floor a 35px blur ellipse or suppressing nearby foliage SSCS.
+                        float dom_fol_dist = penumbra_world;
+                        penumbra_world = 0.0;
                         if (float(acc_s.y) > max(1e-5, 0.05 * float(acc_s.z))) {
                             float inv_al = rcp(float(acc_s.y));
                             penumbra_world = float(acc_s.x) * inv_al;
@@ -1043,8 +1041,11 @@ void main() {
                             if (dlen > 1e-5) {
                                 dom_dir_p = packUnorm2x16(encode_unit_vector(adir * rcp(dlen)));
                             }
-                        } else if (float(acc_s.w) > 0.012 && linear_z < 22.0) {
+                        } else if (float(acc_s.w) > 0.012 && linear_z < 22.0 && dom_fol_dist > 0.35) {
                             dom_dir_p = fol_dir_p;
+                            float fol_max_d = min(1.8, dom_fol_dist - 0.25);
+                            float fol_share = clamp01(float(acc_s.w) * rcp(max(float(acc_s.z), 1e-4)));
+                            fol_params_p = packHalf2x16(vec2(fol_max_d, fol_share));
                             fol_hint = true;
                         }
 
@@ -1074,12 +1075,13 @@ void main() {
         mat3 mv3 = mat3(gbufferModelView);
         vec3 fol_vn = mv3 * vec3(flat_n16);
         vec3 fol_vl = mv3 * decode_unit_vector(unpackUnorm2x16(dom_dir_p));
+        vec2 fol_params = unpackHalf2x16(fol_params_p);
         float fol_vis = blocklight_foliage_contact_shadow(
-            fol_view, fol_vn, fol_vl, full_size, full_active, fol_jitter,
+            fol_view, fol_vn, fol_vl, fol_params.x, full_size, full_active, fol_jitter,
             sample_stbn(texel, frameCounter).r
         );
         if (fol_vis < 0.999) {
-            raw_di *= f16(fol_vis);
+            raw_di *= f16(mix(1.0, fol_vis, fol_params.y));
             penumbra_world = max(penumbra_world, 0.09);
             my_static_clear = false;
         }

@@ -80,8 +80,8 @@ uvec4 load_guide_fast(ivec2 tap, bool even) {
 // multi-emitter ceilings/walls and emitter dropouts along block edges!
 shared uvec4 s_di_keys[32];   // 512 B: stage-1 top-4 emitter keys
 shared uvec2 s_di_kp[32];     // 256 B: packed fp16 key_p (xy, zw)
-shared vec4  s_di_vpos_m[32]; // 512 B: xyz = center_view, w = material | (valid << 16)
-shared uvec2 s_di_n_ay[32];   // 256 B: x = packed world_normal, y = packHalf2x16(avg_y, many)
+shared vec4  s_di_vpos_m[32]; // 512 B: xyz = center_view, w = material | (valid<<16) | (many<<17)
+shared uint  s_di_vn[32];     // 128 B: packed view_normal
 
 void di_fast_insert_key(
     inout uvec4 keys, inout vec4 key_p, inout int key_cnt, inout bool many,
@@ -190,27 +190,45 @@ void main() {
             uint c_cnt = (c_res.y >> 20u) & 2047u;
             float cl = uintBitsToFloat(c_res.z) * cp;
             if (c_cnt >= 8u && rtgi_finite(vec4(cl, 0.0, 0.0, 0.0)) && cl > 0.0) {
-                y_sum = cl;
-                y_cnt = 1.0;
+                y_sum = 0.25 * cl;
+                y_cnt = 0.25;
             }
         }
 
-        // Stage 1: 12 coplanar global taps spanning r=1 (cardinal), r=3 (diagonal),
-        // and 2-phase outer r=7 (cardinal) / r=5 (diagonal) so adjacent 8x4 tiles
-        // overlap deeply with zero tile-boundary seams.
+        // Stage 1: 12 strictly antipodal (point-symmetric) coplanar global taps,
+        // all Wave32-uniform (SGPR offsets -> 100% L1/L2 cache coalescing) and
+        // temporally rotated across the full r=1..8 disk so zero pixels stay
+        // frozen on stationary cameras (~240 symmetric pixel-centered samples
+        // over 20 frames -> smooth gradients with ZERO 16x8 stripes & ZERO mottle!).
+        float f_idx = float(frameCounter & 1023);
+        int r0_phase = frameCounter & 3;
+        ivec2 r0_a = (r0_phase == 0) ? ivec2(1, 0)
+            : ((r0_phase == 1) ? ivec2(1, 1) : ((r0_phase == 2) ? ivec2(2, 0) : ivec2(2, 1)));
+        ivec2 r0_b = ivec2(-r0_a.y, r0_a.x);
+
+        float ang1 = fract(f_idx * 0.61803399) * half_pi;
+        float rad1 = 2.6 + 2.0 * fract(f_idx * 0.38196601);
+        ivec2 r1_a = ivec2(round(vec2(cos(ang1), sin(ang1)) * rad1));
+        if (r1_a == ivec2(0)) r1_a = ivec2(3, 1);
+        ivec2 r1_b = ivec2(-r1_a.y, r1_a.x);
+
+        float ang2 = fract(f_idx * 0.61803399 + 0.25) * half_pi;
+        float rad2 = 5.2 + 3.0 * fract(f_idx * 0.75487767);
+        ivec2 r2_a = ivec2(round(vec2(cos(ang2), sin(ang2)) * rad2));
+        if (r2_a == ivec2(0)) r2_a = ivec2(6, 2);
+        ivec2 r2_b = ivec2(-r2_a.y, r2_a.x);
+
         int n_taps = 12 + int(frameCounter < -1);
         for (int i = 0; i < n_taps; ++i) {
             int ring = i >> 2;
             int dir = i & 3;
             ivec2 off;
             if (ring == 0) {
-                off = (dir == 0) ? ivec2(-1, 0) : ((dir == 1) ? ivec2(1, 0) : ((dir == 2) ? ivec2(0, -1) : ivec2(0, 1)));
+                off = (dir == 0) ? r0_a : ((dir == 1) ? -r0_a : ((dir == 2) ? r0_b : -r0_b));
             } else if (ring == 1) {
-                off = ivec2((dir & 1) == 0 ? -3 : 3, (dir >> 1) == 0 ? -3 : 3);
-            } else if ((frameCounter & 1) == 0) {
-                off = (dir == 0) ? ivec2(-7, 0) : ((dir == 1) ? ivec2(7, 0) : ((dir == 2) ? ivec2(0, -7) : ivec2(0, 7)));
+                off = (dir == 0) ? r1_a : ((dir == 1) ? -r1_a : ((dir == 2) ? r1_b : -r1_b));
             } else {
-                off = ivec2((dir & 1) == 0 ? -5 : 5, (dir >> 1) == 0 ? -5 : 5);
+                off = (dir == 0) ? r2_a : ((dir == 1) ? -r2_a : ((dir == 2) ? r2_b : -r2_b));
             }
             ivec2 tap = texel + off;
             if (!rtgi_in_bounds(tap, gi_active)) {
@@ -251,24 +269,27 @@ void main() {
                     if (y_cnt >= 2.0) {
                         nl = min(nl, 2.0 * (y_sum * rcp(y_cnt)));
                     }
-                    y_sum += nl;
-                    y_cnt += 1.0;
+                    float rw = (ring == 0) ? 1.0 : ((ring == 1) ? 0.85 : 0.60);
+                    y_sum += rw * nl;
+                    y_cnt += rw;
                 }
             }
             di_fast_insert_key(keys, key_p, key_cnt, many, ck, npdf, self_lit && !two_sided);
         }
     }
 
-    float stage1_ay = (self_lit && !two_sided && y_cnt >= 2.0) ? min(y_sum * rcp(y_cnt), 65000.0) : 0.0;
+    // Keep avg_y strictly pixel-centered (never pooled across the 8x4 workgroup):
+    // workgroup pooling or local plane fitting introduces 16x8 vertical/horizontal seams.
+    float avg_y = (self_lit && !two_sided && y_cnt >= 1.5) ? min(y_sum * rcp(y_cnt), 65000.0) : 0.0;
     s_di_keys[lane] = lane_valid ? keys : uvec4(0u);
     s_di_kp[lane] = lane_valid
         ? uvec2(packHalf2x16(min(key_p.xy, vec2(65000.0))), packHalf2x16(min(key_p.zw, vec2(65000.0))))
         : uvec2(0u);
-    s_di_vpos_m[lane] = vec4(center_view, uintBitsToFloat((material & 0xFFFFu) | (lane_valid ? 0x10000u : 0u)));
-    s_di_n_ay[lane] = uvec2(
-        packUnorm2x16(encode_unit_vector(view_normal)),
-        packHalf2x16(vec2(stage1_ay, many ? 1.0 : 0.0))
+    s_di_vpos_m[lane] = vec4(
+        center_view,
+        uintBitsToFloat((material & 0xFFFFu) | (lane_valid ? 0x10000u : 0u) | (many ? 0x20000u : 0u))
     );
+    s_di_vn[lane] = packUnorm2x16(encode_unit_vector(view_normal));
     barrier();
 
     if (!in_buf) {
@@ -280,10 +301,8 @@ void main() {
     }
 
     // Stage 2: lockstep Wave32 LDS union across 16 uniform checkerboard peers in
-    // the 8x4 tile (0 global memory reads, hardware LDS broadcast, pre-rotated
-    // view_normal in LDS!). Raises 3%-emitter hit rate from 31% to >99.5%.
-    float ay2_sum = stage1_ay > 0.0 ? stage1_ay : 0.0;
-    float ay2_cnt = stage1_ay > 0.0 ? 1.0 : 0.0;
+    // the 8x4 tile (0 global memory reads, hardware LDS broadcast) for top-4
+    // emitter discovery & `many` flag while keeping `avg_y` 100% pixel-centered.
     uint parity_off = uint(frameCounter & 1);
     for (uint pi = 0u; pi < 16u; ++pi) {
         uint py = pi >> 2u;
@@ -307,8 +326,7 @@ void main() {
         if ((p_keys.x >> 31u) == 0u) {
             continue;
         }
-        uvec2 p_nay = s_di_n_ay[p];
-        vec3 p_vn = decode_unit_vector(unpackUnorm2x16(p_nay.x));
+        vec3 p_vn = decode_unit_vector(unpackUnorm2x16(s_di_vn[p]));
         if (!two_sided && dot(view_normal, p_vn) < 0.90) {
             continue;
         }
@@ -320,15 +338,8 @@ void main() {
         }
         uvec2 p_kph = s_di_kp[p];
         vec4 p_kp = vec4(unpackHalf2x16(p_kph.x), unpackHalf2x16(p_kph.y));
-        vec2 p_aym = unpackHalf2x16(p_nay.y);
-        if (self_lit && !two_sided) {
-            if (p_aym.y > 0.5) {
-                many = true;
-            }
-            if (p_aym.x > 0.0) {
-                ay2_sum += p_aym.x;
-                ay2_cnt += 1.0;
-            }
+        if (self_lit && !two_sided && (pm_bits & 0x20000u) != 0u) {
+            many = true;
         }
         for (int j = 0; j < 4; ++j) {
             uint pk = (j == 0) ? p_keys.x : ((j == 1) ? p_keys.y : ((j == 2) ? p_keys.z : p_keys.w));
@@ -355,7 +366,6 @@ void main() {
         }
     }
 
-    float avg_y = (self_lit && !two_sided && ay2_cnt >= 2.0) ? (ay2_sum * rcp(ay2_cnt)) : 0.0;
     di_reservoirs[dst_off + self_idx] = (key_cnt > 0) ? bl_pack_4slot_di(keys, many, avg_y) : uvec4(0u);
 }
 

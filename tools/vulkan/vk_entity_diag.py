@@ -758,8 +758,508 @@ def inspect_grass(vf: Viewfinder) -> None:
         )
 
 
+def inspect_channels(vf: Viewfinder) -> None:
+    """Compare Ch1 Shadow, Ch2 RTGI (raw+filtered), Ch3 Direct Blocklight, AO, and colortex1 on center scanlines."""
+    import numpy as np
+
+    r_c1 = vf.tool("dump_texture", name="colortex1", format="raw")
+    p_c1 = r_c1.get("path") or r_c1.get("file") or r_c1.get("outputPath")
+    w = int(r_c1.get("width", 1920))
+    h = int(r_c1.get("height", 1006))
+    c1 = np.frombuffer(Path(p_c1).read_bytes(), dtype=np.uint16).reshape(h, w, 4).astype(np.float32) / 65535.0
+    # unpack_unorm_2x8(gbuf0.y) -> (b, mat_id)
+    v_y = np.floor(c1[:, :, 1] * 65535.0 + 0.5)
+    mat_id = np.round(np.floor(v_y / 256.0)).astype(np.uint16)
+    v_x = np.floor(c1[:, :, 0] * 65535.0 + 0.5)
+    alb_r = (v_x % 256.0) / 255.0
+    alb_g = np.floor(v_x / 256.0) / 255.0
+    alb_b = (v_y % 256.0) / 255.0
+    v_w = np.floor(c1[:, :, 3] * 65535.0 + 0.5)
+    lm_b = (v_w % 256.0) / 255.0
+    lm_s = np.floor(v_w / 256.0) / 255.0
+
+    # colortex6 (AO): rgba16 UNORM (uint16 / 65535)
+    r_c6 = vf.tool("dump_texture", name="colortex6", format="raw")
+    p_c6 = r_c6.get("path") or r_c6.get("file") or r_c6.get("outputPath")
+    w6, h6 = int(r_c6.get("width", w // 2)), int(r_c6.get("height", h // 2))
+    raw6 = Path(p_c6).read_bytes()
+    bpp6 = len(raw6) // (w6 * h6)
+    if bpp6 == 8:
+        c6 = np.frombuffer(raw6, dtype=np.uint16).reshape(h6, w6, 4).astype(np.float32) / 65535.0
+    else:
+        c6 = np.frombuffer(raw6, dtype=np.float32).reshape(h6, w6, 4)
+    ao = c6[:, :, 0]
+
+    # rtgi_filtered_img (Ch2 indirect GI) & rtgi_raw_img
+    r_gi = vf.tool("dump_texture", name="rtgi_filtered_img", format="raw")
+    p_gi = r_gi.get("path") or r_gi.get("file") or r_gi.get("outputPath")
+    wgi, hgi = int(r_gi.get("width", w // 2)), int(r_gi.get("height", h // 2))
+    gi = np.frombuffer(Path(p_gi).read_bytes(), dtype=np.float16).reshape(hgi, wgi, 4).astype(np.float32)
+
+    r_raw = vf.tool("dump_texture", name="rtgi_raw_img", format="raw")
+    p_raw = r_raw.get("path") or r_raw.get("file") or r_raw.get("outputPath")
+    gi_raw = np.frombuffer(Path(p_raw).read_bytes(), dtype=np.float16).reshape(hgi, wgi, 4).astype(np.float32)
+
+    # SSBO 2 (Ch1 Shadow output + Ch3 Direct Blocklight output + history)
+    res2 = vf.tool("dump_ssbo", index=2)
+    path2 = res2.get("path") or res2.get("file") or res2.get("outputPath") or res2.get("binPath")
+    arr2 = np.frombuffer(Path(path2).read_bytes(), dtype=np.uint32).reshape(-1, 2)
+    n_px = arr2.shape[0] // 10
+
+    active_bank = 0
+    for b in (0, 1):
+        base = (6 + b * 2) * n_px
+        stats = arr2[base:base + 2 * n_px].reshape(n_px, 2, 2)[:, 1, 0]
+        if int(np.sum(((stats >> 24) & 1) != 0)) > n_px // 2:
+            active_bank = b
+            break
+    opp_base = (6 + (1 - active_bank) * 2) * n_px
+    bl_out = arr2[opp_base:opp_base + 2 * n_px].reshape(h, w, 2, 2)[:, :, 1, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    sh_base = (4) * n_px
+    sh_out = arr2[sh_base:sh_base + 2 * n_px].reshape(h, w, 2, 2)[:, :, 0, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+
+    # Summarize visible materials & horizontal/vertical scanlines across center
+    u_m, u_c = np.unique(mat_id, return_counts=True)
+    top_m = sorted(zip(u_m.tolist(), u_c.tolist()), key=lambda x: -x[1])[:12]
+    print(f"Frame {w}x{h} (gi {wgi}x{hgi}, ao {w6}x{h6}, bank={active_bank}) top materials: {top_m}")
+
+    # Dump emitter cells near center (128, 64, 128) +/- 16
+    r_v = vf.tool("dump_texture", name="voxel_img", format="raw")
+    p_v = r_v.get("path") or r_v.get("file") or r_v.get("outputPath")
+    v = np.frombuffer(Path(p_v).read_bytes(), dtype=np.uint32).reshape(256, 128, 256)
+    sub = v[112:144, 48:80, 112:144]
+    ez, ey, ex = np.where((sub >> 31) != 0)
+    print(f"Near-camera emitters (+/-16 blocks of center): {len(ez)}")
+    for z, y, x in zip(ez, ey, ex):
+        p = int(sub[z, y, x])
+        bid = (p >> 24) & 0x7F
+        qlo = (p & 15, (p >> 4) & 15, (p >> 8) & 15)
+        qhi = (((p >> 12) & 15) + 1, ((p >> 16) & 15) + 1, ((p >> 20) & 15) + 1)
+        print(f"  pos=({x+112},{y+48},{z+112}) id={bid:3d} lo={qlo} hi={qhi}")
+
+    cy = h // 2
+    print(f"\nHorizontal scanline y={cy} (fine x=720..1240 step 16):")
+    print("   x  mat  alb_y  lmB  lmS    AO   shY    giRawRGB             giFiltRGB            blOutRGB")
+    for x in range(720, 1248, 16):
+        hx = min(x * wgi // w, wgi - 1)
+        hy = min(cy * hgi // h, hgi - 1)
+        ax = min(x * w6 // w, w6 - 1)
+        ay = min(cy * h6 // h, h6 - 1)
+        alby = 0.2126 * alb_r[cy, x] + 0.7152 * alb_g[cy, x] + 0.0722 * alb_b[cy, x]
+        shy = float(np.mean(sh_out[cy, x, :3]))
+        gr = gi_raw[hy, hx, :3]
+        gf = gi[hy, hx, :3]
+        bl = bl_out[cy, x, :3]
+        print(
+            f"{x:4d} {mat_id[cy,x]:4d}  {alby:.3f} {lm_b[cy,x]:.2f} {lm_s[cy,x]:.2f} "
+            f"{ao[ay,ax]:5.3f} {shy:5.3f}  "
+            f"({gr[0]:.3f},{gr[1]:.3f},{gr[2]:.3f}) "
+            f"({gf[0]:.3f},{gf[1]:.3f},{gf[2]:.3f}) "
+            f"({bl[0]:.3f},{bl[1]:.3f},{bl[2]:.3f})"
+        )
+
+
+def inspect_snowflakes(vf: Viewfinder) -> None:
+    """Measure local coplanar speckle/snowflake amplitude in BOTH Ch2 RTGI and Ch3 Blocklight."""
+    import numpy as np
+    from scipy.ndimage import uniform_filter
+
+    r_gi = vf.tool("dump_texture", name="rtgi_filtered_img", format="raw")
+    p_gi = r_gi.get("path") or r_gi.get("file") or r_gi.get("outputPath")
+    wgi, hgi = int(r_gi.get("width", 960)), int(r_gi.get("height", 503))
+    gi = np.frombuffer(Path(p_gi).read_bytes(), dtype=np.float16).reshape(hgi, wgi, 4).astype(np.float32)
+    gi_l = 0.2627 * gi[:, :, 0] + 0.6780 * gi[:, :, 1] + 0.0593 * gi[:, :, 2]
+
+    r_raw = vf.tool("dump_texture", name="rtgi_raw_img", format="raw")
+    p_raw = r_raw.get("path") or r_raw.get("file") or r_raw.get("outputPath")
+    gir = np.frombuffer(Path(p_raw).read_bytes(), dtype=np.float16).reshape(hgi, wgi, 4).astype(np.float32)
+    gir_l = 0.2627 * gir[:, :, 0] + 0.6780 * gir[:, :, 1] + 0.0593 * gir[:, :, 2]
+
+    res2 = vf.tool("dump_ssbo", index=2)
+    path2 = res2.get("path") or res2.get("file") or res2.get("outputPath") or res2.get("binPath")
+    arr2 = np.frombuffer(Path(path2).read_bytes(), dtype=np.uint32).reshape(-1, 2)
+    n_px = arr2.shape[0] // 10
+    w, h = wgi * 2, hgi * 2
+
+    active_bank = 0
+    for b in (0, 1):
+        base = (6 + b * 2) * n_px
+        stats = arr2[base:base + 2 * n_px].reshape(n_px, 2, 2)[:, 1, 0]
+        if int(np.sum(((stats >> 24) & 1) != 0)) > n_px // 2:
+            active_bank = b
+            break
+    opp_base = (6 + (1 - active_bank) * 2) * n_px
+    bl = arr2[opp_base:opp_base + 2 * n_px].reshape(h, w, 2, 2)[:, :, 1, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    bl_l = 0.2627 * bl[:, :, 0] + 0.6780 * bl[:, :, 1] + 0.0593 * bl[:, :, 2]
+
+    base = (6 + active_bank * 2) * n_px
+    bh = arr2[base:base + 2 * n_px].reshape(h, w, 2, 2)[:, :, 0, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    bh_l = 0.2627 * bh[:, :, 0] + 0.6780 * bh[:, :, 1] + 0.0593 * bh[:, :, 2]
+    stats = arr2[base:base + 2 * n_px].reshape(h, w, 2, 2)[:, :, 1, 0]
+    pen = ((stats >> 16) & 255) * (2.5 / 255.0)
+    age = ((stats >> 8) & 255) * 0.1
+
+    # Check center-top ceiling ROI: y=[50..450), x=[450..1450)
+    for name, img, scale in (
+        ("Ch2 rtgi_raw (half)", gir_l, 2),
+        ("Ch2 rtgi_filt (half)", gi_l, 2),
+        ("Ch3 bl_hist (full)", bh_l, 1),
+        ("Ch3 bl_out  (full)", bl_l, 1),
+    ):
+        roi = img[50 // scale:450 // scale, 450 // scale:1450 // scale]
+        b15 = uniform_filter(roi, size=max(7, 15 // scale))
+        rel = (roi - b15) / np.maximum(b15, 1e-4)
+        print(
+            f"{name:22s}: mean={np.mean(roi):.4f} rel_std={np.std(rel):.4f} "
+            f"p01={np.percentile(rel,1):+.3f} p05={np.percentile(rel,5):+.3f} "
+            f"p95={np.percentile(rel,95):+.3f} p99={np.percentile(rel,99):+.3f} "
+            f">10%:{int(np.sum(rel>0.10))} >20%:{int(np.sum(rel>0.20))} <-10%:{int(np.sum(rel<-0.10))} <-20%:{int(np.sum(rel<-0.20))}"
+        )
+
+    # Also check dark clumps in bl_out & gi_l across the ENTIRE screen
+    res3 = vf.tool("dump_ssbo", index=3)
+    path3 = res3.get("path") or res3.get("file") or res3.get("outputPath") or res3.get("binPath")
+    arr3 = np.frombuffer(Path(path3).read_bytes(), dtype=np.uint32).reshape(2, hgi, wgi, 4)
+    slot1_0 = float(np.mean((arr3[0, :, :, 1] >> 31) != 0))
+    slot1_1 = float(np.mean((arr3[1, :, :, 1] >> 31) != 0))
+    b4 = 0 if slot1_0 > slot1_1 else 1
+    bc = 1 - b4
+
+    def _keys(u4):
+        return [(int(v) & 1023, (int(v) >> 10) & 255, (int(v) >> 18) & 1023) for v in u4 if (int(v) >> 31) != 0]
+
+    # Summarize unique emitter keys in ceiling ROI in BOTH raw ReSTIR bank (bc) and 4-slot bank (b4)
+    roi_c = arr3[bc, 25:225, 225:725, 0]
+    vc_keys = roi_c[(roi_c >> 31) != 0] & 0x0FFFFFFF
+    uk, uc = np.unique(vc_keys, return_counts=True)
+    top_c = sorted(zip(uk.tolist(), uc.tolist()), key=lambda t: -t[1])[:10]
+    print(f"Ceiling ROI raw ReSTIR bank={bc} (valid={len(vc_keys)}/{roi_c.size}) emitter shares:")
+    for k, cnt in top_c:
+        print(f"  cell=({k&1023},{(k>>10)&255},{(k>>18)&1023})  {100.0*cnt/max(len(vc_keys),1):5.1f}% ({cnt})")
+
+    # Inspect ceiling ROI 4-slot bank (b4) keys, many%, and avg_y!
+    roi_b4 = arr3[b4, 25:225, 225:725, :]
+    ns4, m4, ay4 = _unpack_4slot_avg_y(roi_b4)
+    print(
+        f"Ceiling ROI 4slot bank={b4}: n_slots p10={np.percentile(ns4,10):.0f} p50={np.percentile(ns4,50):.0f} "
+        f"many={100*np.mean(m4):.1f}% ay mean={np.mean(ay4):.4f} std={np.std(ay4):.4f}"
+    )
+    print("Ceiling sample row y=200 (x=700..1100 step 16):")
+    for x in range(700, 1116, 16):
+        hy, hx = 100, x // 2
+        u4 = arr3[b4, hy, hx, :]
+        n_s, mb, a_y = _unpack_4slot_avg_y(u4)
+        print(f"  x={x:4d} bl={bl_l[200,x]:.4f} m={int(mb)} ay={float(a_y):.3f} keys={_keys(u4)}")
+
+    r_c1 = vf.tool("dump_texture", name="colortex1", format="raw")
+    p_c1 = r_c1.get("path") or r_c1.get("file") or r_c1.get("outputPath")
+    c1 = np.frombuffer(Path(p_c1).read_bytes(), dtype=np.uint16).reshape(h, w, 4)
+    mat_id = (c1[:, :, 1] >> 8)
+    g_base = active_bank * 2 * n_px
+    g_slots = arr2[g_base:g_base + 2 * n_px].reshape(h, w, 2, 2)
+    g_z = (g_slots[:, :, 1, 1] & 0xFFFF).astype(np.uint16).view(np.float16).astype(np.float32)
+
+    b9_bl = uniform_filter(bl_l, size=9)
+    rel_bl = (bl_l - b9_bl) / np.maximum(b9_bl, 0.02)
+    # Coplanar dark dips only (same mat & depth within 10% of +/-2px)
+    cop = np.zeros((h, w), dtype=bool)
+    cop[2:-2, 2:-2] = (
+        (mat_id[2:-2, 2:-2] == mat_id[:-4, 2:-2]) & (mat_id[2:-2, 2:-2] == mat_id[4:, 2:-2])
+        & (mat_id[2:-2, 2:-2] == mat_id[2:-2, :-4]) & (mat_id[2:-2, 2:-2] == mat_id[2:-2, 4:])
+        & (np.abs(g_z[2:-2, 2:-2] - g_z[:-4, 2:-2]) < 0.08)
+        & (np.abs(g_z[2:-2, 2:-2] - g_z[4:, 2:-2]) < 0.08)
+    )
+    rel_cop = np.where(cop, rel_bl, 0.0)
+    worst_dark = np.argsort(rel_cop.ravel())[:10]
+    print("Top 10 COPLANAR dark dips in Ch3 bl_out:")
+    for idx in worst_dark:
+        y, x = divmod(int(idx), w)
+        hy, hx = min(y // 2, hgi - 1), min(x // 2, wgi - 1)
+        print(
+            f"  ({x:4d},{y:4d}) mat={int(mat_id[y,x]):3d} z={g_z[y,x]:.2f} rel={rel_bl[y,x]:+.3f} "
+            f"bl={bl_l[y,x]:.4f} b9={b9_bl[y,x]:.4f} age={age[y,x]:4.1f} pen={pen[y,x]:.3f} "
+            f"di4={_keys(arr3[b4, hy, hx])}"
+        )
+
+
+def inspect_leaks(vf: Viewfinder) -> None:
+    """Find bright corner-leak pixels across Ch1 Shadow, Ch2 RTGI (raw+filt), and Ch3 Blocklight."""
+    import numpy as np
+
+    r_gi = vf.tool("dump_texture", name="rtgi_filtered_img", format="raw")
+    p_gi = r_gi.get("path") or r_gi.get("file") or r_gi.get("outputPath")
+    wgi, hgi = int(r_gi.get("width", 960)), int(r_gi.get("height", 503))
+    gi = np.frombuffer(Path(p_gi).read_bytes(), dtype=np.float16).reshape(hgi, wgi, 4).astype(np.float32)
+    gi_l = 0.2627 * gi[:, :, 0] + 0.6780 * gi[:, :, 1] + 0.0593 * gi[:, :, 2]
+
+    r_raw = vf.tool("dump_texture", name="rtgi_raw_img", format="raw")
+    p_raw = r_raw.get("path") or r_raw.get("file") or r_raw.get("outputPath")
+    gir = np.frombuffer(Path(p_raw).read_bytes(), dtype=np.float16).reshape(hgi, wgi, 4).astype(np.float32)
+    gir_l = 0.2627 * gir[:, :, 0] + 0.6780 * gir[:, :, 1] + 0.0593 * gir[:, :, 2]
+
+    res2 = vf.tool("dump_ssbo", index=2)
+    path2 = res2.get("path") or res2.get("file") or res2.get("outputPath") or res2.get("binPath")
+    arr2 = np.frombuffer(Path(path2).read_bytes(), dtype=np.uint32).reshape(-1, 2)
+    n_px = arr2.shape[0] // 10
+    w, h = wgi * 2, hgi * 2
+
+    active_bank = 0
+    for b in (0, 1):
+        base = (6 + b * 2) * n_px
+        stats = arr2[base:base + 2 * n_px].reshape(n_px, 2, 2)[:, 1, 0]
+        if int(np.sum(((stats >> 24) & 1) != 0)) > n_px // 2:
+            active_bank = b
+            break
+    opp_base = (6 + (1 - active_bank) * 2) * n_px
+    bl = arr2[opp_base:opp_base + 2 * n_px].reshape(h, w, 2, 2)[:, :, 1, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    bl_l = 0.2627 * bl[:, :, 0] + 0.6780 * bl[:, :, 1] + 0.0593 * bl[:, :, 2]
+
+    sh_base = 5 * n_px
+    sh = arr2[sh_base:sh_base + n_px].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    sh_l = 0.2627 * sh[:, :, 0] + 0.6780 * sh[:, :, 1] + 0.0593 * sh[:, :, 2]
+
+    sh_h_base = active_bank * 2 * n_px
+    sh_h = arr2[sh_h_base:sh_h_base + 2 * n_px].reshape(h, w, 2, 2)[:, :, 0, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    sh_hl = 0.2627 * sh_h[:, :, 0] + 0.6780 * sh_h[:, :, 1] + 0.0593 * sh_h[:, :, 2]
+    print(f"  sh_hist max={np.max(sh_hl):.4f} (n>0.01={int(np.sum(sh_hl>0.01))}), sh_out max={np.max(sh_l):.4f} (n>0.01={int(np.sum(sh_l>0.01))})")
+
+    g_base = active_bank * 2 * n_px
+    g_slots = arr2[g_base:g_base + 2 * n_px].reshape(h, w, 2, 2)
+    g_z = (g_slots[:, :, 1, 1] & 0xFFFF).astype(np.uint16).view(np.float16).astype(np.float32)
+
+    r_c1 = vf.tool("dump_texture", name="colortex1", format="raw")
+    p_c1 = r_c1.get("path") or r_c1.get("file") or r_c1.get("outputPath")
+    c1 = np.frombuffer(Path(p_c1).read_bytes(), dtype=np.uint16).reshape(h, w, 4)
+    mat_id = c1[:, :, 1] >> 8
+    lm_s = (c1[:, :, 3] >> 8) / 255.0
+
+    print(f"Frame {w}x{h}: sh_l max={np.max(sh_l):.4f} (n>0.01={int(np.sum(sh_l>0.01))}), "
+          f"gi_l max={np.max(gi_l):.4f} p50={np.percentile(gi_l,50):.4f}, "
+          f"bl_l max={np.max(bl_l):.4f} p50={np.percentile(bl_l,50):.4f}")
+    # Also inspect colortex0 (final shaded HDR before tonemap) to locate exact corner leak coords!
+    r_c0 = vf.tool("dump_texture", name="colortex0", format="raw")
+    p_c0 = r_c0.get("path") or r_c0.get("file") or r_c0.get("outputPath")
+    raw0 = Path(p_c0).read_bytes()
+    bpp0 = len(raw0) // (w * h)
+    if bpp0 == 8:
+        c0 = np.frombuffer(raw0, dtype=np.float16).reshape(h, w, 4).astype(np.float32)
+    elif bpp0 == 4:
+        # R11G11B10F (5-bit exponent, 6/6/5-bit mantissa)
+        u0 = np.frombuffer(raw0, dtype=np.uint32).reshape(h, w)
+        def _f11(bits, mb):
+            e = (bits >> mb) & 31
+            m = bits & ((1 << mb) - 1)
+            return np.where(e == 0, m * (2.0 ** (-14 - mb)), (1.0 + m * (2.0 ** (-mb))) * np.ldexp(1.0, e.astype(np.int32) - 15)).astype(np.float32)
+        c0 = np.stack([_f11(u0 & 0x7FF, 6), _f11((u0 >> 11) & 0x7FF, 6), _f11((u0 >> 22) & 0x3FF, 5)], axis=-1)
+    else:
+        c0 = np.frombuffer(raw0, dtype=np.float32).reshape(h, w, 4)
+    c0_l = 0.2627 * c0[:, :, 0] + 0.6780 * c0[:, :, 1] + 0.0593 * c0[:, :, 2]
+    # Also dump SSBO 8 (pt_refl_buf, bank 0 = output)
+    res8 = vf.tool("dump_ssbo", index=8)
+    path8 = res8.get("path") or res8.get("file") or res8.get("outputPath") or res8.get("binPath")
+    arr8 = np.frombuffer(Path(path8).read_bytes(), dtype=np.uint32).reshape(-1, 4)
+    pr0 = arr8[:n_px, :2].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    pr_l = 0.2627 * pr0[:, :, 0] + 0.6780 * pr0[:, :, 1] + 0.0593 * pr0[:, :, 2]
+
+    # Check center region x=[800..1300] (where the two right-corner leaks sit!)
+    roi0 = c0_l[:, 800:1300]
+    top0 = np.argsort(roi0.ravel())[-10:][::-1]
+    print(f"Top 10 colortex0 in x=[800..1300] (p50={np.percentile(roi0,50):.5f}, pr_max={np.max(pr_l):.4f}):")
+    for idx in top0:
+        y, rx = divmod(int(idx), 500)
+        x = 800 + rx
+        yf = h - 1 - y
+        hy, hx = min(y // 2, hgi - 1), min(x // 2, wgi - 1)
+        hyf = min(yf // 2, hgi - 1)
+        print(
+            f"  ({x:4d},{y:4d}|yf={yf:4d}) c0=({c0[y,x,0]:.4f},{c0[y,x,1]:.4f},{c0[y,x,2]:.4f}) "
+            f"z={g_z[y,x]:.2f}/{g_z[yf,x]:.2f} "
+            f"sh={sh_l[y,x]:.3f}/{sh_l[yf,x]:.3f} "
+            f"giF={gi_l[hy,hx]:.4f}/{gi_l[hyf,hx]:.4f} "
+            f"bl={bl_l[y,x]:.4f}/{bl_l[yf,x]:.4f} "
+            f"ptR={pr_l[y,x]:.4f}/{pr_l[yf,x]:.4f}"
+        )
+    for tag, arr, sc in (("Ch1 Shadow", sh_l, 1), ("Ch2 RTGI filt", gi_l, 2), ("Ch2 RTGI raw", gir_l, 2), ("Ch3 Blocklight", bl_l, 1)):
+        flat = arr.ravel()
+        top = np.argsort(flat)[-8:][::-1]
+        print(f"Top 8 {tag}:")
+        for idx in top:
+            ay, ax = divmod(int(idx), arr.shape[1])
+            y, x = ay * sc, ax * sc
+            hy, hx = min(y // 2, hgi - 1), min(x // 2, wgi - 1)
+            print(
+                f"  ({x:4d},{y:4d}) val={arr[ay,ax]:.4f} mat={int(mat_id[y,x]):3d} z={g_z[y,x]:.2f} lmS={lm_s[y,x]:.2f} "
+                f"sh={sh_l[y,x]:.3f} giR={gir_l[hy,hx]:.3f} giF={gi_l[hy,hx]:.3f} bl={bl_l[y,x]:.3f}"
+            )
+
+
+def inspect_halo(vf: Viewfinder) -> None:
+    """Inspect ceiling/wall halo, dark aura, and frame-to-frame flicker around cave vines."""
+    import time
+    import numpy as np
+
+    r_c1 = vf.tool("dump_texture", name="colortex1", format="raw")
+    p_c1 = r_c1.get("path") or r_c1.get("file") or r_c1.get("outputPath")
+    w = int(r_c1.get("width", 1920))
+    h = int(r_c1.get("height", 1006))
+    c1 = np.frombuffer(Path(p_c1).read_bytes(), dtype=np.uint16).reshape(h, w, 4)
+    mat_id = c1[:, :, 1] >> 8
+
+    def _dump_bl():
+        res2 = vf.tool("dump_ssbo", index=2)
+        path2 = res2.get("path") or res2.get("file") or res2.get("outputPath") or res2.get("binPath")
+        arr2 = np.frombuffer(Path(path2).read_bytes(), dtype=np.uint32).reshape(-1, 2)
+        n_px = arr2.shape[0] // 10
+        ab = 0
+        for b in (0, 1):
+            base = (6 + b * 2) * n_px
+            st = arr2[base:base + 2 * n_px].reshape(n_px, 2, 2)[:, 1, 0]
+            if int(np.sum(((st >> 24) & 1) != 0)) > n_px // 2:
+                ab = b
+                break
+        base = (6 + ab * 2) * n_px
+        sl = arr2[base:base + 2 * n_px].reshape(h, w, 2, 2)
+        f16 = sl[:, :, 0, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+        hl = 0.2627 * f16[:, :, 0] + 0.6780 * f16[:, :, 1] + 0.0593 * f16[:, :, 2]
+        st = sl[:, :, 1, 0]
+        opp = (6 + (1 - ab) * 2) * n_px
+        of16 = arr2[opp:opp + 2 * n_px].reshape(h, w, 2, 2)[:, :, 1, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+        ol = 0.2627 * of16[:, :, 0] + 0.6780 * of16[:, :, 1] + 0.0593 * of16[:, :, 2]
+        g_base = ab * 2 * n_px
+        g_slots = arr2[g_base:g_base + 2 * n_px].reshape(h, w, 2, 2)
+        g_z = (g_slots[:, :, 1, 1] & 0xFFFF).astype(np.uint16).view(np.float16).astype(np.float32)
+        return ab, hl, ol, st, g_z
+
+    ab0, hl0, ol0, st0, z0 = _dump_bl()
+    time.sleep(0.08)
+    ab1, hl1, ol1, st1, _ = _dump_bl()
+
+    res3 = vf.tool("dump_ssbo", index=3)
+    path3 = res3.get("path") or res3.get("file") or res3.get("outputPath") or res3.get("binPath")
+    hw, hh = w // 2, h // 2
+    arr3 = np.frombuffer(Path(path3).read_bytes(), dtype=np.uint32).reshape(2, hh, hw, 4)
+    slot1_0 = float(np.mean((arr3[0, :, :, 1] >> 31) != 0))
+    slot1_1 = float(np.mean((arr3[1, :, :, 1] >> 31) != 0))
+    b4 = 0 if slot1_0 > slot1_1 else 1
+
+    def _keys(u4):
+        return [(int(v) & 1023, (int(v) >> 10) & 255, (int(v) >> 18) & 1023) for v in u4 if (int(v) >> 31) != 0]
+
+    # Locate where mat=37 (cave_vines) appears in screen space
+    vy, vx = np.where(mat_id == 37)
+    print(f"mat=37 pixels: {len(vy)}, x=[{int(vx.min()) if len(vx) else -1}..{int(vx.max()) if len(vx) else -1}], y=[{int(vy.min()) if len(vy) else -1}..{int(vy.max()) if len(vy) else -1}]")
+
+    # Frame-to-frame flicker map across entire screen
+    diff = np.abs(ol1 - ol0)
+    reld = diff / np.maximum(np.maximum(ol0, ol1), 0.02)
+    print(f"Frame-to-frame bl_out |diff|: p95={np.percentile(diff,95):.4f} p99={np.percentile(diff,99):.4f} max={np.max(diff):.4f}, rel>10%: {int(np.sum(reld>0.10))}, rel>25%: {int(np.sum(reld>0.25))}")
+
+    # Find rows with highest flicker
+    row_f = np.sum(reld > 0.15, axis=1)
+    top_rows = np.argsort(-row_f)[:10]
+    print("Top flickering rows (y, count rel>15%, x_range):")
+    for ry in top_rows:
+        if row_f[ry] == 0:
+            break
+        xs = np.where(reld[ry] > 0.15)[0]
+        print(f"  y={int(ry):4d}: cnt={int(row_f[ry]):4d} x=[{int(xs.min())}..{int(xs.max())}]")
+
+    # Scan key ceiling/wall rows across the halo
+    scan_rows = sorted(set([200, 260, 320, 400, 720, 800, 860] + [int(top_rows[0]) if row_f[top_rows[0]] > 0 else 200]))
+    for sy in scan_rows:
+        if not (0 <= sy < h):
+            continue
+        print(f"\n--- Scanline y={sy} (x=680..1240 step 16) ---")
+        print("   x  mat    z    out0    out1   hist0  age   sig   pen flg m    ay  keys")
+        for x in range(680, 1256, 16):
+            st = int(st0[sy, x])
+            age = ((st >> 8) & 255) * 0.1
+            sig = (st & 255) * (2.0 / 255.0)
+            pen = ((st >> 16) & 255) * (2.5 / 255.0)
+            flg = (st >> 24) & 0xFF
+            hy, hx = min(sy // 2, hh - 1), min(x // 2, hw - 1)
+            u4 = arr3[b4, hy, hx, :]
+            _, mb, ay = _unpack_4slot_avg_y(u4)
+            print(
+                f"{x:4d} {int(mat_id[sy,x]):4d} {z0[sy,x]:5.2f} {ol0[sy,x]:7.4f} {ol1[sy,x]:7.4f} "
+                f"{hl0[sy,x]:7.4f} {age:4.1f} {sig:5.3f} {pen:5.3f} {flg:3d} {int(mb):1d} {float(ay):5.3f} {_keys(u4)}"
+            )
+
+
+def inspect_stripes(vf: Viewfinder) -> None:
+    """Detect periodic vertical/horizontal stripes in Ch3 bl_out and 4-slot ay."""
+    import numpy as np
+
+    r_c1 = vf.tool("dump_texture", name="colortex1", format="raw")
+    w = int(r_c1.get("width", 1920))
+    h = int(r_c1.get("height", 1006))
+
+    res2 = vf.tool("dump_ssbo", index=2)
+    path2 = res2.get("path") or res2.get("file") or res2.get("outputPath") or res2.get("binPath")
+    arr2 = np.frombuffer(Path(path2).read_bytes(), dtype=np.uint32).reshape(-1, 2)
+    n_px = arr2.shape[0] // 10
+    if w * h != n_px:
+        h = n_px // w
+    ab = 0
+    for b in (0, 1):
+        base = (6 + b * 2) * n_px
+        st = arr2[base:base + 2 * n_px].reshape(n_px, 2, 2)[:, 1, 0]
+        if int(np.sum(((st >> 24) & 1) != 0)) > n_px // 2:
+            ab = b
+            break
+    opp = (6 + (1 - ab) * 2) * n_px
+    of16 = arr2[opp:opp + 2 * n_px].reshape(h, w, 2, 2)[:, :, 1, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    ol = 0.2627 * of16[:, :, 0] + 0.6780 * of16[:, :, 1] + 0.0593 * of16[:, :, 2]
+
+    res3 = vf.tool("dump_ssbo", index=3)
+    path3 = res3.get("path") or res3.get("file") or res3.get("outputPath") or res3.get("binPath")
+    hw, hh = w // 2, h // 2
+    arr3 = np.frombuffer(Path(path3).read_bytes(), dtype=np.uint32).reshape(2, hh, hw, 4)
+    b4 = 0 if float(np.mean((arr3[0, :, :, 1] >> 31) != 0)) > float(np.mean((arr3[1, :, :, 1] >> 31) != 0)) else 1
+    _, m4, ay4 = _unpack_4slot_avg_y(arr3[b4])
+
+    # Scale ROIs proportionally to current viewport (w x h)
+    rois = (
+        ("Wall", int(h * 0.15), int(h * 0.45), int(w * 0.31), int(w * 0.52)),
+        ("Ceiling", int(h * 0.67), int(h * 0.88), int(w * 0.31), int(w * 0.62)),
+    )
+    for name, y0, y1, x0, x1 in rois:
+        roi = ol[y0:y1, x0:x1]
+        dx = np.abs(roi[:, 1:] - roi[:, :-1])
+        dy = np.abs(roi[1:, :] - roi[:-1, :])
+        print(f"=== {name} ({w}x{h}) y=[{y0}..{y1}) x=[{x0}..{x1}) ===")
+        dx_mod = [float(np.mean(dx[:, (np.arange(x0, x1 - 1) % 16) == r])) for r in range(16)]
+        dy_mod = [float(np.mean(dy[(np.arange(y0, y1 - 1) % 8) == r, :])) for r in range(8)]
+        print("  mean |dx| by x%16:", " ".join(f"{r}:{v:.5f}" for r, v in enumerate(dx_mod)))
+        print("  mean |dy| by y%8 :", " ".join(f"{r}:{v:.5f}" for r, v in enumerate(dy_mod)))
+
+    # 1-pixel horizontal scan across center-left on wall and ceiling
+    xs0 = ((int(w * 0.45)) // 16) * 16
+    for sy in (int(h * 0.20), int(h * 0.72)):
+        print(f"\n1px scan y={sy} x={xs0}..{xs0+48}:")
+        for x in range(xs0, min(xs0 + 49, w)):
+            hy, hx = min(sy // 2, hh - 1), min(x // 2, hw - 1)
+            d = ol[sy, x] - ol[sy, x - 1]
+            print(f"  x={x:4d} (x%16={x%16:2d}) bl={ol[sy,x]:.5f} dx={d:+.5f} m={int(m4[hy,hx])} ay={float(ay4[hy,hx]):.4f}")
+
+
 def main() -> int:
     vf = Viewfinder()
+    if "--stripes" in sys.argv:
+        inspect_stripes(vf)
+        return 0
+    if "--halo" in sys.argv:
+        inspect_halo(vf)
+        return 0
+    if "--leaks" in sys.argv:
+        inspect_leaks(vf)
+        return 0
+    if "--snowflakes" in sys.argv:
+        inspect_snowflakes(vf)
+        return 0
+    if "--channels" in sys.argv:
+        inspect_channels(vf)
+        return 0
     if "--voxels" in sys.argv:
         inspect_voxels(vf)
         return 0

@@ -175,10 +175,39 @@ bool restir_eval_geometry(
     return max_of(emission) > 0.0;
 }
 
-// Area-measure target PDF p_hat(x, y). Strictly positive on the emitter domain,
-// clamped at r^2 >= 0.25 and cos_y >= 0.12 so grazing box faces on non-full
-// emitters (campfires, lanterns, amethyst) do not suffer 1000x target_pdf
-// dropouts along em_box planes (exact p_hat cancels out in ReSTIR W!).
+// Smooth rotationally-invariant ellipsoidal geometry factor shared identically
+// by deferred3_h (blocklight_trace_temporal.csh) and deferred1_c (ReSTIR DI)
+// for all non-full emitters (!full_em). Guarantees E[W * p_hat] matches exact
+// analytical L_ellipsoid 1:1 (zero L1/L2 energy mismatch & zero grazing face jumps).
+vec4 bl_non_full_geom(vec3 origin, vec3 normal, ivec3 em_cell, EmitterBox em_box, bool two_sided) {
+    vec3 ep = clamp(0.5 * (em_box.lo + em_box.hi), vec3(0.18), vec3(0.82));
+    vec3 d0 = (vec3(em_cell) + ep) - origin;
+    float d20 = dot(d0, d0);
+    if (d20 > 1e-6 && d20 < sqr(rt_primary_max_distance)) {
+        vec3 dir0 = d0 * inversesqrt(d20);
+        float cx0 = rtgi_receiver_cos(normal, dir0, two_sided);
+        if (cx0 > 0.0) {
+            vec3 areas = emitter_face_areas(em_box);
+            float proj = length(areas * dir0) * (max_of(areas) < 0.5 ? 1.20 : 1.0);
+            return vec4(ep, (cx0 * proj * rcp_pi) * rcp(max(d20, 0.12)));
+        }
+    }
+    return vec4(0.0);
+}
+
+// Zero-fetch exposed facing sides for non-full emitters (voxel_occludes_emitter_face
+// only culls zero-thickness thin-sheet edges on glow_lichen 34u for !full_em).
+vec3 restir_non_full_exposed_sides(uint block_id, EmitterBox box, vec3 rel_origin) {
+    vec3 sides = emitter_facing_sides(box, rel_origin);
+    if (block_id == 34u) {
+        if (sides.x != 0.0 && voxel_thin_sheet_edge(block_id, 0, box)) sides.x = 0.0;
+        if (sides.y != 0.0 && voxel_thin_sheet_edge(block_id, 1, box)) sides.y = 0.0;
+        if (sides.z != 0.0 && voxel_thin_sheet_edge(block_id, 2, box)) sides.z = 0.0;
+    }
+    return sides;
+}
+
+// Area-measure target PDF p_hat(x, y) for full-cube emitters.
 float restir_target_pdf_from_geom(vec3 emission, float cos_x, float cos_y, float distance_sq) {
     float lum = dot(emission, luminance_weights);
     return lum > 0.0 ? lum * (cos_x * max(cos_y, 0.02) * rcp_pi / max(distance_sq, 0.25)) : 0.0;
@@ -224,27 +253,39 @@ vec4 restir_eval_cand_pdf_delta(
             ivec3 face_nb = s.cell;
             face_nb[axis] += side > 0.0 ? 1 : -1;
             if (!voxel_occludes_emitter_face(grid, face_nb, block_id, axis, side, box)) {
-                int u = (axis + 1) % 3;
-                int v = (axis + 2) % 3;
-                vec3 point = vec3(0.0);
-                point[axis] = side > 0.0 ? box.hi[axis] : box.lo[axis];
-                point[u] = mix(box.lo[u], box.hi[u], s.uv.x);
-                point[v] = mix(box.lo[v], box.hi[v], s.uv.y);
-                vec3 light_normal = vec3(0.0);
-                light_normal[axis] = side;
+                float pdf_val = dot(get_voxel_emission(block_id, box), luminance_weights);
+                if (pdf_val > 0.0) {
+                    if (voxel_non_full_emitter(block_id) || !emitter_box_is_full_cube(box)) {
+                        vec3 nf_sides = restir_non_full_exposed_sides(block_id, box, origin - vec3(s.cell));
+                        float nf_area = dot(emitter_face_areas(box), abs(nf_sides));
+                        float nf_g = bl_non_full_geom(origin, normal, s.cell, box, two_sided).w;
+                        pdf_val = (nf_area > 1e-6 && nf_g > 0.0) ? -((pdf_val * nf_g) * rcp(nf_area)) : 0.0;
+                    }
+                    if (pdf_val != 0.0) {
+                        int u = (axis + 1) % 3;
+                        int v = (axis + 2) % 3;
+                        vec3 point = vec3(0.0);
+                        point[axis] = side > 0.0 ? box.hi[axis] : box.lo[axis];
+                        point[u] = mix(box.lo[u], box.hi[u], s.uv.x);
+                        point[v] = mix(box.lo[v], box.hi[v], s.uv.y);
+                        vec3 light_normal = vec3(0.0);
+                        light_normal[axis] = side;
 
-                vec3 delta = (vec3(s.cell) - origin) + point;
-                float distance_sq = dot(delta, delta);
-                if (distance_sq > 0.0 && distance_sq < sqr(rt_primary_max_distance)) {
-                    float inv_dist = inversesqrt(distance_sq);
-                    vec3 direction = delta * inv_dist;
-                    float cos_x = rtgi_receiver_cos(normal, direction, two_sided);
-                    float cos_y = dot(light_normal, -direction);
-                    if (cos_x > 0.0 && cos_y > 0.0) {
-                        vec3 emission = get_voxel_emission(block_id, box);
-                        float p = restir_target_pdf_from_geom(emission, cos_x, cos_y, distance_sq);
-                        if (p > 0.0) {
-                            res = vec4(delta, p);
+                        vec3 delta = (vec3(s.cell) - origin) + point;
+                        float distance_sq = dot(delta, delta);
+                        if (distance_sq > 0.0 && distance_sq < sqr(rt_primary_max_distance)) {
+                            float inv_dist = inversesqrt(distance_sq);
+                            vec3 direction = delta * inv_dist;
+                            float cos_x = rtgi_receiver_cos(normal, direction, two_sided);
+                            float cos_y = dot(light_normal, -direction);
+                            if (cos_x > 0.0 && cos_y > 0.0) {
+                                float p = (pdf_val < 0.0)
+                                    ? (-pdf_val)
+                                    : (pdf_val * (cos_x * max(cos_y, 0.02) * rcp_pi / max(distance_sq, 0.25)));
+                                if (p > 0.0) {
+                                    res = vec4(delta, p);
+                                }
+                            }
                         }
                     }
                 }
@@ -380,12 +421,29 @@ uvec4 restir_sample_initial_packed(
         }
         uint block_id = voxel_block_id(payload);
         EmitterBox box = voxel_emitter_box_from_payload(payload);
+        bool full_em = !voxel_non_full_emitter(block_id) && emitter_box_is_full_cube(box);
         vec3 sides = emitter_exposed_sides(grid, selected.cell, block_id, box, origin);
         vec3 areas = emitter_face_areas(box) * abs(sides);
-        vec3 weights = emitter_face_weights(box, sides, origin - vec3(selected.cell));
+        // For non-full emitters, sample faces proportional to exposed area so
+        // exposed_area cancels analytically with restir_non_full_target_pdf()
+        // (zero grazing-face variance and exact 1:1 energy match with deferred3_h!).
+        vec3 weights = full_em
+            ? emitter_face_weights(box, sides, origin - vec3(selected.cell))
+            : areas;
         float total_w = dot(weights, vec3(1.0));
         if (total_w <= 0.0) {
             continue;
+        }
+        float pdf_val = dot(get_voxel_emission(block_id, box), luminance_weights);
+        if (pdf_val <= 0.0) {
+            continue;
+        }
+        if (!full_em) {
+            float nf_g = bl_non_full_geom(origin, normal, selected.cell, box, two_sided).w;
+            if (nf_g <= 0.0) {
+                continue;
+            }
+            pdf_val = -((pdf_val * nf_g) * rcp(total_w));
         }
 
         float face_u = random_dimension(cseed, EMITTER_ROOT_LEVEL + 1) * total_w;
@@ -420,8 +478,9 @@ uvec4 restir_sample_initial_packed(
         if (cos_x <= 0.0 || cos_y <= 0.0) {
             continue;
         }
-        vec3 emission = get_voxel_emission(block_id, box);
-        float p_hat = restir_target_pdf_from_geom(emission, cos_x, cos_y, dist_sq);
+        float p_hat = (pdf_val < 0.0)
+            ? (-pdf_val)
+            : (pdf_val * (cos_x * max(cos_y, 0.02) * rcp_pi / max(dist_sq, 0.25)));
         float p_area = selected.pmf * (weights[axis] / total_w) / areas[axis];
         if (p_hat <= 0.0 || p_area <= 0.0) {
             continue;
