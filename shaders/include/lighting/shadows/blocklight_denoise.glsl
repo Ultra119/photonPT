@@ -38,14 +38,15 @@ struct BlocklightHistorySample {
 };
 
 const float bl_denoise_max_age = 20.0;
-const float bl_denoise_soft_max_age = 24.0;
+const float bl_denoise_ent_soft_max_age = 24.0;
+const float bl_denoise_soft_max_age = 56.0;
 
 uint bl_pack_stats(
     float sigma_rel, float age, float penumbra_world,
     bool valid, bool ent_zone, bool fol_hint, bool all_static_clear
 ) {
     uint sig_u8 = uint(clamp(round(sigma_rel * (255.0 / 2.0)), 0.0, 255.0));
-    uint age_u8 = uint(clamp(round(age * 10.0), 0.0, 255.0));
+    uint age_u8 = uint(clamp(round(age * 4.0), 0.0, 255.0));
     uint pen_u8 = uint(clamp(round(penumbra_world * (255.0 / 2.5)), 0.0, 255.0));
     uint flg_u8 = (valid ? 1u : 0u) | (ent_zone ? 2u : 0u)
         | (fol_hint ? 4u : 0u) | (all_static_clear ? 8u : 0u);
@@ -61,7 +62,7 @@ void bl_unpack_stats(
     out bool ent_zone
 ) {
     sigma_rel = float(packed_stats & 255u) * (2.0 / 255.0);
-    age = float((packed_stats >> 8u) & 255u) * 0.1;
+    age = float((packed_stats >> 8u) & 255u) * 0.25;
     penumbra_world = float((packed_stats >> 16u) & 255u) * (2.5 / 255.0);
     valid = ((packed_stats >> 24u) & 1u) != 0u;
     ent_zone = ((packed_stats >> 25u) & 1u) != 0u;

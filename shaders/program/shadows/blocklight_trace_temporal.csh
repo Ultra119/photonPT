@@ -841,10 +841,10 @@ void main() {
                         bool skip_static_dda = false;
                         if (static_skip_wave && !any_em_changed) {
                             uint prev_st = bl_load_history_stats(texel, full_size, 1 - bank);
-                            // Bits 24 (valid) + 27 (all_static_clear) == 9u, age >= 8.0,
+                            // Bits 24 (valid) + 27 (all_static_clear) == 9u, age >= 8.0 (32 * 0.25),
                             // AND zero accumulated penumbra (never skip inside soft shadows!).
                             skip_static_dda = ((prev_st & (9u << 24u)) == (9u << 24u))
-                                && (((prev_st >> 8u) & 255u) >= 80u)
+                                && (((prev_st >> 8u) & 255u) >= 32u)
                                 && (((prev_st >> 16u) & 255u) == 0u);
                         }
                         my_static_clear = !any_em_changed;
@@ -1234,30 +1234,34 @@ void main() {
         //   frame accumulation -> rock-solid static walls & soft static shadows
         //   with zero false resets!
         bool ent_active = cur_ent_zone || hist_ent_zone;
-        float penumbra_soft = smoothstep(
-            0.02, 0.14, ent_active ? prefilt_penumbra : max(prefilt_penumbra, hist_penumbra)
-        );
+        float penumbra_soft = ent_active
+            ? smoothstep(0.02, 0.14, prefilt_penumbra)
+            : smoothstep(0.01, 0.06, max(prefilt_penumbra, hist_penumbra));
         float slow_l_prev = sigma_luma(hist_rad);
 
-        accum_fast_luma = mix(hist_fast_luma, mean_l, ent_active ? 0.50 : 0.35);
+        accum_fast_luma = mix(
+            hist_fast_luma,
+            mean_l,
+            ent_active ? 0.50 : mix(0.35, 0.18, penumbra_soft)
+        );
 
         float scale_ref = max(max(slow_l_prev, accum_fast_luma), max(mean_l, 0.01));
         float fast_diff = max(
             abs(accum_fast_luma - slow_l_prev),
-            abs(mean_l - slow_l_prev) * mix(0.95, 0.55, penumbra_soft)
+            abs(mean_l - slow_l_prev) * (ent_active ? mix(0.95, 0.55, penumbra_soft) : mix(0.95, 0.12, penumbra_soft))
         );
         float rel_floor = ent_active
             ? mix(0.05, 0.09, penumbra_soft)
-            : mix(0.08, 0.14, penumbra_soft);
+            : mix(0.08, 0.16, penumbra_soft);
         float sig_mult = ent_active
             ? mix(1.20, 1.55, penumbra_soft)
-            : mix(1.65, 2.00, penumbra_soft);
-        // In deep static soft penumbras (e.g. 5-15% visibility), all 9 taps of
+            : mix(1.65, 2.20, penumbra_soft);
+        // In deep static soft penumbras (e.g. 5-25% visibility), all 9 taps of
         // the 3x3 LDS window frequently miss the light together (spatial_sigma=0);
-        // guard against false resets using measured hist_sigma_rel while keeping
-        // moving entity zones (`ent_active`) and light-off transitions responsive.
+        // guard against false resets using measured hist_sigma_rel (0 in solid
+        // shadows, ~1 in noisy penumbras) while keeping entity zones responsive.
         float static_mc_floor = (!ent_active)
-            ? (penumbra_soft * min(0.65, 0.55 * hist_sigma_rel) * slow_l_prev)
+            ? (penumbra_soft * min(0.85, 0.75 * hist_sigma_rel) * max(max(slow_l_prev, accum_fast_luma), 0.008))
             : 0.0;
         float noise_floor = max(
             max(rel_floor * scale_ref, sig_mult * spatial_sigma),
@@ -1281,9 +1285,10 @@ void main() {
 
         float reset_age = ent_active
             ? mix(0.0, 1.0, penumbra_soft)
-            : mix(1.0, 3.0, penumbra_soft);
+            : mix(1.0, 4.0, penumbra_soft);
         float target_age = mix(hist_age, reset_age, adapt);
-        float max_age = mix(bl_denoise_max_age, bl_denoise_soft_max_age, penumbra_soft);
+        float soft_cap = ent_active ? bl_denoise_ent_soft_max_age : bl_denoise_soft_max_age;
+        float max_age = mix(bl_denoise_max_age, soft_cap, penumbra_soft);
         new_age = min(target_age + 1.0, max_age);
         float alpha = rcp(new_age);
 
@@ -1304,12 +1309,13 @@ void main() {
             accum_fast_luma = mean_l;
         }
 
-        float cur_l_norm = max(max(sigma_luma(accum_rad), accum_fast_luma), 0.01);
+        float cur_l_norm = max(max(sigma_luma(accum_rad), accum_fast_luma), 0.002);
         float delta_rel = abs(raw_l - sigma_luma(clamped_hist)) * rcp(cur_l_norm);
+        float var_alpha = max(alpha, ent_active ? 0.25 : mix(0.25, 0.06, penumbra_soft));
         float temp_var_rel = mix(
             hist_sigma_rel * hist_sigma_rel,
             min(delta_rel * delta_rel, 2.25),
-            max(alpha, 0.25)
+            var_alpha
         );
         if (new_age < 4.0) {
             temp_var_rel = mix(

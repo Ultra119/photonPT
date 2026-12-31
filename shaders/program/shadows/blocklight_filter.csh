@@ -173,12 +173,12 @@ void main() {
 #if BLOCKLIGHT_FILTER_PASS == 1
     const float pass_scale = 0.45;
     float min_axis_px = mix(1.0, 2.5, max(young_edge_w, noise_blur_w));
-    const float max_axis_px = 8.5;
+    const float max_axis_px = 12.0;
     const float phi_luma = 3.0;
 #else
     const float pass_scale = 0.22;
     float min_axis_px = mix(1.0, 1.5, noise_blur_w);
-    const float max_axis_px = 4.5;
+    const float max_axis_px = 6.0;
     const float phi_luma = 2.4;
 #endif
 

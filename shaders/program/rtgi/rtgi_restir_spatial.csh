@@ -1172,10 +1172,10 @@ void main() {
             vec3 view_normal = mat3(gbufferModelView) * world_normal;
             float footprint = rtgi_view_footprint(-center_view.z, grid.gi_active, gbufferProjection);
             float grazing = max(abs(dot(view_normal, normalize(center_view))), 0.02);
-            float max_chord = min(0.85, 0.38 + 2.75 * footprint);
+            float max_chord = min(1.25, 0.85 + 2.75 * footprint);
             float n_xy_len = length(view_normal.xy);
             vec2 fore_dir = n_xy_len > 1e-4 ? (view_normal.xy / n_xy_len) : vec2(0.0);
-            float fore_squash = clamp(grazing, 0.05, 1.0);
+            float fore_squash = clamp(grazing, 0.08, 1.0);
 
 #if RTGI_RESOLUTION == 0
             const float max_search_radius = 16.0;
@@ -1184,10 +1184,11 @@ void main() {
 #else
             const float max_search_radius = 28.0;
 #endif
-            // Bound spatial reuse in world space (~0.35 blocks) so distant surfaces
-            // never blur across blocks, while close walls span a wide enough pixel
-            // disk to dissolve reservoir clumping cleanly.
-            float search_radius = min(max_search_radius, max(2.5, 0.35 / max(footprint, 1e-4)));
+            // Bound spatial reuse in world space (~0.80 blocks) so distant 10-25m
+            // walls and oblique planes still span a wide enough pixel disk to
+            // prevent reservoir clumping, while exact plane/normal + Jacobian
+            // reconnection keeps shading sharp at every pixel.
+            float search_radius = min(max_search_radius, max(2.5, 0.80 / max(footprint, 1e-4)));
 
             // Wave32-uniform Golden-Angle Vogel disk (rotated per frame):
             // 100% translation-invariant (zero 8x4 tile seams) while keeping all
