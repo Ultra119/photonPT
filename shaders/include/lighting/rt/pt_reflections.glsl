@@ -142,6 +142,56 @@ vec3 pt_refl_emitter_radiance(uint block_id) {
     return color * (voxel_emission_anchor * 0.42 * EMISSION_STRENGTH * voxel_light_response(level) * coverage);
 }
 
+// Ultra-lean single-exit exact 3D voxel DDA (up to 8 steps / 4.5 blocks):
+// visits every crossed cell without tunneling past 1cm corner grazes, closing
+// shadowtex1 depth-bias leaks through 1-block corners without inlining stair
+// quadrant loops into pt_refl_trace.
+bool pt_refl_voxel_sun_blocked(vec3 origin, vec3 direction) {
+    bool blocked = false;
+    if (all(greaterThanEqual(origin, vec3(0.0))) && all(lessThan(origin, rt_voxel_size_f))) {
+        bvec3 parallel = equal(direction, vec3(0.0));
+        vec3 inv_dir = clamp(1.0 / mix(direction, vec3(1.0), parallel), -voxel_infinity, voxel_infinity);
+        ivec3 istep = ivec3(sign(direction));
+        ivec3 cell = clamp_to_voxel_grid(ivec3(floor(origin)));
+        vec3 plane0 = vec3(cell) + vec3(greaterThan(direction, vec3(0.0)));
+        vec3 boundary = mix((plane0 - origin) * inv_dir, vec3(voxel_infinity), parallel);
+        vec3 delta_t = abs(inv_dir);
+        float t = 0.0;
+        for (int step = 0; step < 8; ++step) {
+            float crossing = min_of(boundary);
+            float cell_end = min(crossing, 4.5);
+            if (step > 0 && cell_end > t) {
+                uint payload = texelFetch(voxel_sampler, cell, 0).r;
+                if (voxel_is_exact_sun_occluder(payload)) {
+                    uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
+                    if (shape == VOXEL_SHAPE_CUBE) {
+                        blocked = true;
+                        break;
+                    }
+                    float fy = origin.y + direction.y * (0.5 * (t + cell_end)) - float(cell.y);
+                    bool top_half = (shape == VOXEL_SHAPE_SLAB_TOP || shape == VOXEL_SHAPE_STAIRS_T_N
+                        || shape >= VOXEL_SHAPE_STAIRS_T_E);
+                    if (top_half ? (fy >= 0.5) : (fy <= 0.5)) {
+                        blocked = true;
+                        break;
+                    }
+                }
+            }
+            if (crossing >= 4.5) {
+                break;
+            }
+            bvec3 axes = equal(boundary, vec3(crossing));
+            cell += ivec3(axes) * istep;
+            if (!is_inside_voxel_grid(cell)) {
+                break;
+            }
+            boundary += vec3(axes) * delta_t;
+            t = max(t, crossing);
+        }
+    }
+    return blocked;
+}
+
 // Direct sun/moon visibility with optional SHADOW_COLOR stained-glass tint.
 vec3 pt_refl_sun_visibility(vec3 hit_scene) {
 #if defined WORLD_OVERWORLD || defined WORLD_END
@@ -561,6 +611,10 @@ PtReflShadeResult pt_refl_shade_surface(
 #endif
         if (cloud_vis > 0.005) {
             vec3 shadow_vis = pt_refl_sun_visibility(hit_scene);
+            if (max_of(shadow_vis) > 0.01
+                && pt_refl_voxel_sun_blocked(hit_voxel + hit_normal * 0.015, sun_light_dir)) {
+                shadow_vis = vec3(0.0);
+            }
             total_rad += vec3(albedo_h) * (safe_sun * shadow_vis * (cloud_vis * eff_cos * rcp_pi * diff_scale));
         }
     }
