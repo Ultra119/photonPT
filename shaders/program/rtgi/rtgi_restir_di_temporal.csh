@@ -512,10 +512,20 @@ void main() {
             }
         }
 #endif
-        initial_p = restir_sample_initial_packed(
-            voxel_sampler, origin, world_normal, lowbias32(seed ^ 0x85ebca77u),
-            two_sided, cand_n, start_is_air
-        );
+        // On freshly disoccluded screen edges (!prev_found, 0% when stationary),
+        // retry once if the first RIS winner was occluded so sharp camera turns
+        // populate visible emitters on Frame 1 instead of leaving empty 16x8 tiles.
+        int max_attempts = (prev_tap_p == 0xFFFFFFFFu && cand_n >= 2) ? 2 : 1;
+        for (int att = 0; att < max_attempts; ++att) {
+            uint att_seed = lowbias32(seed ^ (att == 0 ? 0x85ebca77u : 0x27d4eb2du));
+            initial_p = restir_sample_initial_packed(
+                voxel_sampler, origin, world_normal, att_seed,
+                two_sided, cand_n, start_is_air
+            );
+            if ((initial_p.x >> 31u) != 0u) {
+                break;
+            }
+        }
     }
     if (prev_any_emitter_seen && prev_tap_p != 0xFFFFFFFFu) {
         ivec2 pt = ivec2(int(prev_tap_p & 16383u), int((prev_tap_p >> 14u) & 16383u));

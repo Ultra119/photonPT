@@ -179,17 +179,19 @@ void main() {
         two_sided = rtgi_is_foliage(material);
         footprint = rtgi_view_footprint(-center_view.z, gi_active, gbufferProjection);
         float grazing = max(abs(dot(view_normal, normalize(center_view))), 0.02);
-        max_chord = min(5.0, 0.15 + 3.5 * footprint / grazing);
+        // Allow Stage-1 outer ring (r <= 8) to overlap adjacent 8x4 workgroups
+        // even at 10-40m distance (plane & normal gates still prevent corner leaks).
+        max_chord = min(6.0, 0.25 + 9.0 * footprint / grazing);
 
         self_lit = (c_res.x >> 31u) != 0u;
+        uint self_cnt = (c_res.y >> 20u) & 2047u;
         if (self_lit) {
             keys.x = (c_res.x & 0x0FFFFFFFu) | (1u << 31u);
             float cp = uintBitsToFloat(c_res.w);
             key_p.x = (rtgi_finite(vec4(cp, 0.0, 0.0, 0.0)) && cp > 0.0) ? cp : 0.0;
             key_cnt = 1;
-            uint c_cnt = (c_res.y >> 20u) & 2047u;
             float cl = uintBitsToFloat(c_res.z) * cp;
-            if (c_cnt >= 8u && rtgi_finite(vec4(cl, 0.0, 0.0, 0.0)) && cl > 0.0) {
+            if (self_cnt >= 8u && rtgi_finite(vec4(cl, 0.0, 0.0, 0.0)) && cl > 0.0) {
                 y_sum = 0.25 * cl;
                 y_cnt = 0.25;
             }
@@ -275,6 +277,59 @@ void main() {
                 }
             }
             di_fast_insert_key(keys, key_p, key_cnt, many, ck, npdf, self_lit && !two_sided);
+        }
+
+        // Disocclusion-only wide coplanar rescue (self_cnt < 8u, i.e. freshly
+        // revealed screen edges on sharp camera turns; 0% of converged pixels):
+        // reaches 12-20 half-res pixels across 2-3 workgroups & back into the
+        // converged screen interior so newly revealed 16x8 tiles never blink dark.
+        if (self_cnt < 8u && key_cnt < 3) {
+            float rescue_chord = min(8.0, 0.40 + 22.0 * footprint / grazing);
+            ivec2 r3_a = ivec2(round(vec2(cos(ang1), sin(ang1)) * 12.0));
+            ivec2 r3_b = ivec2(-r3_a.y, r3_a.x);
+            ivec2 r4_a = ivec2(round(vec2(cos(ang2), sin(ang2)) * 20.0));
+            ivec2 r4_b = ivec2(-r4_a.y, r4_a.x);
+            int r_taps = 8 + int(frameCounter < -1);
+            for (int ri = 0; ri < r_taps; ++ri) {
+                int r_ring = ri >> 2;
+                int r_dir = ri & 3;
+                ivec2 off = (r_ring == 0)
+                    ? ((r_dir == 0) ? r3_a : ((r_dir == 1) ? -r3_a : ((r_dir == 2) ? r3_b : -r3_b)))
+                    : ((r_dir == 0) ? r4_a : ((r_dir == 1) ? -r4_a : ((r_dir == 2) ? r4_b : -r4_b)));
+                ivec2 tap = texel + off;
+                if (!rtgi_in_bounds(tap, gi_active)) {
+                    continue;
+                }
+                uint n_idx = uint(tap.y) * uint(target_res.x) + uint(tap.x);
+                uvec4 n_res = di_reservoirs[src_off + n_idx];
+                if ((n_res.x >> 31u) == 0u) {
+                    continue;
+                }
+                uint ck = (n_res.x & 0x0FFFFFFFu) | (1u << 31u);
+                uvec4 n_guide = load_guide_fast(tap, even);
+                float n_d = uintBitsToFloat(n_guide.y);
+                if (!rtgi_guide_matches(n_guide, material) || !(n_d > 0.0)) {
+                    continue;
+                }
+                vec3 n_wn = rtgi_guide_normal(n_guide);
+                if (!two_sided && dot(world_normal, n_wn) < 0.90) {
+                    continue;
+                }
+                vec2 n_px = vec2(n_guide.x & 65535u, n_guide.x >> 16u);
+                vec3 n_view = vec3((n_px * ndc_scale + ndc_base) * inv_proj, -1.0) * n_d;
+                vec3 n_vn = mat3(gbufferModelView) * n_wn;
+                float gw = two_sided
+                    ? rtgi_foliage_weight(n_view - center_view, view_normal, n_vn, material, 0.75)
+                    : rtgi_geometry_weight(n_view - center_view, view_normal, n_vn, footprint, rescue_chord);
+                if (gw <= 0.25) {
+                    continue;
+                }
+                float npdf = uintBitsToFloat(n_res.w);
+                if (!rtgi_finite(vec4(npdf, 0.0, 0.0, 0.0)) || !(npdf > 0.0)) {
+                    npdf = 0.0;
+                }
+                di_fast_insert_key(keys, key_p, key_cnt, many, ck, npdf, false);
+            }
         }
     }
 

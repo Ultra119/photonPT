@@ -430,6 +430,7 @@ void main() {
     // band around every shadow edge; every tile re-verifies every 4th frame;
     // entity visibility ALWAYS traces every single frame!).
     bool static_skip_wave = false;
+    bool fast_turn_or_disocc = true;
     if (!world_age_changed) {
         vec3 disp0 = camera_delta();
         bool cam_static0 = dot(disp0, disp0) < 1e-8
@@ -445,6 +446,7 @@ void main() {
                 && rtgi_previous_frame(pf.x, uint(frameCounter))
                 && pdi.x == pf.x && pdi.y == rtgi_frame_tag
                 && pfl == uvec4(full_size, full_active);
+            fast_turn_or_disocc = !prev_ok0;
             uint wg_phase = (gl_WorkGroupID.x & 1u) | ((gl_WorkGroupID.y & 1u) << 1u);
             static_skip_wave = prev_ok0 && (wg_phase != (uint(frameCounter) & 3u));
         }
@@ -513,7 +515,7 @@ void main() {
                 uint r3x = rtgi_in_bounds(base + ivec2(1, 1), grid.gi_active)
                     ? load_spatial_di_key_off(base + ivec2(1, 1), target_res.x, spatial_bank_off, di_buf_len) : 0u;
 
-                if (((r0x | r1x | r2x | r3x) >> 31u) != 0u) {
+                if ((((r0x | r1x | r2x | r3x) >> 31u) != 0u) || fast_turn_or_disocc) {
                     vec3 view_normal = mat3(gbufferModelView) * flat_normal;
                     float footprint = rtgi_view_footprint(-position_view.z, grid.gi_active, gbufferProjection);
                     float grazing = max(abs(dot(view_normal, normalize(position_view))), 0.02);
@@ -532,29 +534,45 @@ void main() {
 #ifdef BLOCKLIGHT_USE_4SLOT_DI
                     float many_y_sum = 0.0;
                     float many_y_w = 0.0;
+                    // On camera turns / disocclusion (0 extra reads when stationary!),
+                    // extend the coplanar 2x2 discovery by 4 half-workgroup bridge
+                    // taps (+/-4 X, +/-2 Y in half-res) so every pixel unions all 5
+                    // neighboring 8x4 LDS pools (~1,000 samples) with zero 16x8 edges.
+                    int bi_n = (fast_turn_or_disocc ? 8 : 4) + int(frameCounter < -1);
 #else
                     uint bi_valid_mask = 0u;
+                    int bi_n = 4 + int(frameCounter < -1);
 #endif
 
-                    int bi_n = 4 + int(frameCounter < -1);
                     for (int k = 0; k < bi_n; ++k) {
-                        uint rk = (k == 0) ? r0x : ((k == 1) ? r1x : ((k == 2) ? r2x : r3x));
+                        ivec2 off;
+                        uint rk;
+                        if (k < 4) {
+                            off = ivec2(k & 1, k >> 1);
+                            rk = (k == 0) ? r0x : ((k == 1) ? r1x : ((k == 2) ? r2x : r3x));
+                        } else {
+                            off = (k == 4) ? ivec2(-4, 0)
+                                : ((k == 5) ? ivec2(5, 0) : ((k == 6) ? ivec2(0, -2) : ivec2(0, 3)));
+                            ivec2 btap = base + off;
+                            rk = rtgi_in_bounds(btap, grid.gi_active)
+                                ? load_spatial_di_key_off(btap, target_res.x, spatial_bank_off, di_buf_len)
+                                : 0u;
+                        }
                         if ((rk >> 31u) == 0u) {
                             continue;
                         }
-                        ivec2 off = ivec2(k & 1, k >> 1);
                         ivec2 tap = base + off;
                         if (!rtgi_in_bounds(tap, grid.gi_active)) {
                             continue;
                         }
-                        float bw = rtgi_bilinear_weight(off, frac);
+                        float bw = (k < 4) ? rtgi_bilinear_weight(off, frac) : 0.0;
 #ifndef BLOCKLIGHT_USE_4SLOT_DI
                         if (bw <= 0.0) {
                             continue;
                         }
 #endif
                         uvec4 g = load_rtgi_guide(tap, even);
-                        if ((g.w & rtgi_guide_emitter_changed) != 0u) {
+                        if (k < 4 && (g.w & rtgi_guide_emitter_changed) != 0u) {
                             any_em_changed = true;
                         }
                         float tap_d = uintBitsToFloat(g.y);
@@ -568,9 +586,12 @@ void main() {
                         vec2 tap_px = vec2(g.x & 65535u, g.x >> 16u);
                         vec3 tap_view = vec3((tap_px * ndc_scale + ndc_base) * inv_proj, -1.0) * tap_d;
                         vec3 tap_n = mat3(gbufferModelView) * tap_wn;
+                        float tap_chord = (k < 4)
+                            ? max_chord
+                            : min(6.0, 0.25 + 7.5 * footprint / grazing);
                         float gw = two_sided
                             ? rtgi_foliage_weight(tap_view - position_view, view_normal, tap_n, material_mask, 0.75)
-                            : rtgi_geometry_weight(tap_view - position_view, view_normal, tap_n, footprint, max_chord);
+                            : rtgi_geometry_weight(tap_view - position_view, view_normal, tap_n, footprint, tap_chord);
 #ifdef BLOCKLIGHT_USE_4SLOT_DI
                         // Never skip (odd, odd) pixels where frac == (0, 0) and
                         // bw == 0 for 3 of 4 corners: unite ALL coplanar 2x2 taps
@@ -578,12 +599,8 @@ void main() {
                         if (gw <= 0.25 && (bw * gw) <= 1e-4) {
                             continue;
                         }
-                        // Use true bilinear weighting for continuous avg_restir_y
-                        // interpolation (0.001 fallback preserves corner coverage
-                        // without introducing 2px half-res stairsteps).
-                        float wy = max(bw, 0.001) * gw;
                         // Unpack 4-slot coplanar emitter list + smooth avg_restir_y
-                        // built by deferred1_d across 12 rotated half-res neighbors!
+                        // built by deferred1_d across rotated half-res neighbors!
                         uvec4 t_keys;
                         bool t_many;
                         float t_ay;
@@ -591,12 +608,18 @@ void main() {
                             load_spatial_di_u4_off(tap, target_res.x, spatial_bank_off, di_buf_len),
                             t_keys, t_many, t_ay
                         );
-                        if (t_many) {
-                            has_many_emitters = true;
-                        }
-                        if (t_ay > 0.0) {
-                            many_y_sum += wy * t_ay;
-                            many_y_w += wy;
+                        if (k < 4) {
+                            if (t_many) {
+                                has_many_emitters = true;
+                            }
+                            if (t_ay > 0.0) {
+                                // Use true bilinear weighting for continuous avg_restir_y
+                                // interpolation (0.001 fallback preserves corner coverage
+                                // without introducing 2px half-res stairsteps).
+                                float wy = max(bw, 0.001) * gw;
+                                many_y_sum += wy * t_ay;
+                                many_y_w += wy;
+                            }
                         }
                         for (int j = 0; j < 4; ++j) {
                             uint ck = (j == 0) ? t_keys.x : ((j == 1) ? t_keys.y : ((j == 2) ? t_keys.z : t_keys.w));

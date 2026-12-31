@@ -1243,8 +1243,224 @@ def inspect_stripes(vf: Viewfinder) -> None:
             print(f"  x={x:4d} (x%16={x%16:2d}) bl={ol[sy,x]:.5f} dx={d:+.5f} m={int(m4[hy,hx])} ay={float(ay4[hy,hx]):.4f}")
 
 
+def inspect_corner(vf: Viewfinder) -> None:
+    """Bisect corner-crease crawling noise across Ch1 Shadow, Ch2 RTGI, Ch3 Blocklight, AO, and Final."""
+    import time
+    import numpy as np
+
+    def _snap():
+        r_c1 = vf.tool("dump_texture", name="colortex1", format="raw")
+        w, h = int(r_c1["width"]), int(r_c1["height"])
+        c1 = np.frombuffer(Path(r_c1["path"]).read_bytes(), dtype=np.uint16).reshape(h, w, 4)
+        # Normal code is colortex1.z (uint16 unorm -> 2x8 oct)
+        nc = c1[:, :, 2]
+
+        r_gi = vf.tool("dump_texture", name="rtgi_filtered_img", format="raw")
+        wgi, hgi = int(r_gi["width"]), int(r_gi["height"])
+        gi = np.frombuffer(Path(r_gi["path"]).read_bytes(), dtype=np.float16).reshape(hgi, wgi, 4).astype(np.float32)
+        gi_l = 0.2627 * gi[:, :, 0] + 0.6780 * gi[:, :, 1] + 0.0593 * gi[:, :, 2]
+
+        r_raw = vf.tool("dump_texture", name="rtgi_raw_img", format="raw")
+        gir = np.frombuffer(Path(r_raw["path"]).read_bytes(), dtype=np.float16).reshape(hgi, wgi, 4).astype(np.float32)
+        gir_l = 0.2627 * gir[:, :, 0] + 0.6780 * gir[:, :, 1] + 0.0593 * gir[:, :, 2]
+
+        r_c6 = vf.tool("dump_texture", name="colortex6", format="raw")
+        w6, h6 = int(r_c6["width"]), int(r_c6["height"])
+        raw6 = Path(r_c6["path"]).read_bytes()
+        bpp6 = len(raw6) // (w6 * h6)
+        c6 = (np.frombuffer(raw6, dtype=np.uint16).reshape(h6, w6, 4).astype(np.float32) / 65535.0
+              if bpp6 == 8 else np.frombuffer(raw6, dtype=np.float32).reshape(h6, w6, 4))
+        ao = c6[:, :, 0]
+
+        r_c0 = vf.tool("dump_texture", name="colortex0", format="raw")
+        raw0 = Path(r_c0["path"]).read_bytes()
+        bpp0 = len(raw0) // (w * h)
+        if bpp0 == 8:
+            c0 = np.frombuffer(raw0, dtype=np.float16).reshape(h, w, 4).astype(np.float32)
+            c0_l = 0.2627 * c0[:, :, 0] + 0.6780 * c0[:, :, 1] + 0.0593 * c0[:, :, 2]
+        elif bpp0 == 4:
+            u = np.frombuffer(raw0, dtype=np.uint32).reshape(h, w)
+            def _f11(bits, mb):
+                e = (bits >> mb) & 31
+                m = bits & ((1 << mb) - 1)
+                v = np.where(e == 0, m * (2.0 ** (-14 - mb)), (1.0 + m * (2.0 ** (-mb))) * (2.0 ** (e.astype(np.float32) - 15.0)))
+                return np.where(e == 31, 0.0, v)
+            c0_l = 0.2627 * _f11(u & 2047, 6) + 0.6780 * _f11((u >> 11) & 2047, 6) + 0.0593 * _f11((u >> 22) & 1023, 5)
+        else:
+            c0 = np.frombuffer(raw0, dtype=np.float32).reshape(h, w, 4)
+            c0_l = 0.2627 * c0[:, :, 0] + 0.6780 * c0[:, :, 1] + 0.0593 * c0[:, :, 2]
+
+        r_se = vf.tool("dump_texture", name="rtgi_stats_even_img", format="raw")
+        r_so = vf.tool("dump_texture", name="rtgi_stats_odd_img", format="raw")
+        se = np.frombuffer(Path(r_se["path"]).read_bytes(), dtype=np.float32).reshape(hgi, wgi, 4)
+        so = np.frombuffer(Path(r_so["path"]).read_bytes(), dtype=np.float32).reshape(hgi, wgi, 4)
+        gi_age_min = np.minimum(se[:, :, 2], so[:, :, 2])
+
+        res8 = vf.tool("dump_ssbo", index=8)
+        arr8 = np.frombuffer(Path(res8["path"]).read_bytes(), dtype=np.uint32).reshape(-1, 4)
+        pr0 = arr8[:w * h].reshape(h, w, 4)
+        pr_rg = np.ascontiguousarray(pr0[:, :, 0]).view(np.float16).reshape(h, w, 2).astype(np.float32)
+        pr_bd = np.ascontiguousarray(pr0[:, :, 1]).view(np.float16).reshape(h, w, 2).astype(np.float32)
+        pr_l = np.where(pr_bd[:, :, 1] > 0.0, 0.2627 * pr_rg[:, :, 0] + 0.6780 * pr_rg[:, :, 1] + 0.0593 * pr_bd[:, :, 0], 0.0)
+
+        res2 = vf.tool("dump_ssbo", index=2)
+        arr2 = np.frombuffer(Path(res2["path"]).read_bytes(), dtype=np.uint32).reshape(-1, 2)
+        n_px = arr2.shape[0] // 10
+        ab = 0 if int(np.sum(((arr2[6 * n_px:8 * n_px].reshape(n_px, 2, 2)[:, 1, 0] >> 24) & 1) != 0)) > n_px // 2 else 1
+        opp = (6 + (1 - ab) * 2) * n_px
+        bl = arr2[opp:opp + 2 * n_px].reshape(h, w, 2, 2)[:, :, 1, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+        bl_l = 0.2627 * bl[:, :, 0] + 0.6780 * bl[:, :, 1] + 0.0593 * bl[:, :, 2]
+
+        base = (6 + ab * 2) * n_px
+        bh_slots = arr2[base:base + 2 * n_px].reshape(h, w, 2, 2)
+        bh = bh_slots[:, :, 0, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+        bh_l = 0.2627 * bh[:, :, 0] + 0.6780 * bh[:, :, 1] + 0.0593 * bh[:, :, 2]
+
+        sh_base = 4 * n_px
+        sh = arr2[sh_base:sh_base + 2 * n_px].reshape(h, w, 2, 2)[:, :, 0, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+        sh_l = np.mean(sh[:, :, :3], axis=2)
+
+        return w, h, nc, gi_l, gir_l, ao, bl_l, bh_l, sh_l, c0_l, gi_age_min, pr_l
+
+    s0 = _snap()
+    time.sleep(0.08)
+    s1 = _snap()
+    w, h, nc0, gi0, gir0, ao0, bl0, bh0, sh0, c00, age_min0, pr0 = s0
+    _, _, nc1, gi1, gir1, ao1, bl1, bh1, sh1, c01, age_min1, pr1 = s1
+
+    from scipy.ndimage import binary_dilation
+    edge = np.zeros((h, w), dtype=bool)
+    edge[1:-1, 1:-1] = (
+        (np.abs(nc0[1:-1, 1:-1].astype(np.int32) - nc0[:-2, 1:-1].astype(np.int32)) > 2000)
+        | (np.abs(nc0[1:-1, 1:-1].astype(np.int32) - nc0[2:, 1:-1].astype(np.int32)) > 2000)
+        | (np.abs(nc0[1:-1, 1:-1].astype(np.int32) - nc0[1:-1, :-2].astype(np.int32)) > 2000)
+        | (np.abs(nc0[1:-1, 1:-1].astype(np.int32) - nc0[1:-1, 2:].astype(np.int32)) > 2000)
+    )
+    band = binary_dilation(edge, iterations=4)
+    interior = ~binary_dilation(edge, iterations=12)
+    print(f"Frame {w}x{h}: corner_edge={int(np.sum(edge))}px, +/-4px band={int(np.sum(band))}px, interior={int(np.sum(interior))}px")
+    hb = band[::2, ::2][:age_min0.shape[0], :age_min0.shape[1]]
+    hi = interior[::2, ::2][:age_min0.shape[0], :age_min0.shape[1]]
+    print(f"  RTGI age_min in band: p05={np.percentile(age_min0[hb],5):.1f} p10={np.percentile(age_min0[hb],10):.1f} p50={np.percentile(age_min0[hb],50):.1f} | interior p05={np.percentile(age_min0[hi],5):.1f} p50={np.percentile(age_min0[hi],50):.1f}")
+    print(f"  Normal flip (nc0 != nc1): in band={int(np.sum(nc0[band] != nc1[band]))}/{int(np.sum(band))}, in interior={int(np.sum(nc0[interior] != nc1[interior]))}")
+
+    def _stat(name, a0, a1):
+        if a0.shape != (h, w):
+            b = band[::2, ::2][:a0.shape[0], :a0.shape[1]]
+            it = interior[::2, ::2][:a0.shape[0], :a0.shape[1]]
+        else:
+            b, it = band, interior
+        d = np.abs(a1 - a0)
+        mean_b = float(np.mean(a0[b])) if np.any(b) else 0.0
+        print(
+            f"  {name:15s}: band_mean={mean_b:.4f} |d| p95={np.percentile(d[b],95):.5f} p99={np.percentile(d[b],99):.5f} max={np.max(d[b]):.5f} "
+            f"|| interior |d| p95={np.percentile(d[it],95):.5f} p99={np.percentile(d[it],99):.5f} max={np.max(d[it]):.5f}"
+        )
+
+    _stat("Ch1 sh_out", sh0, sh1)
+    _stat("Ch2 gi_raw", gir0, gir1)
+    _stat("Ch2 gi_filt", gi0, gi1)
+    _stat("AO colortex6", ao0, ao1)
+    _stat("Ch3 bl_hist", bh0, bh1)
+    _stat("Ch3 bl_out", bl0, bl1)
+    _stat("PT Refl ssbo8", pr0, pr1)
+    _stat("Final colortex0", c00, c01)
+
+    cx = w // 2
+    ey = np.where(edge[:, cx])[0]
+    if len(ey) > 0:
+        cy = int(ey[len(ey) // 2])
+        print(f"\nVertical 1px scan across corner at x={cx}, y={cy-10}..{cy+10}:")
+        print("   y    nc0    nc1   gi0    gi1  ageMn  ao0    ao1    pr0    pr1   c0_0   c0_1")
+        for y in range(max(0, cy - 10), min(h, cy + 11)):
+            hy, hx = min(y // 2, gi0.shape[0] - 1), min(cx // 2, gi0.shape[1] - 1)
+            print(
+                f"{y:4d} {int(nc0[y,cx]):6d} {int(nc1[y,cx]):6d} "
+                f"{gi0[hy,hx]:6.4f} {gi1[hy,hx]:6.4f} {age_min0[hy,hx]:5.1f} "
+                f"{ao0[hy,hx]:6.3f} {ao1[hy,hx]:6.3f} "
+                f"{pr0[y,cx]:6.4f} {pr1[y,cx]:6.4f} {c00[y,cx]:6.4f} {c01[y,cx]:6.4f}"
+            )
+
+
+def inspect_disocc(vf: Viewfinder) -> None:
+    """Measure 8x4 / 16x8 tile-boundary rectangles on Frame 1 after flush_history (simulates sharp camera turn)."""
+    import numpy as np
+
+    job = vf.tool("run_actions", actions=[
+        {"type": "flush_history"},
+        {"type": "wait_frames", "frames": 1},
+        {"type": "dump_ssbo", "index": 2},
+        {"type": "dump_ssbo", "index": 3},
+        {"type": "dump_texture", "name": "rtgi_filtered_img", "format": "raw"},
+        {"type": "dump_texture", "name": "colortex0", "format": "raw"},
+    ])
+    results = job.get("actionResults") or job.get("results") or job.get("actions") or []
+    if len(results) < 6:
+        print("Unexpected run_actions keys:", list(job.keys()), len(results))
+        return
+
+    r_s2 = results[2].get("result", results[2])
+    r_s3 = results[3].get("result", results[3])
+    r_gi = results[4].get("result", results[4])
+    r_c0 = results[5].get("result", results[5])
+
+    w, h = int(r_c0["width"]), int(r_c0["height"])
+    wgi, hgi = int(r_gi["width"]), int(r_gi["height"])
+
+    arr2 = np.frombuffer(Path(r_s2["path"]).read_bytes(), dtype=np.uint32).reshape(-1, 2)
+    n_px = arr2.shape[0] // 10
+    ab = 0 if int(np.sum(((arr2[6 * n_px:8 * n_px].reshape(n_px, 2, 2)[:, 1, 0] >> 24) & 1) != 0)) > n_px // 2 else 1
+    opp = (6 + (1 - ab) * 2) * n_px
+    bl = arr2[opp:opp + 2 * n_px].reshape(h, w, 2, 2)[:, :, 1, :].view(np.float16).reshape(h, w, 4).astype(np.float32)
+    bl_l = 0.2627 * bl[:, :, 0] + 0.6780 * bl[:, :, 1] + 0.0593 * bl[:, :, 2]
+
+    arr3 = np.frombuffer(Path(r_s3["path"]).read_bytes(), dtype=np.uint32).reshape(2, hgi, wgi, 4)
+    b4 = 0 if float(np.mean((arr3[0, :, :, 1] >> 31) != 0)) > float(np.mean((arr3[1, :, :, 1] >> 31) != 0)) else 1
+    bc = 1 - b4
+    raw_valid = (arr3[bc, :, :, 0] >> 31) != 0
+    ns4, m4, ay4 = _unpack_4slot_avg_y(arr3[b4])
+
+    gi = np.frombuffer(Path(r_gi["path"]).read_bytes(), dtype=np.float16).reshape(hgi, wgi, 4).astype(np.float32)
+    gi_l = 0.2627 * gi[:, :, 0] + 0.6780 * gi[:, :, 1] + 0.0593 * gi[:, :, 2]
+
+    raw0 = Path(r_c0["path"]).read_bytes()
+    u = np.frombuffer(raw0, dtype=np.uint32).reshape(h, w)
+    def _f11(bits, mb):
+        e = (bits >> mb) & 31
+        m = bits & ((1 << mb) - 1)
+        v = np.where(e == 0, m * (2.0 ** (-14 - mb)), (1.0 + m * (2.0 ** (-mb))) * (2.0 ** (e.astype(np.float32) - 15.0)))
+        return np.where(e == 31, 0.0, v)
+    c0_l = 0.2627 * _f11(u & 2047, 6) + 0.6780 * _f11((u >> 11) & 2047, 6) + 0.0593 * _f11((u >> 22) & 1023, 5)
+
+    print(f"Frame 1 after flush_history ({w}x{h}): raw_di_valid={100*np.mean(raw_valid):.1f}% 4slot_lit={100*np.mean(ns4>0):.1f}% 4slot_p50={np.median(ns4):.0f} many={100*np.mean(m4):.1f}% bl_mean={np.mean(bl_l):.4f} gi_mean={np.mean(gi_l):.4f}")
+
+    for name, img, modx, mody in (
+        ("Ch3 bl_out (full)", bl_l, 16, 8),
+        ("Ch2 gi_filt (half)", gi_l, 8, 4),
+        ("Final colortex0", c0_l, 16, 8),
+    ):
+        ih, iw = img.shape
+        dx = np.abs(img[:, 1:] - img[:, :-1])
+        dy = np.abs(img[1:, :] - img[:-1, :])
+        xs = np.arange(iw - 1) % modx
+        ys = np.arange(ih - 1) % mody
+        dx_m = [float(np.mean(dx[:, xs == r])) for r in range(modx)]
+        dy_m = [float(np.mean(dy[ys == r, :])) for r in range(mody)]
+        seam_x = max(dx_m[0], dx_m[-1]) / max(float(np.median(dx_m)), 1e-7)
+        seam_y = max(dy_m[0], dy_m[-1]) / max(float(np.median(dy_m)), 1e-7)
+        print(f"  {name:18s} seam_ratio X={seam_x:.2f}x Y={seam_y:.2f}x")
+        print(f"    |dx| mod{modx:2d}: " + " ".join(f"{r}:{v:.5f}" for r, v in enumerate(dx_m)))
+        print(f"    |dy| mod{mody:2d}: " + " ".join(f"{r}:{v:.5f}" for r, v in enumerate(dy_m)))
+
+
 def main() -> int:
     vf = Viewfinder()
+    if "--disocc" in sys.argv:
+        inspect_disocc(vf)
+        return 0
+    if "--corner" in sys.argv:
+        inspect_corner(vf)
+        return 0
     if "--stripes" in sys.argv:
         inspect_stripes(vf)
         return 0
