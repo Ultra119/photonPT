@@ -516,7 +516,7 @@ TaaHistory taa_sample_history(
     if (interior) {
         float taa_low = clamp01(1.0 - 2.0 * taa_strength);
         float taa_high = clamp01(2.0 * taa_strength - 1.0);
-        float cr_sharp = mix(mix(0.68, 0.92, taa_low), 0.45, taa_high);
+        float cr_sharp = mix(mix(0.52, 0.58, taa_low), 0.45, taa_high);
         bool cr_ok;
         vec3 cr_k = taa_sample_history_karis(colortex5, previous_uv, size, cr_sharp, exposure, cr_ok);
         if (!cr_ok) {

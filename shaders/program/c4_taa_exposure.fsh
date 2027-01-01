@@ -200,9 +200,10 @@ void main() {
     float motion_t = smoothstep(0.05, 1.50, motion_px);
     float stationary_w = 1.0 - smoothstep(0.01, 0.25, motion_px);
 
-    // Sub-pixel Blackman-Harris / Gaussian sharpness on edges and upscaling.
-    float static_bh_k = mix(mix(2.35, 3.10, taa_low), 2.05, taa_high);
-    float moving_bh_k = mix(mix(2.85, 3.40, taa_low), 2.55, taa_high);
+    // Sub-pixel Blackman-Harris / Gaussian kernel sharpness (higher k keeps
+    // flat textures sharp while compensating sub-pixel jitter).
+    float static_bh_k = mix(mix(2.65, 3.35, taa_low), 2.15, taa_high);
+    float moving_bh_k = mix(mix(3.00, 3.60, taa_low), 2.55, taa_high);
     float bh_k = mix(static_bh_k, moving_bh_k, motion_t);
 #ifdef TAAU
     bh_k = max(bh_k, 2.55);
@@ -264,19 +265,9 @@ void main() {
         ? smoothstep(0.36, 0.06, receiver.nov) * (1.0 - water_react)
         : 0.0;
 
-    // Edge-adaptive sub-pixel reconstruction:
-    //   - On geometric block edges, 90-deg creases, foliage cutouts & grazing faces:
-    //     apply full Blackman-Harris reconstruction (clean, non-crawling edges).
-    //   - Inside flat block faces (native resolution): keep 1-tap center_k so
-    //     block textures stay sharp.
-#ifdef TAAU
+    // Reconstruct at the unjittered pixel center so jitter does not bounce
+    // raw texels into the history buffer at low TAA_STRENGTH.
     vec3 current_k = bh_k_color;
-#else
-    float edge_bh_w = max(receiver.geo_edge, grazing);
-    float interior_bh_w = 0.25 * taa_high * stationary_w * (is_sky ? 0.0 : 1.0);
-    float bh_mix = clamp01(max(edge_bh_w * mix(1.0, 0.35, taa_low), interior_bh_w));
-    vec3 current_k = mix(center_k, bh_k_color, bh_mix);
-#endif
 
     if (!history.valid) {
         vec3 init_rgb = taa_karis_inv(current_k, exposure);
@@ -335,10 +326,10 @@ void main() {
     vec3 soft_min = 0.5 * (cross_min + box_min);
     vec3 soft_max = 0.5 * (cross_max + box_max);
 
-    float static_gamma = mix(mix(1.85, 0.65, taa_low), 3.00, taa_high) * mix(1.0, 1.20, dist_factor);
-    float moving_gamma = mix(mix(1.08, 0.55, taa_low), 1.32, taa_high) * mix(1.0, 1.08, dist_factor);
+    float static_gamma = mix(mix(1.90, 1.25, taa_low), 3.00, taa_high) * mix(1.0, 1.20, dist_factor);
+    float moving_gamma = mix(mix(1.10, 0.85, taa_low), 1.32, taa_high) * mix(1.0, 1.08, dist_factor);
     float gamma = mix(static_gamma, moving_gamma, motion_t);
-    gamma += 0.55 * grazing * (1.0 - 0.5 * motion_t) * (1.0 - 0.70 * taa_low);
+    gamma += 0.55 * grazing * (1.0 - 0.5 * motion_t) * (1.0 - 0.50 * taa_low);
     gamma = mix(gamma, 1.00, clamp01(dof_reject));
     if (history.disoccluded) {
         gamma = min(gamma, 0.95);
@@ -355,10 +346,10 @@ void main() {
     vec3 var_max = mu + gamma * sigma;
     // On stationary & grazing block/water edges, allow the clip envelope to span
     // the true 3x3 box_min..box_max so sub-pixel coverage & distant mirror
-    // reflections never ping-pong across frames (scales cleanly down to 0 at TAA_STRENGTH=0).
-    float strength_env = mix(mix(0.65, 0.0, taa_low), 1.0, taa_high);
+    // reflections never ping-pong across frames (kept non-zero at low TAA_STRENGTH).
+    float strength_env = mix(mix(0.70, 0.25, taa_low), 1.0, taa_high);
     float edge_envelope = (!is_sky && !receiver.is_entity && !history.disoccluded)
-        ? max(stationary_w * strength_env, grazing * (1.0 - 0.45 * motion_t) * (1.0 - 0.85 * taa_low))
+        ? max(stationary_w * strength_env, grazing * (1.0 - 0.45 * motion_t) * (1.0 - 0.55 * taa_low))
             * (1.0 - water_react) * (1.0 - clamp01(dof_reject))
         : 0.0;
     vec3 base_min = clamp(var_min, box_min, soft_min);
@@ -384,24 +375,24 @@ void main() {
     vec3 clipped_y = clip_aabb(hist_y, clip_min, clip_max, history_clipped);
     vec3 history_k = max0(ycocg_to_rgb(clipped_y));
 
-    // Adaptive temporal blend alpha (wide, clearly perceptible TAA_STRENGTH range):
-    //   - 0.00: ultra-light minimal AA (0.55 static / 0.72 moving -> near-raw crispness)
-    //   - 0.50: balanced AAA default (0.085 static / 0.24 moving)
-    //   - 1.00: maximum stability (0.015 static / 0.14 moving + Catmull-Rom -> zero smear)
-    float static_alpha = mix(mix(0.085, 0.55, taa_low), 0.015, taa_high);
-    float moving_alpha = mix(mix(0.24, 0.72, taa_low), 0.14, taa_high);
+    // Adaptive temporal blend alpha across TAA_STRENGTH:
+    //   - 0.00: light responsive AA (0.20 static / 0.42 moving)
+    //   - 0.50: balanced default (0.065 static / 0.22 moving)
+    //   - 1.00: maximum stability (0.015 static / 0.14 moving)
+    float static_alpha = mix(mix(0.065, 0.20, taa_low), 0.015, taa_high);
+    float moving_alpha = mix(mix(0.22, 0.42, taa_low), 0.14, taa_high);
     float base_alpha = mix(static_alpha, moving_alpha, motion_t);
 
     // Always compensate fractional sub-pixel resampling in motion (even at TAA_STRENGTH=1.0)
     vec2 sub_align = 1.0 - abs(2.0 * fract(vec2(size) * previous_uv) - 1.0);
     float center_align = sqrt(sub_align.x * sub_align.y);
-    float resamp_boost = mix(mix(0.14, 0.28, taa_low), 0.09, taa_high) * sqrt(max0(1.0 - center_align)) * (1.0 - stationary_w);
+    float resamp_boost = mix(mix(0.14, 0.22, taa_low), 0.09, taa_high) * sqrt(max0(1.0 - center_align)) * (1.0 - stationary_w);
     base_alpha = max(base_alpha, resamp_boost);
 
 #ifdef TAAU
     float sample_conf = clamp01(center_w);
     float upscaling_scale = mix(0.45, 1.35, sample_conf);
-    base_alpha = clamp(base_alpha * upscaling_scale, mix(mix(0.045, 0.22, taa_low), 0.020, taa_high), 0.78);
+    base_alpha = clamp(base_alpha * upscaling_scale, mix(mix(0.045, 0.12, taa_low), 0.020, taa_high), 0.78);
 #endif
 
     float alpha = max(rcp(history.age + 1.0), base_alpha);
@@ -419,18 +410,18 @@ void main() {
         float pinhole = smoothstep(1.55, 2.55, center_z);
 
         // Stationary anti-shimmer damping
-        float damp_gain = mix(mix(0.52, 0.0, taa_low), 0.88, taa_high) * stab_scale;
-        float damp_floor = mix(mix(0.032, 0.35, taa_low), 0.010, taa_high);
+        float damp_gain = mix(mix(0.58, 0.25, taa_low), 0.88, taa_high) * stab_scale;
+        float damp_floor = mix(mix(0.028, 0.10, taa_low), 0.010, taa_high);
         float locked_alpha = max(alpha * (1.0 - damp_gain * max(edge_flicker, 0.65 * pinhole)), damp_floor);
         alpha = mix(alpha, locked_alpha, stationary_w);
-        alpha = max(alpha * (1.0 - 0.50 * pinhole * stab_scale * (1.0 - taa_low)), damp_floor);
+        alpha = max(alpha * (1.0 - 0.50 * pinhole * stab_scale * (1.0 - 0.5 * taa_low)), damp_floor);
 
         // Grazing-angle (170+ deg) anti-crawl & distant water SSR stabilization:
         // Only engages on validated, unclipped history so moving textures stay sharp.
         if (grazing > 0.01 && !history_clipped && !history.disoccluded) {
             float contrast = smoothstep(0.02, 0.16, box_max.x - box_min.x);
-            float graze_lock = grazing * contrast * mix(mix(0.68, 0.10, taa_low), 0.90, taa_high) * (1.0 - 0.35 * motion_t);
-            float graze_floor = mix(mix(0.020, 0.20, taa_low), mix(0.065, 0.30, taa_low), motion_t);
+            float graze_lock = grazing * contrast * mix(mix(0.68, 0.35, taa_low), 0.90, taa_high) * (1.0 - 0.35 * motion_t);
+            float graze_floor = mix(mix(0.020, 0.08, taa_low), mix(0.065, 0.15, taa_low), motion_t);
             alpha = max(alpha * (1.0 - graze_lock), graze_floor);
         }
     } else if (is_sky) {

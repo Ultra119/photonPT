@@ -61,13 +61,13 @@ uvec4 bl_pack_4slot_di(uvec4 keys, bool many, float avg_y) {
     return clean;
 }
 
-void bl_unpack_4slot_di(uvec4 packed, out uvec4 keys, out bool many, out float avg_y) {
-    keys = packed & uvec4(0x8FFFFFFFu);
-    many = ((packed.x >> 28u) & 1u) != 0u;
-    uint qy = ((packed.x >> 29u) & 3u)
-        | (((packed.y >> 28u) & 7u) << 2u)
-        | (((packed.z >> 28u) & 7u) << 5u)
-        | (((packed.w >> 28u) & 7u) << 8u);
+void bl_unpack_4slot_di(uvec4 packed_di, out uvec4 keys, out bool many, out float avg_y) {
+    keys = packed_di & uvec4(0x8FFFFFFFu);
+    many = ((packed_di.x >> 28u) & 1u) != 0u;
+    uint qy = ((packed_di.x >> 29u) & 3u)
+        | (((packed_di.y >> 28u) & 7u) << 2u)
+        | (((packed_di.z >> 28u) & 7u) << 5u)
+        | (((packed_di.w >> 28u) & 7u) << 8u);
     avg_y = (qy > 0u) ? exp2(float(qy) * (1.0 / 68.0) - 13.287712) : 0.0;
 }
 

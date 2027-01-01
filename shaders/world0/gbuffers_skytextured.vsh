@@ -1,3 +1,3 @@
-#version 410 compatibility
+#version 430 compatibility
 #define vsh
 #include "/program/gbuffers_skytextured.vsh"
