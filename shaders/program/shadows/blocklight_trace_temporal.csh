@@ -208,7 +208,7 @@ float blocklight_foliage_contact_shadow(
         float step_len = (2.0 * u * inv_steps) * max_dist;
         float z_thick = clamp(max(0.18 + 0.025 * ray_depth, step_len * 1.1), 0.18, 0.55);
         if (dz > z_bias && dz < z_thick) {
-            uint tap_mat = uint(round(255.0 * unpack_unorm_2x8(texelFetch(colortex1, sample_px, 0).y).y));
+            uint tap_mat = material_mask_decode(uint(round(255.0 * unpack_unorm_2x8(texelFetch(colortex1, sample_px, 0).y).y)));
             // Avoid emissive plants self-shadowing their own emitted light.
             if (rtgi_is_foliage(tap_mat) && !rtgi_is_emissive_plant(tap_mat)) {
                 float dist_fade = 1.0 - smoothstep(0.70, 1.0, frac);
@@ -469,7 +469,7 @@ void main() {
             float normal_code = gbuf0.z;
             vec3 flat_normal = decode_unit_vector(unpack_unorm_2x8(normal_code));
             flat_n16 = f16vec3(flat_normal);
-            uint material_mask = uint(round(255.0 * unpack_unorm_2x8(gbuf0.y).y));
+            uint material_mask = material_mask_decode(uint(round(255.0 * unpack_unorm_2x8(gbuf0.y).y)));
             bool two_sided = rtgi_is_foliage(material_mask);
 
 #if defined WORLD_NETHER || !defined SHADOW_PCF

@@ -97,8 +97,12 @@ const float golden_ratio = 0.5 + 0.5 * sqrt(5.0);
 const float golden_angle = tau / golden_ratio / golden_ratio;
 const float hand_depth = 0.56;
 
-#if defined TAA && defined TAAU
-const float taau_render_scale = TAAU_RENDER_SCALE;
+#if AA_MODE == AA_MODE_TAA
+#define TAA
+const float taau_render_scale = float(RENDER_SCALE) * 0.01;
+#if RENDER_SCALE < 100
+#define TAAU
+#endif
 #else
 const float taau_render_scale = 1.0;
 #endif

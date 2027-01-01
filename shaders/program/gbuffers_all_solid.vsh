@@ -179,12 +179,12 @@ void main() {
 
     vec4 clip_pos = gl_ProjectionMatrix * vec4(view_pos, 1.0);
 
-#if defined TAA && defined TAAU
+#ifdef TAA
+#ifdef TAAU
     clip_pos.xy = clip_pos.xy * taau_render_scale
         + clip_pos.w * (taau_render_scale - 1.0);
+#endif
     clip_pos.xy += taa_offset * clip_pos.w;
-#elif defined TAA
-    clip_pos.xy += taa_offset * clip_pos.w * 0.66;
 #endif
 
     gl_Position = clip_pos;

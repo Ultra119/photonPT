@@ -3,9 +3,9 @@
 
 Keep all color attachments within 0..15 for Iris 1.8 compatibility.
 
-const int colortex0Format  = R11F_G11F_B10F; // full res    | vanilla sun and moon (skytextured -> d4), scene color (d4 -> temporal), bloom tiles (c5 -> c14), final color (c14 -> final)
-const int colortex1Format  = RGBA16;         // full res    | gbuffer data 0, LoD water data (translucent -> c1), TAAU min color (c3 -> c4)
-const int colortex2Format  = RGBA16;         // full res    | gbuffer data 1 (solid -> d4), optical filter (translucent -> c1), TAAU max color (c3 -> c4)
+const int colortex0Format  = R11F_G11F_B10F; // full res    | vanilla sun and moon (skytextured -> d4), scene color (d4 -> c4), bloom tiles (c5 -> c14), final color (c19 -> final)
+const int colortex1Format  = RGBA16;         // full res    | gbuffer data 0 (albedo, material_mask + entity tag, flat normal, light), LoD water data (translucent -> c1)
+const int colortex2Format  = RGBA16;         // full res    | gbuffer data 1 (solid -> d4), optical glass filter (translucent -> c4)
 const int colortex3Format  = RGBA8;          // full res    | OF damage overlay/enchantment glint (solid -> d4), refraction data (translucent -> c1), bloomy fog amount (c1 -> c14)
 const int colortex4Format  = RGBA16F;        // 192x108     | sky map + light colors/sky SH (d0 -> c1)
 const int colortex5Format  = RGBA16F;        // full res    | scene history (always)

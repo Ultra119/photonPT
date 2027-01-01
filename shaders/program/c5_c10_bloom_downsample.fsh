@@ -12,6 +12,7 @@
 
 #include "/include/global.glsl"
 #if BLOOM_TILE_INDEX == 0
+#include "/include/post_processing/camera_state.glsl"
 #include "/include/utility/color.glsl"
 #endif
 
@@ -72,7 +73,7 @@ void main() {
 
 #if BLOOM_TILE_INDEX == 0
     // Exposure-scaled 5-box Karis weighting suppresses single-pixel fireflies.
-    float bloom_exp = max(texelFetch(colortex5, ivec2(0), 0).a, 1e-4);
+    float bloom_exp = max(camera_get_exposure(), 1e-4);
     vec3 box0 = 0.25 * (j + k + l + m);
     vec3 box1 = 0.25 * (a + b + d + e);
     vec3 box2 = 0.25 * (b + c + e + f);

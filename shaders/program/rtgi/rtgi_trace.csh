@@ -215,7 +215,7 @@ void main() {
     vec4 gbuf0 = texelFetch(colortex1, full_texel, 0);
     vec2 normal_oct = unpack_unorm_2x8(gbuf0.z);
     vec3 world_normal = decode_unit_vector(normal_oct);
-    uint material = uint(round(255.0 * unpack_unorm_2x8(gbuf0.y).y));
+    uint material = material_mask_decode(uint(round(255.0 * unpack_unorm_2x8(gbuf0.y).y)));
     float receiver_skylight = unpack_unorm_2x8(gbuf0.w).y;
 
     bool valid_position = rtgi_finite(vec4(scene_pos, view_pos.z)) && view_pos.z < 0.0;

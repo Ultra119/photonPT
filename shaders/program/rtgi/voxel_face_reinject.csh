@@ -24,6 +24,7 @@ uniform int frameCounter;
 uniform float near;
 uniform float far;
 
+#include "/include/misc/material_masks.glsl"
 #include "/include/utility/encoding.glsl"
 #include "/include/surface/material.glsl"
 #include "/include/lighting/voxel/voxel_storage.glsl"
@@ -208,7 +209,7 @@ void main() {
                     vec2 gb0 = unpack_unorm_2x8(g1.x);
                     vec2 gb1 = unpack_unorm_2x8(g1.y);
                     vec3 alb_srgb = vec3(gb0, gb1.x);
-                    uint mm = uint(round(255.0 * gb1.y));
+                    uint mm = material_mask_decode(uint(round(255.0 * gb1.y)));
                     material_vanilla_pbr_summary(mm, alb_srgb, pbr_rough, pbr_metal);
                 }
                 uint r4 = uint(clamp(round(pbr_rough * 15.0), 0.0, 15.0));

@@ -19,4 +19,17 @@
 // Special material for dragon death beams
 #define MATERIAL_DRAGON_BEAM 103
 
+// High-range tag (192..255, unused by block.properties max ID 156) identifying
+// dynamic entities and particles in colortex1 without altering material shading.
+#define MATERIAL_ENTITY_FLAG 192u
+
+uint material_mask_decode(uint raw_mask) {
+    return raw_mask >= MATERIAL_ENTITY_FLAG ? raw_mask - MATERIAL_ENTITY_FLAG : raw_mask;
+}
+
+bool material_mask_is_entity(uint raw_mask) {
+    return raw_mask >= MATERIAL_ENTITY_FLAG
+        || (raw_mask >= MATERIAL_ITEM && raw_mask <= MATERIAL_DRAGON_BEAM);
+}
+
 #endif // INCLUDE_MISC_MATERIAL_MASKS

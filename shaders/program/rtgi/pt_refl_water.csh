@@ -144,16 +144,17 @@ vec3 translucent_distant_ssr_fallback(
 ) {
 #ifdef ENVIRONMENT_REFLECTIONS
     vec3 view_dir = mat3(gbufferModelView) * ray_dir;
-    float dither = r1(
-        frameCounter,
-        texelFetch(noisetex, texel & 511, 0).b
-    );
+    // Purely spatial Interleaved Gradient Noise (no frameCounter strobe):
+    // breaks SSR step banding while eliminating 60 Hz flickering on stretched
+    // occluded connections beneath distant tree canopies and overhangs.
+    float dither = fract(52.9829189 * fract(dot(vec2(texel), vec2(0.06711056, 0.00583715))));
 #ifdef LOD_MOD_ACTIVE
     vec3 trace_screen = view_to_screen_space(SSRT_PROJECTION_MATRIX, view_pos, true);
 #else
     vec3 trace_screen = screen_pos;
 #endif
     vec3 hit_pos;
+    float hit_conf;
     if (raymarch_depth_buffer(
             trace_screen,
             view_pos,
@@ -161,12 +162,13 @@ vec3 translucent_distant_ssr_fallback(
             dither,
             uint(SSR_INTERSECTION_STEPS_SMOOTH),
             uint(SSR_REFINEMENT_STEPS),
-            hit_pos)) {
+            hit_pos,
+            hit_conf)) {
         float border_factor
             = mix(0.01, eps, pow4(clamp01(1.0 - gbufferModelViewInverse[2].y)));
         float border = (hit_pos.x * hit_pos.y - hit_pos.x)
             * (hit_pos.x * hit_pos.y - hit_pos.y);
-        border = dampen(linear_step(0.0, border_factor, border));
+        border = dampen(linear_step(0.0, border_factor, border)) * hit_conf;
 
         vec3 hit_view = screen_to_view_space(SSRT_PROJECTION_MATRIX_INVERSE, hit_pos, true);
         vec3 hit_scene = view_to_scene_space(hit_view);

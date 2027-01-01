@@ -398,10 +398,18 @@ void main() {
 #define material_mask new_material_mask
 #endif
 
+#if defined PROGRAM_GBUFFERS_ENTITIES || defined PROGRAM_GBUFFERS_PARTICLES
+    uint packed_material_mask = material_mask < 64u
+        ? (material_mask + MATERIAL_ENTITY_FLAG)
+        : material_mask;
+#else
+    uint packed_material_mask = material_mask;
+#endif
+
     gbuffer_data_0.x = pack_unorm_2x8(base_color.rg);
     gbuffer_data_0.y = pack_unorm_2x8(
         base_color.b,
-        clamp01(float(material_mask) * rcp(255.0))
+        clamp01(float(packed_material_mask) * rcp(255.0))
     );
     gbuffer_data_0.z = pack_unorm_2x8(encode_unit_vector(flat_normal));
     gbuffer_data_0.w

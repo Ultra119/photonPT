@@ -21,18 +21,32 @@
         -1 : "off",
         0 : "ONE ONE_MINUS_SRC_ALPHA ONE ONE_MINUS_SRC_ALPHA"
     },
-#ifdef TAA
-    "taaOffset": "{ 
-        #ifdef TAAU
-            return taa_offset;
-        #else 
-            return taa_offset * 0.66; 
-        #endif
-    }",
+#if AA_MODE == 2
+    "taaOffset": "{ return taa_offset; }",
     "useViewportDims": true,
+#if RENDER_SCALE == 50
+    "renderScale": [0.50, 0.50],
+#elif RENDER_SCALE == 55
+    "renderScale": [0.55, 0.55],
+#elif RENDER_SCALE == 60
+    "renderScale": [0.60, 0.60],
+#elif RENDER_SCALE == 65
+    "renderScale": [0.65, 0.65],
+#elif RENDER_SCALE == 67
+    "renderScale": [0.67, 0.67],
+#elif RENDER_SCALE == 70
+    "renderScale": [0.70, 0.70],
+#elif RENDER_SCALE == 75
+    "renderScale": [0.75, 0.75],
+#elif RENDER_SCALE == 80
+    "renderScale": [0.80, 0.80],
+#elif RENDER_SCALE == 85
+    "renderScale": [0.85, 0.85],
+#elif RENDER_SCALE == 90
+    "renderScale": [0.90, 0.90],
+#elif RENDER_SCALE == 95
+    "renderScale": [0.95, 0.95],
 #endif
-#ifdef TAAU 
-    "renderScale": [TAAU_RENDER_SCALE, TAAU_RENDER_SCALE],
 #endif
     "uniforms": [
         "gbufferModelView",

@@ -22,9 +22,11 @@ bool raymarch_depth_buffer(
     float dither,
     uint intersection_step_count,
     uint refinement_step_count,
-    out vec3 ray_pos
+    out vec3 ray_pos,
+    out float hit_confidence
 ) {
     ray_pos = vec3(0.0);
+    hit_confidence = 0.0;
     if (view_dir.z > 0.0 && view_dir.z >= -view_pos.z) {
         return false;
     }
@@ -57,6 +59,7 @@ bool raymarch_depth_buffer(
 
     bool hit = false;
     float final_depth = 1.0;
+    float hit_dz = 0.0;
 
     // Intersection loop
 
@@ -78,10 +81,11 @@ bool raymarch_depth_buffer(
         );
         float depth = texelFetch(SSRT_DEPTH_SAMPLER, sample_texel, 0).x;
 
-        if (depth < ray_pos.z
-            && abs(depth_tolerance - (ray_pos.z - depth)) < depth_tolerance) {
+        float dz = ray_pos.z - depth;
+        if (dz > 0.0 && dz < 2.0 * depth_tolerance) {
             hit = true;
             final_depth = depth;
+            hit_dz = dz;
             break;
         }
     }
@@ -106,10 +110,11 @@ bool raymarch_depth_buffer(
         );
         float depth = texelFetch(SSRT_DEPTH_SAMPLER, sample_texel, 0).x;
 
-        if (depth < ray_pos.z
-            && abs(depth_tolerance - (ray_pos.z - depth)) < depth_tolerance) {
+        float dz = ray_pos.z - depth;
+        if (dz > 0.0 && dz < 2.0 * depth_tolerance) {
             ray_pos -= ray_step;
             final_depth = depth;
+            hit_dz = dz;
         } else {
             ray_pos += ray_step;
         }
@@ -117,8 +122,36 @@ bool raymarch_depth_buffer(
 
     // No intersection if the binary search landed on a sky pixel or a hand
     // pixel
-    return clamp01(ray_pos) == ray_pos && hand_depth < final_depth
+    bool valid = clamp01(ray_pos) == ray_pos && hand_depth < final_depth
         && final_depth < 1.0;
+    if (valid) {
+        // Softly attenuate stretched occluded-behind-surface connections near
+        // the thickness cutoff instead of snapping abruptly between tree & sky.
+        hit_confidence = 1.0 - smoothstep(1.1 * depth_tolerance, 2.0 * depth_tolerance, hit_dz);
+    }
+    return valid;
+}
+
+bool raymarch_depth_buffer(
+    vec3 screen_pos,
+    vec3 view_pos,
+    vec3 view_dir,
+    float dither,
+    uint intersection_step_count,
+    uint refinement_step_count,
+    out vec3 ray_pos
+) {
+    float unused_confidence;
+    return raymarch_depth_buffer(
+        screen_pos,
+        view_pos,
+        view_dir,
+        dither,
+        intersection_step_count,
+        refinement_step_count,
+        ray_pos,
+        unused_confidence
+    );
 }
 
 #endif // INCLUDE_MISC_RAYTRACER

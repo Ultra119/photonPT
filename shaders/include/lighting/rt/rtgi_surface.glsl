@@ -1,6 +1,7 @@
 #ifndef INCLUDE_LIGHTING_RT_RTGI_SURFACE
 #define INCLUDE_LIGHTING_RT_RTGI_SURFACE
 
+#include "/include/misc/material_masks.glsl"
 #include "/include/utility/encoding.glsl"
 
 const uint rtgi_sky = 0u;
@@ -72,10 +73,8 @@ float rtgi_bilinear_weight(ivec2 offset, vec2 fraction) {
 }
 
 vec2 rtgi_raster_jitter(vec2 taa_offset, ivec2 full_size) {
-#if defined TAA && defined TAAU
+#ifdef TAA
     return 0.5 * taa_offset * vec2(full_size);
-#elif defined TAA
-    return (0.5 * 0.66) * taa_offset * vec2(full_size);
 #else
     return vec2(0.0);
 #endif

@@ -366,7 +366,7 @@ void main() {
         );
 
         vec3 albedo = vec3(data[0], data[1].x);
-        uint material_mask = uint(round(255.0 * data[1].y));
+        uint material_mask = material_mask_decode(uint(round(255.0 * data[1].y)));
         vec3 flat_normal = decode_unit_vector(data[2]);
         vec2 light_levels = data[3];
 

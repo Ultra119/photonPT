@@ -148,7 +148,7 @@ void main() {
         unpack_unorm_2x8(gbuf0.z),
         unpack_unorm_2x8(gbuf0.w)
     );
-    uint material_mask = uint(round(255.0 * data[1].y));
+    uint material_mask = material_mask_decode(uint(round(255.0 * data[1].y)));
     vec2 light_levels = data[3];
 
 #if defined NORMAL_MAPPING || defined SPECULAR_MAPPING

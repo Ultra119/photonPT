@@ -190,7 +190,7 @@ vec3 cas_filter_uv(
 ) {
     vec2 px = vec2(rcp(max(viewWidth, 1.0)), rcp(max(viewHeight, 1.0)));
 
-#ifndef CAS
+#if !defined CAS && !defined TAAU
     return display_eotf(sample_optical_linear(center_uv, k1, breath_scale, mumps_str, rs_dt, rot_vel_uv, ca_str));
 #endif
 
@@ -321,7 +321,7 @@ vec3 apply_physical_film_grain(vec3 srgb, ivec2 texel) {
 vec3 cas_filter_fast(sampler2D tex_sampler, ivec2 texel, float sharpness) {
     ivec2 max_p = max(textureSize(tex_sampler, 0) - 1, ivec2(0));
     ivec2 c_tex = clamp(texel, ivec2(0), max_p);
-#ifndef CAS
+#if !defined CAS && !defined TAAU
     return display_eotf(texelFetch(tex_sampler, c_tex, 0).rgb);
 #endif
 

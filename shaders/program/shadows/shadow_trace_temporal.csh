@@ -537,7 +537,7 @@ void main() {
 
             vec4 gbuffer_data_0 = texelFetch(colortex1, texel, 0);
             vec4 gbuffer_data_1 = texelFetch(colortex2, texel, 0);
-            uint material_mask = uint(round(255.0 * unpack_unorm_2x8(gbuffer_data_0.y).y));
+            uint material_mask = material_mask_decode(uint(round(255.0 * unpack_unorm_2x8(gbuffer_data_0.y).y)));
             normal_code = gbuffer_data_0.z;
             vec3 flat_normal = decode_unit_vector(unpack_unorm_2x8(normal_code));
 
