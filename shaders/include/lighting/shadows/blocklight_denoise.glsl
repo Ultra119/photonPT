@@ -43,13 +43,15 @@ const float bl_denoise_soft_max_age = 56.0;
 
 uint bl_pack_stats(
     float sigma_rel, float age, float penumbra_world,
-    bool valid, bool ent_zone, bool fol_hint, bool all_static_clear
+    bool valid, bool ent_zone, bool fol_hint, bool all_static_clear,
+    bool many_cluster
 ) {
     uint sig_u8 = uint(clamp(round(sigma_rel * (255.0 / 2.0)), 0.0, 255.0));
     uint age_u8 = uint(clamp(round(age * 4.0), 0.0, 255.0));
     uint pen_u8 = uint(clamp(round(penumbra_world * (255.0 / 2.5)), 0.0, 255.0));
     uint flg_u8 = (valid ? 1u : 0u) | (ent_zone ? 2u : 0u)
-        | (fol_hint ? 4u : 0u) | (all_static_clear ? 8u : 0u);
+        | (fol_hint ? 4u : 0u) | (all_static_clear ? 8u : 0u)
+        | (many_cluster ? 16u : 0u);
     return sig_u8 | (age_u8 << 8u) | (pen_u8 << 16u) | (flg_u8 << 24u);
 }
 
@@ -119,7 +121,8 @@ void bl_store_history(
     bool valid,
     bool ent_zone,
     bool fol_hint,
-    bool all_static_clear
+    bool all_static_clear,
+    bool many_cluster
 ) {
     uint base = bl_bank_base(texel, full_size, bank);
     if (base + 1u >= shadow_buf.length()) {
@@ -132,7 +135,7 @@ void bl_store_history(
         packHalf2x16(vec2(clamped.b, clamp(fast_luma, 0.0, 65000.0)))
     );
     uvec2 slot1 = uvec2(
-        bl_pack_stats(sigma_rel, age, penumbra_world, valid, ent_zone, fol_hint, all_static_clear),
+        bl_pack_stats(sigma_rel, age, penumbra_world, valid, ent_zone, fol_hint, all_static_clear, many_cluster),
         packUnorm2x16(encode_unit_vector(light_dir))
     );
     shadow_buf[base] = slot0;

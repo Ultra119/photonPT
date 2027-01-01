@@ -440,6 +440,7 @@ void main() {
     bool any_ent_hit = false;
     bool fol_hint = false;
     bool my_static_clear = false;
+    bool my_many_cluster = false;
     uint fol_params_p = 0u; // packed fp16 (max_dist, dom_share) when fol_hint is active
 
     if (in_active) {
@@ -1013,6 +1014,7 @@ void main() {
                             float max_cscale = 1.0 + 7.0 * (top4_even * top4_even);
                             float cluster_scale = clamp(float(many_restir_y) * rcp(float(acc_s.z)), 1.0, max_cscale);
                             raw_di_f *= cluster_scale;
+                            my_many_cluster = (top4_even > 0.15);
                         }
 
                         // Only assign a shadow penumbra ellipse when blocked light is
@@ -1076,9 +1078,13 @@ void main() {
 
     vec3 raw_di_out = vec3(raw_di);
     float raw_luma_init = sigma_luma(raw_di_out);
-    // Tile flag: 0=invalid, 1=blocked+static, 2=clear+static, 3=blocked+ent, 4=clear+ent.
+    // Tile flag bitmask (exact integer in fp32):
+    //   bit 0 (1): valid world pixel
+    //   bit 1 (2): my_static_clear
+    //   bit 2 (4): any_ent_hit
+    //   bit 3 (8): my_many_cluster (5+ emitter cluster_scale active)
     float tile_flag = is_world_px
-        ? (1.0 + (my_static_clear ? 1.0 : 0.0) + (any_ent_hit ? 2.0 : 0.0))
+        ? float(1u | (my_static_clear ? 2u : 0u) | (any_ent_hit ? 4u : 0u) | (my_many_cluster ? 8u : 0u))
         : 0.0;
     tile_raw[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = vec4(raw_di_out, tile_flag);
     tile_aux[gl_LocalInvocationID.y][gl_LocalInvocationID.x] = vec2(penumbra_world, raw_luma_init);
@@ -1096,7 +1102,7 @@ void main() {
     if (center_raw.a < 0.5) {
         bl_store_history(
             texel, full_size, bank, vec3(0.0), 0.0, 0.0, 0.0, 0.0, vec3(0.0, 1.0, 0.0),
-            false, false, false, false
+            false, false, false, false, false
         );
         return;
     }
@@ -1131,8 +1137,10 @@ void main() {
     float pen_sum = 0.0;
     float pen_max = pen_c;
     float n_count = 0.0;
-    bool cur_ent_zone = (center_raw.a > 2.5);
-    bool nb_all_static_clear = my_static_clear;
+    int c_bits = int(center_raw.a + 0.25);
+    bool cur_ent_zone = (c_bits & 4) != 0;
+    bool cur_many_cluster = (c_bits & 8) != 0;
+    bool nb_all_static_clear = (c_bits & 2) != 0;
 
     int y0 = max(local_id.y - 1, 0);
     int y1 = min(local_id.y + 1, 3);
@@ -1158,10 +1166,11 @@ void main() {
                 m2_l += a.y * a.y;
                 pen_sum += a.x;
                 pen_max = max(pen_max, a.x);
-                if (s.a > 2.5) {
+                int s_bits = int(s.a + 0.25);
+                if ((s_bits & 4) != 0) {
                     cur_ent_zone = true;
                 }
-                if ((int(s.a + 0.25) & 1) != 0) {
+                if ((s_bits & 2) == 0) {
                     nb_all_static_clear = false;
                 }
                 n_count += 1.0;
@@ -1199,31 +1208,37 @@ void main() {
         float penumbra_soft = ent_active
             ? smoothstep(0.02, 0.14, prefilt_penumbra)
             : smoothstep(0.01, 0.06, max(prefilt_penumbra, hist_penumbra));
+        // On static 5+ emitter surfaces where ReSTIR DI cluster_scale is active
+        // (even when unoccluded, penumbra == 0), apply the static MC accumulation
+        // regime without inflating penumbra or disabling skip_static_dda.
+        float mc_soft = ent_active
+            ? penumbra_soft
+            : max(penumbra_soft, cur_many_cluster ? 1.0 : 0.0);
         float slow_l_prev = sigma_luma(hist_rad);
 
         accum_fast_luma = mix(
             hist_fast_luma,
             mean_l,
-            ent_active ? 0.50 : mix(0.35, 0.18, penumbra_soft)
+            ent_active ? 0.50 : mix(0.35, 0.18, mc_soft)
         );
 
         float scale_ref = max(max(slow_l_prev, accum_fast_luma), max(mean_l, 0.01));
         float fast_diff = max(
             abs(accum_fast_luma - slow_l_prev),
-            abs(mean_l - slow_l_prev) * (ent_active ? mix(0.95, 0.55, penumbra_soft) : mix(0.95, 0.12, penumbra_soft))
+            abs(mean_l - slow_l_prev) * (ent_active ? mix(0.95, 0.55, penumbra_soft) : mix(0.95, 0.12, mc_soft))
         );
         float rel_floor = ent_active
             ? mix(0.05, 0.09, penumbra_soft)
-            : mix(0.08, 0.16, penumbra_soft);
+            : mix(0.08, 0.16, mc_soft);
         float sig_mult = ent_active
             ? mix(1.20, 1.55, penumbra_soft)
-            : mix(1.65, 2.20, penumbra_soft);
-        // In deep static soft penumbras (e.g. 5-25% visibility), all 9 taps of
-        // the 3x3 LDS window frequently miss the light together (spatial_sigma=0);
-        // guard against false resets using measured hist_sigma_rel (0 in solid
-        // shadows, ~1 in noisy penumbras) while keeping entity zones responsive.
+            : mix(1.65, 2.20, mc_soft);
+        // In deep static soft penumbras (e.g. 5-25% visibility) or 5+ emitter
+        // ReSTIR DI clusters, all 9 taps of the 3x3 LDS window correlate
+        // (spatial_sigma~0); guard against false resets using hist_sigma_rel
+        // while keeping entity zones and light-off transitions responsive.
         float static_mc_floor = (!ent_active)
-            ? (penumbra_soft * min(0.85, 0.75 * hist_sigma_rel) * max(max(slow_l_prev, accum_fast_luma), 0.008))
+            ? (mc_soft * min(0.85, 0.75 * hist_sigma_rel) * max(max(slow_l_prev, accum_fast_luma), 0.008))
             : 0.0;
         float noise_floor = max(
             max(rel_floor * scale_ref, sig_mult * spatial_sigma),
@@ -1236,7 +1251,7 @@ void main() {
             adapt = max(adapt, 0.90);
         }
 
-        float clamp_w = (ent_active ? mix(1.0, 0.65, penumbra_soft) : mix(0.85, 0.0, penumbra_soft)) * adapt;
+        float clamp_w = (ent_active ? mix(1.0, 0.65, penumbra_soft) : mix(0.85, 0.0, mc_soft)) * adapt;
         vec3 clamp_min = max0(mean_rgb - 1.25 * sigma_rgb);
         vec3 clamp_max = mean_rgb + 1.25 * sigma_rgb;
         vec3 clamped_hist = mix(
@@ -1247,10 +1262,10 @@ void main() {
 
         float reset_age = ent_active
             ? mix(0.0, 1.0, penumbra_soft)
-            : mix(1.0, 4.0, penumbra_soft);
+            : mix(1.0, 4.0, mc_soft);
         float target_age = mix(hist_age, reset_age, adapt);
         float soft_cap = ent_active ? bl_denoise_ent_soft_max_age : bl_denoise_soft_max_age;
-        float max_age = mix(bl_denoise_max_age, soft_cap, penumbra_soft);
+        float max_age = mix(bl_denoise_max_age, soft_cap, mc_soft);
         new_age = min(target_age + 1.0, max_age);
         float alpha = rcp(new_age);
 
@@ -1273,7 +1288,7 @@ void main() {
 
         float cur_l_norm = max(max(sigma_luma(accum_rad), accum_fast_luma), 0.002);
         float delta_rel = abs(raw_l - sigma_luma(clamped_hist)) * rcp(cur_l_norm);
-        float var_alpha = max(alpha, ent_active ? 0.25 : mix(0.25, 0.06, penumbra_soft));
+        float var_alpha = max(alpha, ent_active ? 0.25 : mix(0.25, 0.06, mc_soft));
         float temp_var_rel = mix(
             hist_sigma_rel * hist_sigma_rel,
             min(delta_rel * delta_rel, 2.25),
@@ -1302,7 +1317,8 @@ void main() {
         true,
         cur_ent_zone,
         fol_hint,
-        nb_all_static_clear
+        nb_all_static_clear,
+        cur_many_cluster
     );
 }
 

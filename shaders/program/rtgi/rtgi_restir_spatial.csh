@@ -272,6 +272,78 @@ void main() {
             di_fast_insert_key(keys, key_p, key_cnt, many, ck, npdf, self_lit && !two_sided);
         }
 
+        // Wide antipodal energy-only rings for 5+ emitter clusters (skipped on 1-2 light rooms).
+        if (self_lit && !two_sided && (many || key_cnt >= 3)) {
+            float wide_chord = min(6.0, 0.25 + 18.0 * footprint / grazing);
+            float ang3 = fract(f_idx * 0.61803399 + 0.125) * half_pi;
+            float rad3 = 8.5 + 3.0 * fract(f_idx * 0.24512233);
+            ivec2 r3_a = ivec2(round(vec2(cos(ang3), sin(ang3)) * rad3));
+            ivec2 r3_b = ivec2(-r3_a.y, r3_a.x);
+
+            float ang4 = fract(f_idx * 0.61803399 + 0.375) * half_pi;
+            float rad4 = 11.8 + 3.2 * fract(f_idx * 0.56984029);
+            ivec2 r4_a = ivec2(round(vec2(cos(ang4), sin(ang4)) * rad4));
+            ivec2 r4_b = ivec2(-r4_a.y, r4_a.x);
+
+            float ang5 = fract(f_idx * 0.61803399 + 0.625) * half_pi;
+            float rad5 = 15.2 + 3.5 * fract(f_idx * 0.81917251);
+            ivec2 r5_a = ivec2(round(vec2(cos(ang5), sin(ang5)) * rad5));
+            ivec2 r5_b = ivec2(-r5_a.y, r5_a.x);
+
+            int w_taps = 12 + int(frameCounter < -1);
+            for (int wi = 0; wi < w_taps; ++wi) {
+                int wr = wi >> 2;
+                int wd = wi & 3;
+                ivec2 off;
+                if (wr == 0) {
+                    off = (wd == 0) ? r3_a : ((wd == 1) ? -r3_a : ((wd == 2) ? r3_b : -r3_b));
+                } else if (wr == 1) {
+                    off = (wd == 0) ? r4_a : ((wd == 1) ? -r4_a : ((wd == 2) ? r4_b : -r4_b));
+                } else {
+                    off = (wd == 0) ? r5_a : ((wd == 1) ? -r5_a : ((wd == 2) ? r5_b : -r5_b));
+                }
+                ivec2 tap = texel + off;
+                if (!rtgi_in_bounds(tap, gi_active)) {
+                    continue;
+                }
+                uint n_idx = uint(tap.y) * uint(target_res.x) + uint(tap.x);
+                uvec4 n_res = di_reservoirs[src_off + n_idx];
+                if ((n_res.x >> 31u) == 0u) {
+                    continue;
+                }
+                uint n_cnt = (n_res.y >> 20u) & 2047u;
+                if (n_cnt < 8u) {
+                    continue;
+                }
+                uvec4 n_guide = load_guide_fast(tap, even);
+                float n_d = uintBitsToFloat(n_guide.y);
+                if (!rtgi_guide_matches(n_guide, material) || !(n_d > 0.0)) {
+                    continue;
+                }
+                vec3 n_wn = rtgi_guide_normal(n_guide);
+                if (dot(world_normal, n_wn) < 0.90) {
+                    continue;
+                }
+                vec2 n_px = vec2(n_guide.x & 65535u, n_guide.x >> 16u);
+                vec3 n_view = vec3((n_px * ndc_scale + ndc_base) * inv_proj, -1.0) * n_d;
+                vec3 n_vn = mat3(gbufferModelView) * n_wn;
+                float gw = rtgi_geometry_weight(n_view - center_view, view_normal, n_vn, footprint, wide_chord);
+                if (gw <= 0.25) {
+                    continue;
+                }
+                float npdf = uintBitsToFloat(n_res.w);
+                float nl = uintBitsToFloat(n_res.z) * npdf;
+                if (rtgi_finite(vec4(nl, 0.0, 0.0, 0.0)) && nl > 0.0) {
+                    if (y_cnt >= 2.0) {
+                        nl = min(nl, 2.0 * (y_sum * rcp(y_cnt)));
+                    }
+                    float rw = (wr == 0) ? 0.55 : ((wr == 1) ? 0.45 : 0.35);
+                    y_sum += rw * nl;
+                    y_cnt += rw;
+                }
+            }
+        }
+
         // Disocclusion-only wide coplanar rescue (self_cnt < 8u, i.e. freshly
         // revealed screen edges on sharp camera turns; 0% of converged pixels):
         // reaches 12-20 half-res pixels across 2-3 workgroups & back into the

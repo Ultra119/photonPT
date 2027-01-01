@@ -57,6 +57,7 @@ void main() {
     float hist_sigma_rel, hist_age, hist_penumbra;
     bool hist_valid, hist_ent_zone;
     bl_unpack_stats(hist_s1.x, hist_sigma_rel, hist_age, hist_penumbra, hist_valid, hist_ent_zone);
+    bool hist_many_cluster = ((hist_s1.x >> 28u) & 1u) != 0u;
 
     // Always clear prev_bank output on invalid/sky/hand pixels so raw uint32
     // history stats bits are never read as fp16 radiance (e.g. translucent/water
@@ -106,8 +107,8 @@ void main() {
 #if BLOCKLIGHT_FILTER_PASS == 1
     float center_sigma_rel = hist_sigma_rel;
     float base_sig_thresh = mix(0.03, 0.08, smoothstep(6.0, 14.0, hist_age));
-    bool pen_can_skip = (hist_penumbra <= 1e-3)
-        || (hist_age >= 8.0 && (center_sigma_rel < 0.025 || center_sigma_abs < 0.0005));
+    bool pen_can_skip = (hist_penumbra <= 1e-3 && !hist_many_cluster)
+        || (hist_age >= 8.0 && (center_sigma_rel < 0.020 || center_sigma_abs < 0.0005));
     if (pen_can_skip && hist_age >= 5.0
         && (center_sigma_rel < base_sig_thresh || center_sigma_abs < 0.001)) {
         bl_store_spatial_a(texel, full_size, prev_bank, center_rad, center_sigma_abs);
@@ -116,9 +117,9 @@ void main() {
 #else
     float center_sigma_rel = center_sigma_abs * rcp(scale_y_init);
     float base_sig_thresh = max(mix(0.03, 0.08, smoothstep(6.0, 14.0, hist_age)), 0.05);
-    float flat_sig_thresh = (hist_penumbra <= 1e-3 && hist_age >= 8.0) ? 0.12 : base_sig_thresh;
-    bool pen_can_skip = (hist_penumbra <= 1e-3)
-        || (hist_age >= 8.0 && (center_sigma_rel < 0.025 || center_sigma_abs < 0.0005));
+    float flat_sig_thresh = (hist_penumbra <= 1e-3 && !hist_many_cluster && hist_age >= 8.0) ? 0.12 : base_sig_thresh;
+    bool pen_can_skip = (hist_penumbra <= 1e-3 && !hist_many_cluster)
+        || (hist_age >= 8.0 && (center_sigma_rel < 0.020 || center_sigma_abs < 0.0005));
     if (pen_can_skip && hist_age >= 5.0
         && (center_sigma_rel < flat_sig_thresh || center_sigma_abs < 0.001)) {
         bl_store_output_raw(texel, full_size, prev_bank, uvec2(raw_a.x, raw_a.y & 0xFFFFu));
@@ -138,12 +139,14 @@ void main() {
 
     float sig_thresh = base_sig_thresh;
 #if BLOCKLIGHT_FILTER_PASS == 2
-    sig_thresh = (penumbra_px < 0.85 && hist_age >= 8.0) ? 0.12 : base_sig_thresh;
+    sig_thresh = (penumbra_px < 0.85 && !hist_many_cluster && hist_age >= 8.0) ? 0.12 : base_sig_thresh;
 #endif
     bool pen_needs_filter = penumbra_px >= 0.85
         && (hist_age < 8.0 || (center_sigma_rel >= 0.025 && center_sigma_abs >= 0.0005));
+    bool cluster_needs_filter = hist_many_cluster && penumbra_px < 0.85
+        && (center_sigma_rel >= 0.020 && center_sigma_abs >= 0.001);
     bool needs_filter = center_z > 0.0
-        && ((center_sigma_rel >= sig_thresh && center_sigma_abs >= 0.001) || pen_needs_filter || hist_age < 5.0);
+        && ((center_sigma_rel >= sig_thresh && center_sigma_abs >= 0.001) || pen_needs_filter || cluster_needs_filter || hist_age < 5.0);
 
     if (!needs_filter) {
 #if BLOCKLIGHT_FILTER_PASS == 1
@@ -181,10 +184,18 @@ void main() {
     const float phi_luma = 2.4;
 #endif
 
-    bool flat_cross_only = (penumbra_px < 0.85 && hist_age >= 6.0);
+    bool flat_cross_only = (penumbra_px < 0.85 && !cluster_needs_filter && hist_age >= 6.0);
     vec2 axis_major = vec2(1.0, 0.0);
     vec2 axis_minor = vec2(0.0, 1.0);
-    if (!flat_cross_only) {
+    if (cluster_needs_filter) {
+#if BLOCKLIGHT_FILTER_PASS == 1
+        axis_major = vec2(9.0, 0.0);
+        axis_minor = vec2(0.0, 9.0);
+#else
+        axis_major = vec2(4.5, 0.0);
+        axis_minor = vec2(0.0, 4.5);
+#endif
+    } else if (!flat_cross_only) {
         vec4 axes = sigma_project_tangent_ellipse(
             center_view,
             center_normal_view,
