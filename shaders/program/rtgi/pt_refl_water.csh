@@ -328,6 +328,7 @@ void main() {
             light_dir,
             skylight,
             texel_p,
+            is_water_surf && isEyeInWater == 0,
             pt_hit_dist
         );
         pt_hit_surface = pt_hit_dist < (pt_refl_sky_distance - 1.0);

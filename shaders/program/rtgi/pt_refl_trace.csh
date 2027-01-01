@@ -277,7 +277,7 @@ void main() {
     vec3 final_rad = pt_refl_trace(
         origin_voxel, ray_dir, pt_refl_ray_distance,
         unpackUnorm4x8(packed_nr).z,
-        light_dir, unpackHalf2x16(gw_sl_p).y, texel_p, final_hit_dist
+        light_dir, unpackHalf2x16(gw_sl_p).y, texel_p, false, final_hit_dist
     );
 
     final_rad *= unpackHalf2x16(gw_sl_p).x;

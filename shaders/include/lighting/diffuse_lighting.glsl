@@ -157,21 +157,18 @@ vec3 rtgi_fallback_radiance(vec2 light_levels) {
 
 #ifdef DIFFUSE_USE_RTGI
 #ifdef RTGI_WORLD_CACHE
-vec3 sample_hand_world_cache(vec3 flat_normal, vec3 fallback) {
+vec3 sample_hand_world_cache(vec3 flat_normal, float skylight, vec3 fallback) {
     bool has_split = cameraPositionInt != ivec3(0) || cameraPositionFract != vec3(0.0);
     ivec3 cam_cell = has_split ? cameraPositionInt : ivec3(floor(cameraPosition));
-    vec3 cam_fwd = -gbufferModelViewInverse[2].xyz;
-    vec2 fwd_h = cam_fwd.xz;
-    float fwd_len = length(fwd_h);
-    ivec3 fwd_step = fwd_len > 1e-4
-        ? ivec3(int(round(fwd_h.x / fwd_len)), 0, int(round(fwd_h.y / fwd_len)))
-        : ivec3(0, 0, -1);
-
-    // Probe surrounding floor, forward floor, and adjacent wall faces around
-    // the camera so held items inherit colored emitters and indoor shading.
-    // Anti-unrolled loop keeps world_cache_query_with_age at one call site.
+    // World-axis-symmetric 12-probe grid around cam_cell (rotation-invariant):
+    //   0..1  : floor beneath player (+Y)
+    //   2..5  : 4 cardinal floor neighbors (+Y)
+    //   6..9  : 4 eye-level adjacent walls (+/-X, +/-Z inward)
+    //   10..11: overhead ceiling (-Y)
     vec3 rad_sum = vec3(0.0);
     float w_sum = 0.0;
+    float geom_w_sum = 0.0;
+    float sky_aniso = smoothstep(0.10, 0.80, skylight);
     int n_probes = 12 + int(frameCounter < -1);
     for (int i = 0; i < n_probes; ++i) {
         ivec3 probe_offset;
@@ -181,35 +178,50 @@ vec3 sample_hand_world_cache(vec3 flat_normal, vec3 fallback) {
             probe_offset = ivec3(0, i - 2, 0);
             probe_normal = vec3(0.0, 1.0, 0.0);
             dist_w = 1.0;
-        } else if (i < 10) {
-            int sub = i - 2;
-            int y_off = (sub >> 2) - 1;
-            int dir_idx = sub & 3;
-            int s = (dir_idx & 1) == 0 ? 1 : -1;
-            bool is_x = (dir_idx & 2) == 0;
-            probe_offset = is_x ? ivec3(s, y_off, 0) : ivec3(0, y_off, s);
-            probe_normal = is_x ? vec3(-float(s), 0.0, 0.0) : vec3(0.0, 0.0, -float(s));
-            dist_w = 0.8;
-        } else {
-            int step_i = i - 9;
-            probe_offset = fwd_step * step_i + ivec3(0, -2, 0);
+        } else if (i < 6) {
+            int d = i - 2;
+            int s = (d & 1) == 0 ? 1 : -1;
+            bool is_x = (d & 2) == 0;
+            probe_offset = is_x ? ivec3(s, -2, 0) : ivec3(0, -2, s);
             probe_normal = vec3(0.0, 1.0, 0.0);
-            dist_w = 0.9 / float(step_i);
+            dist_w = 0.55;
+        } else if (i < 10) {
+            int d = i - 6;
+            int s = (d & 1) == 0 ? 1 : -1;
+            bool is_x = (d & 2) == 0;
+            probe_offset = is_x ? ivec3(s, 0, 0) : ivec3(0, 0, s);
+            probe_normal = is_x ? vec3(-float(s), 0.0, 0.0) : vec3(0.0, 0.0, -float(s));
+            dist_w = 0.75;
+        } else {
+            probe_offset = ivec3(0, i - 9, 0);
+            probe_normal = vec3(0.0, -1.0, 0.0);
+            dist_w = 0.75;
         }
         vec3 rad;
         float age;
         if (world_cache_query_with_age(cam_cell + probe_offset, probe_normal, rad, age)) {
-            float align = 0.45 + 0.55 * max0(dot(flat_normal, probe_normal));
-            float w = align * dist_w * min(age * 0.25, 1.0);
-            rad_sum += w * rad;
+            float age_w = min(age * 0.25, 1.0);
+            float nd = dot(flat_normal, probe_normal);
+            float align = 0.45 + 0.55 * max0(nd);
+            // Outdoors, upward +Y floor probes carry full zenith sky irradiance;
+            // smoothly preserve hemisphere contrast on vertical/underside faces
+            // while keeping indoor colored emitters isotropic.
+            float hemi_scale = (probe_normal.y > 0.5)
+                ? mix(1.0, 0.65 + 0.35 * clamp(nd, -1.0, 1.0), sky_aniso)
+                : 1.0;
+            float w = align * dist_w * age_w;
+            rad_sum += (w * hemi_scale) * rad;
             w_sum += w;
+            geom_w_sum += dist_w * age_w;
         }
     }
     if (w_sum <= 1e-4) {
         return fallback;
     }
     vec3 cached = rad_sum / w_sum;
-    float conf = clamp01(w_sum * 0.75);
+    // Normal-independent confidence so all faces of a held block blend evenly
+    // with zero angle-dependent jumps across yaw/pitch rotation.
+    float conf = clamp01(geom_w_sum * 0.55);
     return mix(fallback, cached, conf);
 }
 #endif
@@ -246,7 +258,7 @@ vec3 sample_rtgi_diffuse(
     vec3 fallback = rtgi_fallback_radiance(light_levels, flat_normal, cloud_shadows, sun_visibility);
     if (kind == rtgi_hand) {
 #ifdef RTGI_WORLD_CACHE
-        return sample_hand_world_cache(flat_normal, fallback);
+        return sample_hand_world_cache(flat_normal, light_levels.y, fallback);
 #else
         return fallback;
 #endif

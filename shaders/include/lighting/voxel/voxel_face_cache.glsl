@@ -318,10 +318,15 @@ void voxel_face_cache_deposit(
             if (prev != 0u && prev != key) {
                 continue;
             }
-            // Claimed empty slot.
+            // Claimed empty slot. Defer auto-AABB bit-31 shapes on opaque passes to deferred_a.
+#ifdef PROGRAM_GBUFFERS_WATER
+            uint init_shape = packed_shape;
+#else
+            uint init_shape = ((packed_shape & (1u << 31u)) != 0u) ? 0u : packed_shape;
+#endif
             voxel_face_slots[idx].w0.y = voxel_face_pack_coord_face(world_cell, face);
             voxel_face_slots[idx].w0.z = packed_voxel;
-            voxel_face_slots[idx].w0.w = packed_shape;
+            voxel_face_slots[idx].w0.w = init_shape;
             voxel_face_slots[idx].w1 = uvec4(min_p, ext_p, meta, desired_state);
             return;
         }
@@ -330,7 +335,7 @@ void voxel_face_cache_deposit(
         uint cur_state = voxel_face_slots[idx].w1.w;
         uint prev_voxel = voxel_face_slots[idx].w0.z;
         bool same_geom = prev_voxel == packed_voxel
-            && (packed_shape == 0u || voxel_face_slots[idx].w0.w == packed_shape);
+            && (packed_shape == 0u || voxel_face_slots[idx].w0.w != 0u);
         if (same_geom && cur_state >= desired_state) {
             return;
         }
@@ -340,11 +345,13 @@ void voxel_face_cache_deposit(
         }
 
         // Update geometry; guard atlas UV writes with atomicMax on quad rank.
+        // Keep converged w0.w intact (deferred_a owns syncing voxel_shape_img).
         voxel_face_slots[idx].w0.y = voxel_face_pack_coord_face(world_cell, face);
         if (packed_voxel > prev_voxel) {
             voxel_face_slots[idx].w0.z = packed_voxel;
         }
-        if (packed_shape != 0u) {
+        if (packed_shape != 0u && voxel_face_slots[idx].w0.w == 0u
+            && ((packed_shape & (1u << 31u)) == 0u)) {
             voxel_face_slots[idx].w0.w = packed_shape;
         }
         uint prev_state = atomicMax(voxel_face_slots[idx].w1.w, desired_state);

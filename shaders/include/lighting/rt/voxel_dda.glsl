@@ -19,6 +19,7 @@ const int voxel_ray_path = 0;
 const int voxel_ray_visibility = 1;
 const int voxel_ray_ao = 2;
 const int voxel_ray_specular = 3;
+const int voxel_ray_specular_water = 4;
 
 // All ray distances are in blocks along a unit direction in voxel space.
 struct VoxelRay {
@@ -282,6 +283,9 @@ bool voxel_prefetch_empty(uint payload, int mode) {
     if (payload == 0u) {
         return true;
     }
+    if (mode == voxel_ray_specular_water) {
+        return voxel_block_id(payload) == 1u;
+    }
     if (mode == voxel_ray_specular) {
         return false;
     }
@@ -381,7 +385,8 @@ VoxelHit trace_voxel_segment(
 
     // A segment crosses at most ceil(length * |direction|_1) + 3 grid
     // planes, including the initial fractional cell on each axis.
-    int max_steps = (mode == voxel_ray_specular)
+    bool is_spec_mode = (mode >= voxel_ray_specular);
+    int max_steps = is_spec_mode
         ? min(RT_CLIPMAP_SIZE + 16, 224)
         : voxel_dda_max_steps;
     int budget = min(max_steps,
@@ -532,18 +537,19 @@ VoxelHit trace_voxel_segment(
         if (cell_end > t) {
             if (payload != 0u) {
                 uint block_id = voxel_block_id(payload);
-                bool empty = (mode == voxel_ray_specular)
+                bool empty = is_spec_mode
                     ? (block_id == 0u || block_id == 63u
+                        || (block_id == 1u && mode == voxel_ray_specular_water)
                         || ((block_id == 1u
                             || (80u <= block_id && block_id <= 96u)
                             || block_id == 99u) && step == 0))
                     : voxel_empty_for_transport(block_id);
                 if (!empty) {
-                    bool glass = (81u <= block_id && block_id <= 96u) && mode != voxel_ray_specular;
-                    bool leaf = block_id == 5u && mode != voxel_ray_ao && mode != voxel_ray_specular
+                    bool glass = (81u <= block_id && block_id <= 96u) && !is_spec_mode;
+                    bool leaf = block_id == 5u && mode != voxel_ray_ao && !is_spec_mode
                         && max_of(vec3(tr)) > 0.20;
                     bool porous = (block_id == 31u || block_id == 126u)
-                        && mode != voxel_ray_ao && mode != voxel_ray_specular
+                        && mode != voxel_ray_ao && !is_spec_mode
                         && max_of(vec3(tr)) > 0.15;
                     if (glass) {
                         if (mode != voxel_ray_ao) {
@@ -588,7 +594,7 @@ VoxelHit trace_voxel_segment(
                             : emitter_box_is_full_cube(voxel_emitter_box_from_payload(payload)))) {
                         uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
                         bool thin = voxel_thin_plant_emitter(block_id);
-                        if (thin && mode != voxel_ray_ao && mode != voxel_ray_specular) {
+                        if (thin && mode != voxel_ray_ao && !is_spec_mode) {
                             if (mode == voxel_ray_path) {
                                 vec3 tr_work = max0(vec3(tr) * rec709_to_rec2020);
                                 em += f16vec3(min(tr_work * get_voxel_emission(payload), vec3(65000.0)));
@@ -598,10 +604,25 @@ VoxelHit trace_voxel_segment(
                             if (hit_nd.w >= 0.0) {
                                 float hit_distance = hit_nd.w;
                                 vec3 normal = hit_nd.xyz;
-                                // Lacy wall decals (glow lichen) are pass-through on their
-                                // buried back face and zero-thickness side edges.
+                                // Skip phantom 14/16 vertical walls on 1-block spilled/flowing
+                                // water sheets and internal water-to-water grid boundaries
+                                // (preserve tall waterfalls where water continues above), and
+                                // pass through buried glow-lichen decal faces/edges.
                                 bool pass_buried_decal = false;
-                                if (block_id == 34u && normal != vec3(0.0)) {
+                                if (block_id == 1u && abs(normal.y) < 0.5) {
+                                    ivec3 above = cell + ivec3(0, 1, 0);
+                                    bool above_water = is_inside_voxel_grid(above)
+                                        && voxel_block_id(texelFetch(voxel_grid, above, 0).r) == 1u;
+                                    if (!above_water) {
+                                        pass_buried_decal = true;
+                                    } else {
+                                        ivec3 prev_nb = cell + ivec3(round(normal));
+                                        if (is_inside_voxel_grid(prev_nb)
+                                            && voxel_block_id(texelFetch(voxel_grid, prev_nb, 0).r) == 1u) {
+                                            pass_buried_decal = true;
+                                        }
+                                    }
+                                } else if (block_id == 34u && normal != vec3(0.0)) {
                                     int h_axis = abs(normal.x) > 0.5 ? 0 : (abs(normal.y) > 0.5 ? 1 : 2);
                                     ivec3 h_nb = cell;
                                     h_nb[h_axis] += normal[h_axis] > 0.0 ? 1 : -1;
@@ -616,7 +637,7 @@ VoxelHit trace_voxel_segment(
                                     // Receivers can start inside a coarse 1x1x1 voxel AABB (e.g.
                                     // lava/cauldrons, waving leaves, dirt path, farmland, or roundoff).
                                     if (block_id == 39u || block_id == voxel_lava_cauldron_id) {
-                                        if (mode == voxel_ray_path || mode == voxel_ray_specular) {
+                                        if (mode == voxel_ray_path || is_spec_mode) {
                                             if (ray.direction.y < 0.0) {
                                                 float lava_drop = min(max(ray.origin.y - float(cell.y), 1e-4), 0.01);
                                                 float t_lava = lava_drop / (-ray.direction.y);

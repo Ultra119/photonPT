@@ -605,14 +605,22 @@ void main() {
                     0.35
                 );
 #endif
-                vec3 sun_ray = sample_sun_cone(light_dir, eff_sun_tan, stbn_rgb.rg);
+                bool is_hand_px = (surf_state & 2u) != 0u;
+                vec3 sun_ray = is_hand_px
+                    ? light_dir
+                    : sample_sun_cone(light_dir, eff_sun_tan, stbn_rgb.rg);
 
                 vec3 vox_trans = vec3(1.0);
                 float vox_hit_dist = rt_primary_max_distance;
                 bool vox_hit_opaque = false;
                 if (NoL_flat > 1e-3 && (surf_state & 4u) == 0u) {
-                    vec3 vox_origin = scene_to_voxel_space(position_scene)
-                        + (((surf_state & 8u) != 0u) ? light_dir * 0.02 : flat_normal * voxel_receiver_bias);
+                    // Anchor held-item sun shadows at the eye (not the orbiting
+                    // 0.65m hand mesh) so turning yaw never snaps a face across
+                    // nearby shadow edges or the player's own 3rd-person body.
+                    vec3 vox_origin = is_hand_px
+                        ? scene_to_voxel_space(gbufferModelViewInverse[3].xyz + light_dir * 0.08)
+                        : (scene_to_voxel_space(position_scene)
+                            + (((surf_state & 8u) != 0u) ? light_dir * 0.02 : flat_normal * voxel_receiver_bias));
                     trace_sun_voxel_cone(
                         voxel_sampler,
                         vox_origin,
@@ -636,12 +644,20 @@ void main() {
                     vec2 sss_stbn = ((surf_state & 16u) != 0u)
                         ? sample_stbn(texel, frameCounter).rg
                         : vec2(0.0);
+                    // For held items, nudge residual shadowtex1 origin 0.55m sunward
+                    // from the eye to clear the player's own shadowPlayer head/torso
+                    // while preserving overhead trees, clouds, and overhangs.
+                    vec3 res_scene_pos = is_hand_px
+                        ? (gbufferModelViewInverse[3].xyz + light_dir * 0.55)
+                        : position_scene;
+                    vec3 res_normal = is_hand_px ? light_dir : fn_post;
+                    float res_NoL = is_hand_px ? 1.0 : NoL_post;
                     vec3 residual = evaluate_pt_shadow_residual(
-                        position_scene,
-                        fn_post,
+                        res_scene_pos,
+                        res_normal,
                         sun_ray,
                         eff_sun_tan,
-                        NoL_post,
+                        res_NoL,
                         (surf_state & 16u) != 0u,
                         receiver_exact,
                         vox_has_glass,
