@@ -413,16 +413,17 @@ void main() {
         preset_ap_max = 1.8;
     }
 
-    // Calibration matched to midday radiance (~0.25)
+    // Calibration matched to midday luminance (~0.61 -> exposure ~0.245),
+    // preserving the night/cave AUTO_EXPOSURE_MIN floor.
     const float K = 12.5;
     const float iso_base = 100.0;
-    const float scene_radiance_scale = 2.38;
+    const float scene_radiance_scale = 1.50;
     float base_calibration = scene_radiance_scale * K / iso_base / 1.2;
     float calibration = exp2(float(AUTO_EXPOSURE_BIAS)) * base_calibration;
 
 #if defined WORLD_OVERWORLD
-    const float ref_exposure = 0.25;
-    const float ev_ref = 11.5; // Calibrated to Photon midday exposure (~0.25)
+    const float ref_exposure = 0.22;
+    const float ev_ref = 11.6; // Calibrated to Photon midday exposure (~0.24)
 #else
     const float ref_exposure = 1.0;
     const float ev_ref = 9.5;
@@ -535,7 +536,7 @@ void main() {
     // Auto-Exposure (Gameplay Histogram/Simple, or Movie Program Auto / Av)
     float full_exposure = calibration / max(luminance, 1e-5);
     target_exposure = clamp(
-        ref_exposure * pow(max(full_exposure / ref_exposure, 1e-6), 0.65),
+        ref_exposure * pow(max(full_exposure / ref_exposure, 1e-6), 0.72),
         get_exposure_from_ev_100(float(AUTO_EXPOSURE_MAX)),
         get_exposure_from_ev_100(float(AUTO_EXPOSURE_MIN))
     );
