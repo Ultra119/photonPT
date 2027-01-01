@@ -29,6 +29,7 @@ uniform int isEyeInWater;
 #endif
 
 #include "/include/post_processing/aces/utility.glsl"
+#include "/include/sky/projection.glsl"
 #include "/include/utility/color.glsl"
 
 void main() {
@@ -50,8 +51,8 @@ void main() {
         * (1.0 - clamp01(biome_cave))
         * float(isEyeInWater == 0);
     if (adapt_strength > 1e-4) {
-        vec3 sun_lum = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
-        vec3 sky_lum = texelFetch(colortex4, ivec2(191, 2), 0).rgb;
+        vec3 sun_lum = texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb;
+        vec3 sky_lum = texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb;
         sun_lum = (any(isnan(sun_lum)) || any(isinf(sun_lum))) ? vec3(0.0) : max0(sun_lum);
         sky_lum = (any(isnan(sky_lum)) || any(isinf(sky_lum))) ? vec3(0.0) : max0(sky_lum);
 

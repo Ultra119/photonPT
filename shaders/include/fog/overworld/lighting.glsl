@@ -6,8 +6,9 @@
 // reflection map. Sampling that map here would feed fog back into its lighting.
 vec3 air_fog_ambient_color();
 #else
+#include "/include/sky/projection.glsl"
 vec3 air_fog_ambient_color() {
-    return texelFetch(colortex4, ivec2(191, 101), 0).rgb;
+    return texelFetch(colortex4, ivec2(sky_meta_x, 101), 0).rgb;
 }
 #endif
 

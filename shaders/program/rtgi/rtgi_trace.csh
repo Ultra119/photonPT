@@ -239,7 +239,7 @@ void main() {
     uint seed = lowbias32(pixel_key) ^ lowbias32(uint(frameCounter) + 0xc2b2ae35u);
 
     // Direct sun/moon color encoded in colortex4 column 191
-    vec3 direct_light_col = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
+    vec3 direct_light_col = texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb;
     direct_light_col = rtgi_finite(vec4(direct_light_col, 0.0)) ? max0(direct_light_col) : vec3(0.0);
 
     // Both techniques evaluate their PDFs at this exact biased point.

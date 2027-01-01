@@ -89,6 +89,9 @@ void main() {
         } else if (material_mask == 80u) {
             // Clear glass: 100% white transmittance
             out_color = 0.25 * vec3(1.0);
+        } else if (material_mask == 99u) {
+            // Tinted glass blocks direct sunlight in shadowcolor0 (0.002 * 4 = 0.8% floor)
+            out_color = vec3(0.002);
         } else {
             out_color = mix(vec3(1.0), base_color.rgb * tint, base_color.a);
             out_color = 0.25 * srgb_eotf_inv(out_color) * rec709_to_rec2020;

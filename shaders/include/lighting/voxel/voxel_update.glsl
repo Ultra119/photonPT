@@ -56,12 +56,12 @@ uint get_voxel_fixed_shape(uint block_id, out bool is_fixed_shape) {
     if (block_id == 110u) return VOXEL_SHAPE_STAIRS_T_W;
     if (block_id == 112u) return VOXEL_SHAPE_SLAB_BOTTOM;
     if (block_id == 113u) return VOXEL_SHAPE_SLAB_TOP;
-    // Full 1x1x1 cube block classes in block.properties: skip
-    // per-vertex voxel_shape_img atomics and execute once per quad.
-    if (block_id == 5u || block_id == 6u || block_id == 7u || block_id == 8u
+    // Full 1x1x1 cube block classes in block.properties (plus water 1u whose
+    // 14/16 height is handled in voxel_dda.glsl): skip per-vertex atomics.
+    if (block_id == 1u || block_id == 5u || block_id == 6u || block_id == 7u || block_id == 8u
         || block_id == 11u || block_id == 12u || block_id == 13u || block_id == 17u
         || (block_id >= 19u && block_id <= 27u)
-        || block_id == 29u || block_id == 103u) {
+        || block_id == 29u || block_id == 99u || block_id == 103u) {
         return VOXEL_SHAPE_CUBE;
     }
     is_fixed_shape = false;
@@ -69,11 +69,10 @@ uint get_voxel_fixed_shape(uint block_id, out bool is_fixed_shape) {
 }
 
 bool should_voxelize(uint block_id) {
-    // Only skip air/water/end-portal/clear-glass; non-solid plants/decor
-    // (2u..4u, 14u, 15u, 58u, 102u, 127u) are voxelized with sub-voxel AABBs
-    // for PT reflections while voxel_empty_for_transport() keeps RTGI/AO/shadows
-    // unchanged.
-    bool is_transparent_block = (block_id == 0u || block_id == 1u || block_id == 63u || block_id == 80u);
+    // Only skip air and end-portal; water (1u) and clear glass (80u) are
+    // voxelized for specular reflections while voxel_empty_for_transport()
+    // keeps RTGI/AO/shadows unchanged.
+    bool is_transparent_block = (block_id == 0u || block_id == 63u);
     return !is_transparent_block && is_voxel_terrain_stage();
 }
 
@@ -392,7 +391,7 @@ void update_rt_voxel_grid(
         return;
     }
 
-    bool is_translucent = (block_id == 5u || block_id == 14u || block_id == 15u
+    bool is_translucent = (block_id == 1u || block_id == 5u || block_id == 14u || block_id == 15u
         || block_id == 2u || block_id == 3u || block_id == 4u
         || block_id == 31u || block_id == 126u
         || (80u <= block_id && block_id <= 96u));
@@ -453,7 +452,10 @@ void update_rt_voxel_grid(
     }
 
 #ifdef VOXEL_FACE_CACHE_ACTIVE
+    // Water (1u) and clear glass (80u) use analytical Fresnel/absorption in
+    // PT reflections and do not need block_atlas face-cache slots.
     if ((gl_VertexID & 3) == 0 && voxel_for_face != 0u
+        && block_id != 1u && block_id != 80u
 #ifdef PROGRAM_SHADOW
         && (((cell.x + cell.y + cell.z + frameCounter) & 3) == 0)
 #endif

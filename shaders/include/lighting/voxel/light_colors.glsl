@@ -57,13 +57,16 @@ vec3 voxel_light_color_norm(uint idx) {
 
 // Stained glass tint (Rec.709) for index 0..15 (block IDs 81..96).
 // Each RGB channel is an exact tenth (0..10), packed 2 entries per uint (4 bits/channel).
+// Calibrated to vanilla dye chromaticities so multi-layer subtractive stacks
+// (e.g. yellow+blue->green, yellow+cyan->green, cyan+magenta->blue, red+green->dark)
+// behave physically under exact linear Rec.709 Beer-Lambert multiplication.
 vec3 voxel_tint_color(uint idx) {
     uint pair = idx >> 1u;
     uint w0 = (pair < 2u)
-        ? ((pair == 0u) ? 0x015A011Au : 0x007701AAu)
-        : ((pair == 2u) ? 0x05A501A1u : 0x0A550A11u);
+        ? ((pair == 0u) ? 0x015A011Au : 0x013601AAu)
+        : ((pair == 2u) ? 0x01A501A1u : 0x0A730A21u);
     uint w1 = (pair < 6u)
-        ? ((pair == 4u) ? 0x0A170AA1u : 0x0A5A0A1Au)
+        ? ((pair == 4u) ? 0x0A170AA1u : 0x074A0A1Au)
         : ((pair == 6u) ? 0x09990111u : 0x07770333u);
     uint w = (pair < 4u) ? w0 : w1;
     uint p = w >> ((idx & 1u) * 16u);

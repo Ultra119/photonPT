@@ -19,6 +19,9 @@ flat out vec3 light_color;
 #if defined WORLD_OVERWORLD
 flat out vec3 sun_color;
 flat out vec3 moon_color;
+flat out vec3 cloud_sky_zenith;
+flat out vec3 cloud_sky_fwd;
+flat out vec3 cloud_sky_back;
 
 // Keep sky-map varyings compact. The sky and ambient colours are identical.
 flat out mat2x4 aurora_data;
@@ -116,6 +119,16 @@ vec3 get_ambient_color(float overcast) {
         moon_dir
     );
 
+    atmosphere_cloud_sky_lobes(
+        clear_sun_color,
+        sun_dir,
+        clear_moon_color,
+        moon_dir,
+        cloud_sky_zenith,
+        cloud_sky_fwd,
+        cloud_sky_back
+    );
+
     float cloud_light_scale = get_overcast_cloud_light_scale(overcast);
     sun_color = clear_sun_color * cloud_light_scale;
     moon_color = clear_moon_color * cloud_light_scale;
@@ -145,10 +158,15 @@ void main() {
         vec4(aurora_colors[1], rainbow_amount)
     );
 
-    // Aurora clouds influence
+    // Aurora clouds influence (matches d1_clouds_setup.csh)
     vec3 aurora_lighting
         = mix(aurora_colors[0], aurora_colors[1], 0.25) * aurora_amount;
-    ambient_color += AURORA_CLOUD_LIGHTING * aurora_lighting;
+    vec3 aurora_sky = AURORA_CLOUD_LIGHTING * aurora_lighting;
+    ambient_color += aurora_sky;
+    vec3 aurora_rad = aurora_sky * rcp(tau);
+    cloud_sky_zenith += aurora_rad;
+    cloud_sky_fwd    += aurora_rad;
+    cloud_sky_back   += aurora_rad;
 #else
     light_color = get_light_color();
     ambient_color = get_ambient_color();

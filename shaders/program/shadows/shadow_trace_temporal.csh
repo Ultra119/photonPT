@@ -50,6 +50,7 @@ uniform vec3 view_light_dir;
 //   Includes
 // ------------
 
+#include "/include/sky/projection.glsl"
 #include "/include/utility/camera_motion.glsl"
 #include "/include/utility/encoding.glsl"
 #include "/include/utility/fast_math.glsl"
@@ -317,8 +318,16 @@ vec3 evaluate_pt_shadow_residual(
         }
 #ifdef SHADOW_COLOR
         else if (!voxel_has_glass && max_of(sc.rgb) > eps) {
-            // Stained-glass fallback for hits outside voxel tracing.
-            res *= mix(vec3(1.0), clamp01(sc.rgb * 4.0), color_caustics_weight);
+            // Stained-glass fallback for hits outside near-field voxel tracing.
+            float d_glass = max0(tap_screen.z - tap_d0) * depth_to_world;
+            bool near_voxel_resolved = is_receiver_exact_voxel
+                && d_glass < (rt_primary_max_distance - 2.0)
+                && is_inside_voxel_grid(ivec3(floor(
+                    scene_to_voxel_space(scene_pos + light_dir * d_glass)
+                )));
+            if (!near_voxel_resolved) {
+                res *= mix(vec3(1.0), clamp01(sc.rgb * 4.0), color_caustics_weight);
+            }
         }
 #endif
     }
@@ -669,7 +678,7 @@ void main() {
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
                 float cloud_edge = float((surf_state >> 8u) & 255u) * (1.0 / 255.0);
                 if (cloud_edge > 1e-3 && max_of(shadow_near) > eps) {
-                    vec3 sky_amb = max0(texelFetch(colortex4, ivec2(191, 2), 0).rgb);
+                    vec3 sky_amb = max0(texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb);
                     float sky_l = shadow_luma(sky_amb);
                     if (sky_l > 1e-4) {
                         vec3 sky_chr = clamp(sky_amb * rcp(sky_l), vec3(0.65), vec3(1.45));

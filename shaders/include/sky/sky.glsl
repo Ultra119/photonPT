@@ -169,13 +169,16 @@ vec3 draw_sky(
 
     // Sun, moon, stars
 
-#if defined PROGRAM_DEFERRED4
+#if defined PROGRAM_DEFERRED4 || defined PROGRAM_DEFERRED0
 #ifdef STARS
     sky += draw_stars(celestial_dir, galaxy_luminance);
 #endif
 
-    // Shader sun
+#if defined PROGRAM_DEFERRED4
+    // Shader sun (kept out of colortex4 to avoid double-counting GGX sun glints;
+    // 2nd-bounce reflections add an analytic sun disc in pt_reflections.glsl)
     sky += draw_sun(ray_dir);
+#endif
 
     // Shader moon
     vec4 moon = draw_moon(ray_dir);
@@ -343,11 +346,13 @@ vec3 draw_sky(vec3 ray_dir) {
     float mie_phase = cornette_shanks_phase(dot(ray_dir, sun_dir), 0.6);
     sky += 0.1 * (ambient_color + 0.5 * end_sun_color) * mie_phase;
 
+#if defined PROGRAM_DEFERRED4 || defined PROGRAM_DEFERRED0
 #if defined PROGRAM_DEFERRED4
     // Sun
 
 #ifdef END_SUN_EFFECT
     sky += draw_sun(ray_dir);
+#endif
 #endif
 
     // Stars

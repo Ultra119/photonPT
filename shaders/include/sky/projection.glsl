@@ -5,11 +5,16 @@
 #include "/include/utility/fast_math.glsl"
 
 // Sky map projection from https://sebh.github.io/publications/egsr2020.pdf
+// Single source of truth for colortex4 dimensions and metadata column
+// (must match size.buffer.colortex4 in shaders.properties).
 
-const ivec2 sky_map_res = ivec2(191, 108);
+const int sky_map_width  = 384;
+const int sky_map_height = 216;
+const ivec2 sky_map_res  = ivec2(sky_map_width - 1, sky_map_height);
+const int sky_meta_x     = sky_map_res.x;
 const vec2 sky_map_pixel_size = rcp(vec2(sky_map_res));
 
-// Reserved column (x = 191) row indices in colortex4:
+// Reserved column (x = sky_meta_x) row indices in colortex4:
 //   0: light_color, 1: ambient_color, 2: sky_sh_up (E_up/pi),
 //   4..6: sky_clock_row (stationarity/weather/deck), 8..10: L1 sky SH,
 //   101: air_fog_ambient_color.
@@ -109,13 +114,13 @@ vec2 project_sky(vec3 direction) {
     const float add = pad_amount * sky_map_pixel_size.x;
     coord.x = coord.x * mul + add;
 
-    coord.x *= 191.0 / 192.0;
+    coord.x *= float(sky_map_res.x) / float(sky_map_width);
 
     return coord;
 }
 
 vec3 unproject_sky(vec2 coord) {
-    coord.x *= 192.0 / 191.0;
+    coord.x *= float(sky_map_width) / float(sky_map_res.x);
 
     // Padding
     const float pad_amount = 2.0;

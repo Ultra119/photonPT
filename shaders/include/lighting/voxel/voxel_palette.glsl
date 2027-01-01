@@ -283,6 +283,14 @@ VoxelMaterial get_voxel_material(uint block_id, vec3 fallback_color, EmitterBox 
             mat.is_translucent = false;
             break;
 
+        // Tinted glass (block.10099): light-blocking dark amethyst glass
+        case 99u:
+            mat.albedo = vec3(0.06, 0.04, 0.08);
+            mat.roughness = 0.04;
+            mat.is_solid = true;
+            mat.is_translucent = false;
+            break;
+
         // Stained glass / tinted translucent (10081 - 10096)
         case 81u:
         case 82u:

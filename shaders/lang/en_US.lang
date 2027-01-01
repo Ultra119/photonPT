@@ -330,7 +330,7 @@ value.REFRACTION.REFRACTION_OFF        = Off
 value.REFRACTION.REFRACTION_ALL        = Everything
 value.REFRACTION.REFRACTION_WATER_ONLY = Water Only
 option.REFRACTION_INTENSITY            = Refraction Intensity
-option.REFRACTION_INTENSITY.comment    = Adjusts the intensity of refractions on water
+option.REFRACTION_INTENSITY.comment    = Adjusts the intensity of refractions on water, glass, ice, honey, slime, and portals
 
 suffix.POM_DEPTH                       = m
 suffix.POM_DISTANCE                    = m
@@ -580,6 +580,8 @@ option.MOTION_BLUR_INTENSITY           = Motion Blur Intensity
 option.MOTION_BLUR_INTENSITY.comment   = Adjusts the intensity of Motion Blur
 option.TAA                             = TAA
 option.TAA.comment                     = Temporal anti-aliasing. Massively improves image quality and noise levels, but can also introduce temporal artifacts like flickering and ghosting. Required by TAA Upscaling!
+option.TAA_STRENGTH                    = TAA Strength
+option.TAA_STRENGTH.comment            = Controls temporal smoothing strength. Higher values produce a more stable, smoother image with softer motion; lower values stay sharper with less temporal blending.
 option.FXAA                            = FXAA
 option.FXAA.comment                    = Softens edges. Works in conjunction with TAA, especially helping in motion. Very helpful with TAAU
 option.TAAU                            = TAA Upscaling

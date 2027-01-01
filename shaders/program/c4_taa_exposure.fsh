@@ -161,11 +161,13 @@ vec3 neighborhood_clipping(
     float distance_factor,
     float motion_pixels,
     float dof_reject,
+    bool is_sky_pixel,
     out bool history_clipped,
     out vec3 out_min_color,
     out vec3 out_max_color,
     out float pixel_outlier,
-    out float bright_pinpoint
+    out float bright_pinpoint,
+    out vec3 out_gaussian_rgb
 ) {
     vec3 min_color, max_color;
 
@@ -223,8 +225,13 @@ vec3 neighborhood_clipping(
 
     // Strictness parameter: wider AABB reduces sub-pixel ping-pong flicker on
     // foliage, distant edges, and water sparkles while still clipping ghosts.
+    float taa_s = clamp01(TAA_STRENGTH);
+    float taa_low = clamp01(1.0 - 2.0 * taa_s);
+    float taa_high = clamp01(2.0 * taa_s - 1.0);
     float static_gamma = mix(2.35, 2.75, linear_step(0.20, 1.0, distance_factor));
     float moving_gamma = mix(1.50, 1.90, linear_step(0.20, 1.0, distance_factor));
+    static_gamma *= mix(mix(1.0, 0.60, taa_low), 3.00, taa_high);
+    moving_gamma *= mix(mix(1.0, 0.60, taa_low), 3.00, taa_high);
     float gamma = mix(static_gamma, moving_gamma, smoothstep(0.05, 1.25, motion_pixels));
     // Tighten clamp on defocused bokeh and splats during motion or focus pulls.
     gamma = mix(gamma, 1.12, clamp01(dof_reject));
@@ -243,15 +250,29 @@ vec3 neighborhood_clipping(
         * smoothstep(1.05, 1.85, bright_z)
         * smoothstep(0.002, 0.012, e.x - min_color.x);
 
-    min_color = max(min_color, mu - gamma * sigma);
-    max_color = min(max_color, mu + gamma * sigma);
+    // At default/low strength, intersect variance AABB with the soft 3x3 min/max;
+    // above 0.50, allow the widened variance box to actually expand beyond the
+    // tight 3x3 min/max so stronger TAA retains much more temporal history.
+    vec3 var_min = mu - gamma * sigma;
+    vec3 var_max = mu + gamma * sigma;
+    vec3 tight_min = max(min_color, var_min);
+    vec3 tight_max = min(max_color, var_max);
+    min_color = mix(tight_min, min(min_color, var_min), taa_high);
+    max_color = mix(tight_max, max(max_color, var_max), taa_high);
 #endif
+
+    // 3x3 Gaussian (1-2-1) in Reinhard YCoCg from already-fetched taps (0 extra fetches)
+    vec3 gauss_ycocg = (4.0 * e + 2.0 * (b + d + f + h) + (a + c + g + i)) * (1.0 / 16.0);
+    out_gaussian_rgb = max0(ycocg_to_rgb(gauss_ycocg));
 
     // Perform AABB clipping in YCoCg space, which results in a tighter AABB
     // because luminance (Y) is separated from chrominance (CoCg) as its own
     // axis
-    history_color = rgb_to_ycocg(history_color);
-    history_color = clip_aabb(history_color, min_color, max_color, history_clipped);
+    vec3 raw_history = rgb_to_ycocg(history_color);
+    history_color = clip_aabb(raw_history, min_color, max_color, history_clipped);
+    if (taa_high > 1e-4 && !is_sky_pixel) {
+        history_color = mix(history_color, raw_history, 0.65 * taa_high * (1.0 - clamp01(dof_reject)));
+    }
     out_min_color = min_color;
     out_max_color = max_color;
 
@@ -325,7 +346,11 @@ void main() {
     }
 #endif
 
+    vec3 display_color = current_color;
     if (history.support > 0.0) {
+        float taa_s = clamp01(TAA_STRENGTH);
+        float taa_low = clamp01(1.0 - 2.0 * taa_s);
+        float taa_high = clamp01(2.0 * taa_s - 1.0);
         float distance_to_camera = receiver.kind == taa_sky ? far : length(receiver.view_pos);
         float distance_factor = 1.0 - exp2(-0.025 * distance_to_camera);
         float motion_pixels = length((uv - previous_uv) * vec2(size));
@@ -334,12 +359,19 @@ void main() {
         vec2 pixel_offset = 1.0 - abs(2.0 * fract(vec2(size) * previous_uv) - 1.0);
         float center_align = sqrt(pixel_offset.x * pixel_offset.y);
 #ifndef TAAU
-        float min_alpha = mix(0.032, mix(0.12, 0.11, distance_factor), motion_t);
+        float static_alpha = mix(mix(0.032, 0.14, taa_low), 0.008, taa_high);
+        float moving_alpha = mix(mix(mix(0.12, 0.11, distance_factor), 0.65, taa_low), 0.012, taa_high);
+        float min_alpha = mix(static_alpha, moving_alpha, motion_t);
         // Sub-pixel resampling compensation during slow motion.
-        float resamp_alpha = 0.11 * sqrt(max0(1.0 - center_align)) * (1.0 - stationary_w);
+        float resamp_gain = mix(mix(0.11, 0.35, taa_low), 0.008, taa_high);
+        float resamp_alpha = resamp_gain * sqrt(max0(1.0 - center_align)) * (1.0 - stationary_w);
         min_alpha = max(min_alpha, resamp_alpha);
 #else
-        float min_alpha = mix(0.22, 0.07, distance_factor);
+        float min_alpha = mix(
+            mix(mix(0.22, 0.60, taa_low), 0.03, taa_high),
+            mix(mix(0.07, 0.35, taa_low), 0.010, taa_high),
+            distance_factor
+        );
 #endif
         float alpha = max(1.0 / (history.age + 1.0), min_alpha);
 
@@ -389,13 +421,14 @@ void main() {
 
 #ifndef TAAU
         bool history_clipped;
-        vec3 min_color, max_color;
+        vec3 min_color, max_color, gaussian_rgb;
         history_color = neighborhood_clipping(texel, last_texel, current_color,
                                               history_color, distance_factor,
                                               motion_pixels, dof_reject,
+                                              is_sky_pixel,
                                               history_clipped, min_color,
                                               max_color, pixel_outlier,
-                                              star_exempt);
+                                              star_exempt, gaussian_rgb);
         // Damp sub-pixel shimmer when stationary.
         float luma_span = max(max_color.x - min_color.x, 1e-4);
         float luma_margin = min(history_color.x - min_color.x,
@@ -409,11 +442,13 @@ void main() {
         float luma_flicker = smoothstep(0.10, 0.50, luma_diff);
 
         float flicker_damp = max(edge_flicker, 0.50 * luma_flicker);
-        float damped_alpha = max(alpha * (1.0 - 0.55 * flicker_damp), 0.020);
+        float damp_gain = mix(mix(0.55, 0.20, taa_low), 0.78, taa_high);
+        float damp_floor = mix(mix(0.020, 0.080, taa_low), 0.010, taa_high);
+        float damped_alpha = max(alpha * (1.0 - damp_gain * flicker_damp), damp_floor);
         alpha = mix(alpha, damped_alpha, stationary_w);
         // Suppress isolated 1-px foliage pinhole flashes (preserve sky stars).
         if (!is_sky_pixel) {
-            alpha = max(alpha * (1.0 - 0.65 * pixel_outlier), 0.020);
+            alpha = max(alpha * (1.0 - 0.65 * pixel_outlier), damp_floor);
         } else {
             // Exempt pinpoint stars from TAA clamping in motion.
             float dark_sky = 1.0 - smoothstep(0.10, 0.25, min_color.x);
@@ -454,13 +489,27 @@ void main() {
 #endif
 
         alpha = max(alpha, dof_min_alpha);
-        float offcenter = mix(1.0 - TAA_OFFCENTER_REJECTION * (1.0 - pixel_outlier), 1.0, center_align);
+        float offcenter_reject = mix(mix(TAA_OFFCENTER_REJECTION, 0.30, taa_low), 0.0, taa_high);
+        float offcenter = mix(1.0 - offcenter_reject * (1.0 - pixel_outlier), 1.0, center_align);
         float history_weight = (1.0 - alpha) * history.support * offcenter;
-        current_color = reinhard_inverse(mix(current_color, history_color, history_weight));
+        vec3 blended_reinhard = mix(current_color, history_color, history_weight);
+        current_color = reinhard_inverse(blended_reinhard);
+        // Progressive post-resolve Gaussian AA softening above default (0.50..1.00)
+        // applied strictly to displayed output (bloom_input) so dragging TAA_STRENGTH
+        // softens edges immediately without recursive history-buffer smearing.
+#ifndef TAAU
+        float soft_w = 0.85 * taa_high * (is_sky_pixel ? (1.0 - star_exempt) : 1.0);
+        display_color = (soft_w > 1e-4)
+            ? reinhard_inverse(mix(blended_reinhard, gaussian_rgb, soft_w))
+            : current_color;
+#else
+        display_color = current_color;
+#endif
     }
     result = vec4(min(current_color, vec3(65504.0)), min(history.age + 1.0, 64.0));
 #else // TAA disabled
-    result = vec4(scene_color(pixel), 1.0);
+    vec3 display_color = scene_color(pixel);
+    result = vec4(display_color, 1.0);
 #endif
 
     // Store exposure in the alpha component of the bottom left texel of the
@@ -474,5 +523,5 @@ void main() {
     draw_histogram(pixel, exposure);
 #endif
 
-    bloom_input = result.rgb;
+    bloom_input = min(display_color, vec3(65504.0));
 }

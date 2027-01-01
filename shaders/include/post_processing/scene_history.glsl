@@ -348,9 +348,22 @@ TaaHistory taa_history(TaaReceiver receiver, vec2 display_uv, ivec2 size, out ve
         }
         bool interior = all(greaterThan(previous_pixel, vec2(1.0)))
             && all(lessThan(previous_pixel, vec2(size - 2)));
-        vec3 resampled = interior
-            ? catmull_rom_filter_fast_rgb(colortex5, previous_uv, 0.5)
-            : textureLod(colortex5, previous_uv, 0.0).rgb;
+        float taa_s = clamp01(TAA_STRENGTH);
+        float taa_low = clamp01(1.0 - 2.0 * taa_s);
+        float taa_high = clamp01(2.0 * taa_s - 1.0);
+        vec3 resampled;
+        if (interior && taa_high < 0.99) {
+            float cr_sharp = mix(mix(0.50, 0.85, taa_low), 0.0, taa_high);
+            vec3 cr = catmull_rom_filter_fast_rgb(colortex5, previous_uv, cr_sharp);
+            if (taa_high > 0.01) {
+                vec3 bilin = textureLod(colortex5, previous_uv, 0.0).rgb;
+                resampled = mix(cr, bilin, taa_high);
+            } else {
+                resampled = cr;
+            }
+        } else {
+            resampled = textureLod(colortex5, previous_uv, 0.0).rgb;
+        }
         if (rtgi_finite(vec4(resampled, 0.0))) {
             history.color = max0(resampled);
         } else if (!bilinear_confirmed) {

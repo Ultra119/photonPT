@@ -477,12 +477,12 @@ vec3 froxel_emitter_visibility(
     for (int step = 0; step < budget; ++step) {
         float crossing = min_of(boundary);
         if (crossing >= max_t) {
-            return trans;
+            return max0(trans * rec709_to_rec2020);
         }
         bvec3 axes = equal(boundary, vec3(crossing));
         cell += ivec3(axes) * istep;
         if (cell == target_cell || !is_inside_voxel_grid(cell)) {
-            return trans;
+            return max0(trans * rec709_to_rec2020);
         }
         boundary += vec3(axes) * delta_t;
         t = crossing;
@@ -491,7 +491,7 @@ vec3 froxel_emitter_visibility(
         if (payload != 0u && (payload >> 31u) == 0u) {
             uint block_id = (payload >> 24u) & 0x7Fu;
             if (81u <= block_id && block_id <= 96u) {
-                trans *= max0(voxel_tint_color(block_id - 81u) * rec709_to_rec2020);
+                trans *= voxel_tint_color(block_id - 81u);
                 if (max_of(trans) <= 1e-3) {
                     return vec3(0.0);
                 }
@@ -517,7 +517,7 @@ vec3 froxel_emitter_visibility(
             }
         }
     }
-    return trans;
+    return max0(trans * rec709_to_rec2020);
 }
 
 // 2x2x2 L2 (32^3) stratified sampling of placed emitters within 14 blocks via bufferObject.4.
@@ -954,13 +954,13 @@ void main() {
     vec3 scene_pos = eye_scene + world_dir * d_sample;
     vec3 world_pos = world_start + world_dir * d_sample;
 
-    vec3 light_color = texelFetch(colortex4, ivec2(191, 0), 0).rgb;
+    vec3 light_color = texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb;
 #if defined WORLD_OVERWORLD
     vec3 ambient_color = (isEyeInWater == 1)
-        ? texelFetch(colortex4, ivec2(191, 2), 0).rgb * pi
-        : texelFetch(colortex4, ivec2(191, 1), 0).rgb;
+        ? texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb * pi
+        : texelFetch(colortex4, ivec2(sky_meta_x, 1), 0).rgb;
 #else
-    vec3 ambient_color = texelFetch(colortex4, ivec2(191, 1), 0).rgb;
+    vec3 ambient_color = texelFetch(colortex4, ivec2(sky_meta_x, 1), 0).rgb;
 #endif
 
     bool inside_solid = froxel_inside_solid_voxel(scene_pos);
