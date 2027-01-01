@@ -30,7 +30,7 @@
 *Tips:*
 - *Use **Iris with Vulkan** if available — it's notably faster and smoother than OpenGL on most GPUs.*
 - *On older GPUs (GTX 10-series, RX 400/500), switch to **OpenGL** if you run into Vulkan driver issues.*
-- *Turn on **TAAU** (upscaling) or drop a preset tier for extra FPS on weaker GPUs*
+- *Lower **Render Scale** in `TAA` settings or drop a preset tier for extra FPS on weaker GPUs*
 
 ## Installation
 
@@ -58,6 +58,7 @@
 - **[ACES](https://github.com/ampas/aces-dev)** & **[MJP (BakingLab)](https://github.com/TheRealMJP/BakingLab)** — ACES tonemapping and Catmull-Rom bicubic filtering
 - **[Troy Sobotka](https://github.com/sobotka/AgX)** & **[Khronos Group](https://github.com/KhronosGroup/ToneMapping)** — AgX and PBR Neutral tonemappers
 - **Path-Tracing & Sampling Research** — ReSTIR DI & ReSTIR GI (Bitterli et al. 2020; Ouyang et al. 2021; Lin et al. 2022), Spatiotemporal Blue Noise (Wolfe et al., NVIDIA Research), and Kulla–Conty multi-scattering specular energy compensation
+- **Anti-Aliasing & Temporal Upscaling** — Brian Karis (Epic Games, SIGGRAPH 2014 *High-Quality Temporal Supersampling*), Lasse Jon Fuglsang Pedersen (Playdead, GDC 2016 *Temporal Reprojection Anti-Aliasing in INSIDE*), Marco Salvi (NVIDIA, GDC 2016 YCoCg variance clipping), AMD FidelityFX Super Resolution 2 (reactive mask & upscaling concepts), and Alexander Reshetov (MLAA)
 - **Volumetric Clouds Research & Assets** — Guerrilla Games / Andrew Schneider (*Horizon Zero Dawn* GPU Pro 7, *Nubis 2017*, *Nubis Evolved*, *Nubis³* `NubisVoxelCloudNoise` & profile LUTs), Fredrik Häggström (anvil shaping), Jendersie & d'Eon (2023 HG+Draine droplet phase), Sigg & Hadwiger (GPU Gems 2 tricubic B-spline filtering), UCLA-LES (adiabatic LWC calibration), and Takram (`three-geospatial`) / `pmndrs/clouds` open-source cloud research references
 - **[Moments in Graphics](http://momentsingraphics.de/)** — Blue noise texture
 - **[NASA Scientific Visualization Studio](https://svs.gsfc.nasa.gov/4851)** — Night-sky galaxy texture
@@ -67,7 +68,7 @@
 
 This fork is distributed under the original Photon Shaders License Agreement. See [LICENSE](LICENSE) for full terms and copyright notice (`Copyright © 2021-2025 Benjamin Stott ("SixthSurge")`).
 
-Photon PT additions and modifications: `Copyright © 2026 Ultra119`. All rights reserved unless otherwise explicitly state
+Photon PT additions and modifications: `Copyright © 2026 Ultra119`. All rights reserved unless otherwise explicitly stated.
 
 Without explicit written permission from `@Ultra119` (and from SixthSurge where original Photon Shaders code applies), you may not:
 - Redistribute Photon PT, its modified builds, or extracted Photon PT modules on platforms that provide direct or indirect monetary compensation to creators (e.g., Modrinth, CurseForge).
