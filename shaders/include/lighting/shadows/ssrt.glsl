@@ -192,7 +192,20 @@ float get_screen_space_shadows_dithered(
     // Which depth map to raymarch depends on distance
     // Closer fragments: use combined depth texture (so MC terrain can cast)
     // Further fragments: use LoD depth texture (maximise precision)
-
+#ifdef RTGI_OPAQUE_DEPTH_USE_COMBINED
+    bool hit = raymarch_shadow(
+        combined_depth_tex,
+        combined_projection_matrix,
+        combined_projection_matrix_inverse,
+        vec3(position_screen_xy, depth),
+        position_view,
+        ray_dir,
+        has_sss,
+        is_thin_plant,
+        dither,
+        sss_depth
+    );
+#else
     bool raymarch_combined_depth = length_squared(position_view)
         < sqr(far + 64.0); // heuristic of 4 chunks overlap
     bool hit;
@@ -228,6 +241,7 @@ float get_screen_space_shadows_dithered(
             sss_depth
         );
     }
+#endif
 #else
     bool hit = raymarch_shadow(
         depthtex1,

@@ -2,14 +2,13 @@
     "unusedString":
         "
             // voxy.json is run through the Iris preprocessor, so we can include
-            // settings.glsl to be to use shader settings this file. However, since
-            // settings.glsl also contains GLSL code (not preprocessor directives), we can't
-            // include it directly into the JSON as it would cause syntax errors, so it is
-            // wrapped in a unused string field.
+            // settings.glsl to use shader settings in this file. Wrapped in an
+            // unused string field so GLSL declarations do not break JSON syntax.
             #include "/settings.glsl"
         ",
     "version": 1,
     "excludeLodsFromVanillaDepth": true,
+    "useDynamicFarPlane": true,
     "opaqueDrawBuffers": [
         1
     ],
@@ -22,30 +21,42 @@
         0 : "ONE ONE_MINUS_SRC_ALPHA ONE ONE_MINUS_SRC_ALPHA"
     },
 #if AA_MODE == 2
-    "taaOffset": "{ return taa_offset; }",
     "useViewportDims": true,
 #if RENDER_SCALE == 50
+    "taaOffset": "{ return taa_offset * 2.0; }",
     "renderScale": [0.50, 0.50],
 #elif RENDER_SCALE == 55
+    "taaOffset": "{ return taa_offset * (100.0 / 55.0); }",
     "renderScale": [0.55, 0.55],
 #elif RENDER_SCALE == 60
+    "taaOffset": "{ return taa_offset * (100.0 / 60.0); }",
     "renderScale": [0.60, 0.60],
 #elif RENDER_SCALE == 65
+    "taaOffset": "{ return taa_offset * (100.0 / 65.0); }",
     "renderScale": [0.65, 0.65],
 #elif RENDER_SCALE == 67
+    "taaOffset": "{ return taa_offset * (100.0 / 67.0); }",
     "renderScale": [0.67, 0.67],
 #elif RENDER_SCALE == 70
+    "taaOffset": "{ return taa_offset * (100.0 / 70.0); }",
     "renderScale": [0.70, 0.70],
 #elif RENDER_SCALE == 75
+    "taaOffset": "{ return taa_offset * (100.0 / 75.0); }",
     "renderScale": [0.75, 0.75],
 #elif RENDER_SCALE == 80
+    "taaOffset": "{ return taa_offset * 1.25; }",
     "renderScale": [0.80, 0.80],
 #elif RENDER_SCALE == 85
+    "taaOffset": "{ return taa_offset * (100.0 / 85.0); }",
     "renderScale": [0.85, 0.85],
 #elif RENDER_SCALE == 90
+    "taaOffset": "{ return taa_offset * (100.0 / 90.0); }",
     "renderScale": [0.90, 0.90],
 #elif RENDER_SCALE == 95
+    "taaOffset": "{ return taa_offset * (100.0 / 95.0); }",
     "renderScale": [0.95, 0.95],
+#else
+    "taaOffset": "{ return taa_offset; }",
 #endif
 #endif
     "uniforms": [
@@ -53,14 +64,14 @@
         "gbufferModelViewInverse",
         "gbufferProjection",
         "gbufferProjectionInverse",
-        "gbufferPreviousModelView",
-        "gbufferPreviousProjection",
         "shadowModelView",
         "shadowModelViewInverse",
-        "shadowProjection",
-        "shadowProjectionInverse",
+        "vxProj",
+        "vxProjInv",
+        "vxNearPlane",
+        "vxFarPlane",
+        "vxRenderDistance",
         "cameraPosition",
-        "previousCameraPosition",
         "near",
         "far",
         "frameTimeCounter",
@@ -89,14 +100,11 @@
         "time_noon",
         "time_sunset",
         "time_midnight"
-    ], 
+    ],
     "samplers": [
         "noisetex",
-        "colortex4", 
-        "colortex5",
-        "colortex8", 
-        "depthtex0",
+        "colortex4",
+        "colortex8",
         "depthtex1"
     ]
 }
-

@@ -22,7 +22,18 @@ const int colortex15Format = RG32F;          // full res    | R: LoD combined de
 
 const bool colortex0Clear  = true;
 const bool colortex1Clear  = false;
+*/
+#ifdef VOXY
+/*
+const bool colortex2Clear  = true;
+const vec4 colortex2ClearColor = vec4(0.0, 0.0, 0.0, 0.0);
+*/
+#else
+/*
 const bool colortex2Clear  = false;
+*/
+#endif
+/*
 const bool colortex3Clear  = true;
 const bool colortex4Clear  = false;
 const bool colortex5Clear  = false;

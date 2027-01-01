@@ -315,6 +315,25 @@ void main() {
 #ifdef SPECULAR_MAPPING
     vec4 specular_map = read_tex(specular);
 #endif
+#if defined VOXY && (defined PROGRAM_GBUFFERS_ENTITIES || defined PROGRAM_GBUFFERS_PARTICLES)
+    // Voxy draws opaque LOD terrain before entities with excludeLodsFromVanillaDepth=true;
+    // depth-test entities/particles against vxDepthTexOpaque to prevent X-ray visibility
+    // through distant LOD hills.
+    ivec2 voxy_px = ivec2(gl_FragCoord.xy);
+    if (all(greaterThanEqual(voxy_px, ivec2(0)))
+        && all(lessThan(voxy_px, textureSize(vxDepthTexOpaque, 0)))) {
+        float voxy_d = texelFetch(vxDepthTexOpaque, voxy_px, 0).x;
+        if (voxy_d > 0.0 && voxy_d < 1.0) {
+            float frag_z = screen_to_view_space_depth(gbufferProjectionInverse, gl_FragCoord.z);
+            float voxy_z = screen_to_view_space_depth(vxProjInv, voxy_d);
+            if (frag_z > voxy_z + 1.0) {
+                discard;
+                return;
+            }
+        }
+    }
+#endif
+
 #if defined PROGRAM_GBUFFERS_ENTITIES
     if (material_mask == MATERIAL_LIGHTNING_BOLT) {
         base_color = vec4(1.0);

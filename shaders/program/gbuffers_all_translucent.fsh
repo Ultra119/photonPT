@@ -353,6 +353,22 @@ void main() {
     float depth0 = gl_FragCoord.z;
     float depth1 = texelFetch(depthtex1, ivec2(gl_FragCoord.xy), 0).x;
 
+#if defined VOXY && (defined PROGRAM_GBUFFERS_ENTITIES_TRANSLUCENT || defined PROGRAM_GBUFFERS_PARTICLES_TRANSLUCENT)
+    ivec2 voxy_px = ivec2(gl_FragCoord.xy);
+    if (all(greaterThanEqual(voxy_px, ivec2(0)))
+        && all(lessThan(voxy_px, textureSize(vxDepthTexOpaque, 0)))) {
+        float voxy_d = texelFetch(vxDepthTexOpaque, voxy_px, 0).x;
+        if (voxy_d > 0.0 && voxy_d < 1.0) {
+            float frag_z = -position_view.z;
+            float voxy_z = screen_to_view_space_depth(vxProjInv, voxy_d);
+            if (frag_z > voxy_z + 1.0) {
+                discard;
+                return;
+            }
+        }
+    }
+#endif
+
     vec3 world_pos = position_scene + cameraPosition;
     vec3 direction_world;
     float view_dist;

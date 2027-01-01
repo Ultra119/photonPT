@@ -156,6 +156,13 @@ const bool colortex11MipmapEnabled = true;
 #endif
 #include "/include/lighting/diffuse_lighting.glsl"
 #include "/include/lighting/rt/rt_ao_history.glsl"
+#ifdef VOXY
+// Read LOD opaque depth from colortex15 (written by 10-sampler deferred2) and
+// Voxy translucent data from cleared colortex2 so deferred4 uses zero vxDepthTex*
+// samplers (avoids Iris's texture-unit >= 16 stale binding cache when Voxy
+// recreates its depth textures on render-distance changes).
+#define RTGI_OPAQUE_DEPTH_USE_COMBINED
+#endif
 #include "/include/lighting/rt/rtgi_opaque_depth.glsl"
 #include "/include/lighting/shadows/common.glsl"
 #include "/include/lighting/shadows/distortion.glsl"
@@ -280,11 +287,13 @@ void main() {
 #endif
 #ifdef VOXY
     vec4 gbuffer_data_0 = texelFetch(colortex1, texel, 0);
-    // Voxy draws both layers before deferred. Keep the opaque G-buffer for
-    // lighting and pass the front layer to fog and water on the next bank.
-    float front_depth_lod = texelFetch(lod_depth_tex, texel, 0).r;
-    bool voxy_translucent = (is_lod || is_sky) && front_depth_lod < depth_lod;
-    front_surface_data = voxy_translucent ? texelFetch(colortex2, texel, 0) : gbuffer_data_0;
+    // Voxy draws opaque into colortex1 and translucent into colortex2 (cleared
+    // to 0 each frame under VOXY). Forward translucent data to colortex1's next
+    // bank for composite1 without sampling vxDepthTexTrans in deferred4.
+    vec4 voxy_trans_data = texelFetch(colortex2, texel, 0);
+    bool voxy_translucent = (is_lod || is_sky)
+        && (voxy_trans_data.y > 0.0 || voxy_trans_data.z > 0.0);
+    front_surface_data = voxy_translucent ? voxy_trans_data : gbuffer_data_0;
 #endif
 
     // Space conversions
@@ -573,7 +582,7 @@ void main() {
                 shadow_distant = get_screen_space_shadows(
                     uv,
                     position_view,
-                    depth,
+                    surface.depth,
 #ifdef LOD_MOD_ACTIVE
                     depth_lod,
 #endif

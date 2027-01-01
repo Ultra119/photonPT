@@ -64,6 +64,7 @@ uniform vec4 combined_projection_matrix_inverse_3;
 //   Voxy
 // --------
 
+#ifndef PROGRAM_VOXY
 uniform sampler2D colortex15;
 
 uniform sampler2D vxDepthTexOpaque;
@@ -72,9 +73,12 @@ uniform mat4 vxProj;
 uniform mat4 vxProjInv;
 uniform mat4 vxProjPrev;
 uniform int vxRenderDistance;
+uniform float vxNearPlane;
+uniform float vxFarPlane;
+#endif
 
 #define combined_near near
-#define combined_far float(16 * vxRenderDistance)
+#define combined_far max(float(16 * vxRenderDistance) * 2.0, vxFarPlane)
 
 #define combined_projection_matrix \
     mat4( \

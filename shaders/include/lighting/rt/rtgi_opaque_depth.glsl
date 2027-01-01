@@ -13,10 +13,17 @@ struct RtgiOpaqueDepth {
 
 #ifdef LOD_MOD_ACTIVE
 float rtgi_lod_depth(ivec2 pixel) {
+#ifdef RTGI_OPAQUE_DEPTH_USE_COMBINED
+    if (!rtgi_in_bounds(pixel, textureSize(combined_depth_tex, 0))) {
+        return 1.0;
+    }
+    return texelFetch(combined_depth_tex, pixel, 0).x;
+#else
     if (!rtgi_in_bounds(pixel, textureSize(lod_depth_tex_shading, 0))) {
         return 1.0;
     }
     return texelFetch(lod_depth_tex_shading, pixel, 0).x;
+#endif
 }
 #endif
 
@@ -34,7 +41,11 @@ RtgiOpaqueDepth rtgi_opaque_depth(ivec2 pixel) {
     // Native depth takes precedence to keep the shared color and normal
     // attachments paired with the surface written by the opaque draw.
     float lod_depth = rtgi_lod_depth(pixel);
+#ifdef RTGI_OPAQUE_DEPTH_USE_COMBINED
+    if (lod_depth > 0.0 && lod_depth < 1.0) {
+#else
     if (lod_depth >= 0.0 && lod_depth < 1.0) {
+#endif
         return RtgiOpaqueDepth(lod_depth, rtgi_lod);
     }
 #endif
@@ -46,8 +57,13 @@ vec3 rtgi_opaque_view_pos(
 ) {
 #ifdef LOD_MOD_ACTIVE
     if (surface.kind == rtgi_lod) {
+#ifdef RTGI_OPAQUE_DEPTH_USE_COMBINED
+        return rtgi_unproject(pixel_center, surface.depth, full_size,
+                              jitter, combined_projection_matrix_inverse);
+#else
         return rtgi_unproject(pixel_center, surface.depth, full_size,
                               jitter, lod_projection_matrix_inverse);
+#endif
     }
 #endif
     vec3 position = rtgi_unproject(pixel_center, surface.depth, full_size,
