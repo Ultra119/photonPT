@@ -1,6 +1,12 @@
 #if !defined INCLUDE_VERTEX_UTILITY
 #define INCLUDE_VERTEX_UTILITY
 
+uint decode_mapped_id(int raw_id) {
+    // Guard against unmapped ID sentinels (e.g. -1 or uint16 65535): subtracting
+    // 10000 and masking to 8 bits turned 65535 into 239 (MATERIAL_ENTITY_FLAG + 47).
+    return (raw_id >= 10000 && raw_id < 10192) ? uint(raw_id - 10000) : 0u;
+}
+
 uint get_material_mask() {
 #if defined PROGRAM_GBUFFERS_TERRAIN || defined PROGRAM_GBUFFERS_WATER
     // Terrain
@@ -8,19 +14,21 @@ uint get_material_mask() {
 #elif defined PROGRAM_GBUFFERS_ENTITIES \
     || defined PROGRAM_GBUFFERS_ENTITIES_TRANSLUCENT
     // Entities
-    uint id = uint(max(entityId - 10000, 0));
+    uint id = decode_mapped_id(entityId);
 #ifdef IS_IRIS
-    uint item_id = uint(max(currentRenderedItemId - 10000, 0));
-    id = id == 100 ? item_id : id;
+    uint item_id = decode_mapped_id(currentRenderedItemId);
+    id = id == 100u ? item_id : id;
 #endif
     return id;
 #elif defined PROGRAM_GBUFFERS_BLOCK \
     || defined PROGRAM_GBUFFERS_BLOCK_TRANSLUCENT
-    // Block entities
-    return uint(max(blockEntityId - 10000, 0));
+    // Block entities (preserve high shape bits, reject unmapped sentinels)
+    return (blockEntityId >= 10000 && blockEntityId < 65535)
+        ? uint(blockEntityId - 10000)
+        : 0u;
 #elif (defined PROGRAM_GBUFFERS_HAND || defined PROGRAM_GBUFFERS_HAND_WATER) \
     && defined IS_IRIS
-    return uint(max(currentRenderedItemId - 10000, 0));
+    return decode_mapped_id(currentRenderedItemId);
 #elif defined PROGRAM_GBUFFERS_BEACONBEAM || defined PROGRAM_GBUFFERS_SPIDEREYES
     // Glowing stuff
     light_levels.x = 1.0;
