@@ -21,13 +21,6 @@ vec3 distort_shadow_space(vec3 shadow_clip_pos) {
     return distort_shadow_space(shadow_clip_pos, distortion_factor);
 }
 
-vec3 undistort_shadow_space(vec3 shadow_clip_pos) {
-    shadow_clip_pos.xy *= (1.0 - SHADOW_DISTORTION)
-        / (1.0 - quartic_length(shadow_clip_pos.xy));
-    shadow_clip_pos.z *= rcp(SHADOW_DEPTH_SCALE);
-    return shadow_clip_pos;
-}
-
 // Normal bias scaled to local distorted shadow texel width.
 vec3 get_shadow_bias(vec3 normal, float NoL, float texel_world) {
     float sin_theta = sqrt(max0(1.0 - sqr(clamp01(NoL))));

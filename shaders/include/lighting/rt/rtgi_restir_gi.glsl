@@ -319,15 +319,6 @@ vec2 restir_gi_shift_jacobian_pair(
     return vec2(jacobian, cos_r_dst);
 }
 
-float restir_gi_shift_jacobian(
-    vec3 src_origin, vec3 src_normal, vec3 dst_origin, vec3 dst_normal, RestirGiSample s,
-    bool two_sided
-) {
-    return restir_gi_shift_jacobian_pair(
-        src_origin, src_normal, dst_origin, dst_normal, s, two_sided
-    ).x;
-}
-
 bool restir_gi_surface_exists(usampler3D grid, RestirGiSample s) {
     if (s.kind != restir_gi_kind_surface) {
         return s.kind == restir_gi_kind_env;
@@ -375,14 +366,6 @@ uint restir_gi_trace_visibility_packed(
         return (1u << 31u) | (packUnorm4x8(vec4(clamp01(hit.transmittance), 0.0)) & 0x00FFFFFFu);
     }
     return 0u;
-}
-
-bool restir_gi_trace_visibility(
-    usampler3D grid, vec3 origin, RestirGiSample s, out vec3 transmittance
-) {
-    uint p = restir_gi_trace_visibility_packed(grid, origin, s.pos_or_dir, s.kind);
-    transmittance = (p != 0u) ? unpackUnorm4x8(p & 0x00FFFFFFu).rgb : vec3(1.0);
-    return (p >> 31u) != 0u;
 }
 
 vec3 restir_gi_shade(

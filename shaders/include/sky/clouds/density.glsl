@@ -690,10 +690,6 @@ bool cloud_column_is_empty_cb(vec3 pos, vec4 cb_cache) {
     return cloud_column_is_empty_impl(pos, cb_cache, true);
 }
 
-bool cloud_column_is_empty(vec3 pos) {
-    return cloud_column_is_empty_impl(pos, vec4(0.0, 0.0, 0.0, -1.0), false);
-}
-
 vec4 cloud_cb_cache_nearby(vec3 pos, float extra_pad_m) {
     float anvil = clouds_params.convection.y;
     if (anvil <= 0.02) return vec4(0.0);
@@ -743,22 +739,6 @@ float sample_cloud_macro_density_cached(vec3 pos, float dist_abs, vec3 zone_hft,
     return n3_density_world_cb(world_xz, n, h, max(dist_abs, 2000.0), 0, cb_cache, true);
 }
 
-// Full up-rezzed density for primary raymarch, sun optical depth, and cloud shadows.
-float sample_cloud_density(vec3 pos, float ray_dist) {
-    float depth = troposphere_max_depth();
-    float h = troposphere_height(pos);
-    if (h <= 0.0 || h >= depth) return 0.0;
-    vec2 world_xz = troposphere_world_xz(pos);
-#if defined PROGRAM_DEFERRED0
-    return n3_density_world(world_xz, h, 4000.0, false);
-#elif defined PROGRAM_PREPARE1
-    return n3_density_world(world_xz, h, 3000.0, false);
-#else
-    bool detail = ray_dist > 0.0 && ray_dist < 28000.0;
-    return n3_density_world(world_xz, h, ray_dist > 0.0 ? ray_dist : 2000.0, detail);
-#endif
-}
-
 float cloud_view_density_mode_cached(vec3 pos, float t, float cam_dist, int view_mode, vec3 zone_hft, vec4 cb_cache) {
     const float limit = CLOUDS_VOLUMETRIC_DISTANCE;
     float fade = 1.0 - smoothstep(0.58 * limit, limit, t);
@@ -779,18 +759,6 @@ float cloud_view_density_mode_cached(vec3 pos, float t, float cam_dist, int view
     int mode = (view_mode < 0) ? -1 : (in_range ? view_mode : 0);
     return n3_density_world_cb(world_xz, n, h, cam_dist > 0.0 ? cam_dist : 2000.0, mode, cb_cache, true) * fade;
 #endif
-}
-
-float cloud_view_density(vec3 pos, float t, float cam_dist) {
-    const float limit = CLOUDS_VOLUMETRIC_DISTANCE;
-    float fade = 1.0 - smoothstep(0.58 * limit, limit, t);
-    if (fade <= 0.0) return 0.0;
-    float depth = troposphere_max_depth();
-    float h = troposphere_height(pos);
-    if (h <= 0.0 || h >= depth) return 0.0;
-    vec2 world_xz = troposphere_world_xz(pos);
-    bool in_range = cam_dist > 0.0 && cam_dist < 28000.0;
-    return n3_density_world(world_xz, h, cam_dist > 0.0 ? cam_dist : 2000.0, in_range) * fade;
 }
 
 vec2 troposphere_view_interval(vec3 eye, vec3 dir) {

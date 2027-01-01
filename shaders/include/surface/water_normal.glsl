@@ -231,29 +231,6 @@ vec3 get_water_normal_and_roughness(
     );
 }
 
-vec3 get_water_normal(
-    vec3 world_pos,
-    vec3 flat_normal,
-    vec2 coord,
-    vec2 flow_dir,
-    float skylight,
-    bool flowing_water
-) {
-    float unused_var;
-    float view_dist = length(world_pos - cameraPosition);
-    return get_water_normal_and_roughness(
-        world_pos,
-        flat_normal,
-        coord,
-        flow_dir,
-        skylight,
-        flowing_water,
-        view_dist,
-        6.0,
-        unused_var
-    );
-}
-
 // Single-step parallax offset (used only when WATER_PARALLAX is enabled).
 vec2 get_water_parallax_coord(
     vec3 tangent_dir,

@@ -126,10 +126,6 @@ vec2 camera_sensor_norm_pos(vec2 screen_uv) {
     return ((screen_uv - 0.5) * vec2(crop_w, crop_h)) / half_diag;
 }
 
-float camera_sensor_height_mm() {
-    return camera_native_sensor_mm().y;
-}
-
 float camera_focal_length_mm(float proj11, float sensor_h_mm) {
     float override_mm = float(CAMERA_FOCAL_OVERRIDE);
     if (override_mm > 0.5) {

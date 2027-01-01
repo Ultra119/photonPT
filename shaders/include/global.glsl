@@ -3,22 +3,6 @@
 
 // Extensions
 
-/*
-#ifdef MC_GL_KHR_shader_subgroup
-    #extension GL_KHR_shader_subgroup_vote : enable
-#endif
-
-#ifdef USE_HALF_PRECISION_FP
-    #if defined MC_GL_AMD_gpu_shader_half_float
-        #extension GL_AMD_gpu_shader_half_float : enable
-        #define HAS_F16
-    #elif defined MC_GL_NV_gpu_shader5
-        #extension GL_NV_gpu_shader5 : enable
-        #define HAS_F16
-    #endif
-#endif
-*/
-
 // Iris Vulkan capabilities (compatible with OpenGL fallback)
 #ifdef IRIS_VULKAN
 // Iris Vulkan binds non-integer image.* and blurred .dat textures with linear filtering.

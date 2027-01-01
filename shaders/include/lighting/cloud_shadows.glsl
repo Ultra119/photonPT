@@ -62,14 +62,6 @@ float get_cloud_shadows_fast(sampler2D cloud_shadow_map, vec3 scene_pos) {
 #include "/include/sky/clouds/density.glsl"
 #include "/include/sky/clouds/upper_density.glsl"
 
-// Integrate extinction towards the light. Each new segment lies sunward
-// of the last one and attenuates its contribution to the height moment.
-void cloud_shadow_step(inout vec2 shadow, float optical_depth, float altitude) {
-    float transmission = exp(-optical_depth);
-    shadow.x *= transmission;
-    shadow.y = mix(altitude / cloud_height_range, shadow.y, transmission);
-}
-
 vec2 render_cloud_shadow_map(vec2 uv) {
     vec2 shadow = vec2(1.0, 0.0);
     if (light_dir.y <= 0.001 || length_squared(uv * 2.0 - 1.0) >= 1.0) {

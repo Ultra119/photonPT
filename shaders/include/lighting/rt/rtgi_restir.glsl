@@ -213,28 +213,6 @@ float restir_target_pdf_from_geom(vec3 emission, float cos_x, float cos_y, float
     return lum > 0.0 ? lum * (cos_x * max(cos_y, 0.02) * rcp_pi / max(distance_sq, 0.25)) : 0.0;
 }
 
-float restir_target_pdf(
-    usampler3D grid, vec3 origin, vec3 normal, RestirSample s, bool two_sided
-) {
-    uint block_id;
-    vec3 emission, light_normal, delta;
-    float distance_sq, cos_x, cos_y;
-    if (!restir_eval_geometry(grid, origin, normal, s, two_sided, block_id, emission, light_normal,
-                              delta, distance_sq, cos_x, cos_y)) {
-        return 0.0;
-    }
-    return restir_target_pdf_from_geom(emission, cos_x, cos_y, distance_sq);
-}
-
-// Physical effective radius of an emitter box face (in world blocks) for
-// area-light penumbra projection in full-res Direct Blocklight shadows.
-float emitter_effective_radius(EmitterBox box, int axis) {
-    vec3 ext = max(box.hi - box.lo, vec3(0.04));
-    int u = (axis + 1) % 3;
-    int v = (axis + 2) % 3;
-    return clamp(0.45 * sqrt(ext[u] * ext[u] + ext[v] * ext[v]), 0.06, 0.72);
-}
-
 // Single-exit by-value geometry evaluation for spatial ReSTIR DI loops:
 // returns vec4(delta, cand_pdf) with w <= 0.0 on invalid so spirv-opt never
 // Returns by value to keep loop-carried state simple.
@@ -358,15 +336,6 @@ int restir_trace_visibility_tinted(
         return 0;
     }
     return any(lessThan(vvis.rgb, vec3(0.999))) ? 2 : 1;
-}
-
-bool restir_trace_visibility(
-    usampler3D grid, vec3 origin, RestirSample s,
-    vec3 light_normal, vec3 delta, float distance_sq, out vec3 transmittance
-) {
-    return restir_trace_visibility_cell(
-        grid, origin, s.cell, light_normal, delta, distance_sq, transmittance
-    );
 }
 
 bool restir_update(
@@ -592,22 +561,5 @@ vec4 restir_shade_sample_from_geom(
     return vec4(radiance, 2.0);
 }
 
-vec4 restir_shade_sample(
-    usampler3D grid, vec3 origin, vec3 normal, RestirReservoir r, vec3 transmittance, bool two_sided
-) {
-    if (!r.sample_data.valid || r.weight <= 0.0) {
-        return vec4(0.0, 0.0, 0.0, r.count > 0u ? 1.0 : 0.0);
-    }
-    uint block_id;
-    vec3 emission, light_normal, delta;
-    float distance_sq, cos_x, cos_y;
-    if (!restir_eval_geometry(grid, origin, normal, r.sample_data, two_sided, block_id, emission,
-                              light_normal, delta, distance_sq, cos_x, cos_y)) {
-        return vec4(0.0, 0.0, 0.0, 1.0);
-    }
-    return restir_shade_sample_from_geom(
-        grid, origin, normal, r, transmittance, two_sided, block_id, emission, distance_sq, cos_x, cos_y
-    );
-}
 
 #endif // INCLUDE_LIGHTING_RT_RTGI_RESTIR

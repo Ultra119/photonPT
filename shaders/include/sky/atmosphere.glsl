@@ -158,27 +158,6 @@ vec3 atmosphere_post_processing(vec3 atmosphere) {
  * r: distance to planet centre
  */
 
-vec3 atmosphere_density(float r) {
-    const vec2 rcp_scale_heights = rcp(air_scale_heights);
-    const vec2 scaled_planet_radius = planet_radius * rcp_scale_heights;
-
-    vec2 rayleigh_mie = exp(r * -rcp_scale_heights + scaled_planet_radius);
-
-    // Ozone density distribution from Jessie -
-    // https://www.desmos.com/calculator/b66xr8madc
-    float altitude_km = r * 1e-3 - (planet_radius * 1e-3);
-    float o1 = 12.5 * exp(rcp(8.0) * (0.0 - altitude_km));
-    float o2
-        = 30.0 * exp(rcp(80.0) * (18.0 - altitude_km) * (altitude_km - 18.0));
-    float o3
-        = 75.0 * exp(rcp(50.0) * (23.5 - altitude_km) * (altitude_km - 23.5));
-    float o4
-        = 50.0 * exp(rcp(150.0) * (30.0 - altitude_km) * (altitude_km - 30.0));
-    float ozone = 7.428e-3 * (o1 + o2 + o3 + o4);
-
-    return vec3(rayleigh_mie, ozone);
-}
-
 #if defined ATMOSPHERE_SCATTERING_LUT
 vec3 atmosphere_scattering_uv(float nu, float mu, float mu_s) {
     // Improved mapping for nu from Spectrum by Zombye

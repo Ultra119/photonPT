@@ -93,17 +93,6 @@ vec3 gi_debug_reject_mask(vec4 reject) {
     return vec3(reject.r, reject.g, 0.0);
 }
 
-vec3 gi_debug_spread(vec3 raw, vec3 accumulated) {
-    vec3 delta = raw - accumulated;
-    float magnitude = clamp01(dot(delta, delta) * 4.0);
-    vec3 sign_colour = vec3(
-        max(delta.r, 0.0) + max(delta.g, 0.0) + max(delta.b, 0.0),
-        0.0,
-        max(-delta.r, 0.0) + max(-delta.g, 0.0) + max(-delta.b, 0.0)
-    );
-    return mix(vec3(0.5), sign_colour * magnitude * 3.0, clamp01(magnitude * 3.0));
-}
-
 vec4 gi_debug_smooth_3x3(sampler2D source, vec2 uv) {
     ivec2 size = textureSize(source, 0);
     ivec2 base = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);

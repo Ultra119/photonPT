@@ -587,10 +587,6 @@ vec2 clouds_world_weather_field(vec2 pos) {
     return vec2(clamp01(coverage), clamp01(top_type));
 }
 
-vec2 clouds_local_weather_field(vec2 pos) {
-    return clouds_world_weather_field(camera_world_xz() * CLOUDS_SCALE + pos);
-}
-
 vec2 render_clouds_coverage_map(vec2 uv) {
     ivec2 tile = ivec2(uv * 2.0);
     float pitch = coverage_pitch[tile.x + 2 * tile.y];

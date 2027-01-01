@@ -70,10 +70,6 @@ float dof_signed_coc_uv_at(float z_m, vec2 screen_uv) {
     return clamp(raw_coc, -DOF_MAX_COC_UV, DOF_MAX_COC_UV);
 }
 
-float dof_signed_coc_uv(float z_m) {
-    return dof_signed_coc_uv_at(z_m, vec2(0.5));
-}
-
 // colortex13 (RGBA16F) quadrant layout:
 //   BL: half-res (rgb, signed_coc_uv)   BR: far bokeh (rgb, far_conf)
 //   TL: near bokeh (rgb, alpha)         TR: 16x16 tile max CoC + far Mip1/Mip2

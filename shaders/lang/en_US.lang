@@ -240,7 +240,6 @@ option.CLOUDS_CIRRUS                       = Cirrus/Cirrocumulus Clouds
 option.CLOUDS_CIRRUS.comment               = Planar cirrus and cirrocumulus clouds
 option.CLOUDS_CIRRUS_ALTITUDE              = Altitude
 suffix.CLOUDS_CIRRUS_ALTITUDE              = m
-option.CLOUDS_CIRRUS_THICKNESS             = Thickness
 option.CLOUDS_CIRRUS_DENSITY               = Cirrus Density
 option.CLOUDS_CIRRUS_COVERAGE              = Cirrus Coverage
 option.CLOUDS_CIRRUS_SIZE                  = Cirrus Size

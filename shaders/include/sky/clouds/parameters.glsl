@@ -62,7 +62,6 @@ vec4 clouds_unpack_hzd_shape(CloudsParameters p) {
     return vec4(u.x, u.y * 0.4, u.z, u.w);
 }
 
-vec4 clouds_unpack_special(CloudsParameters p) { return unpack_cloud_morph(p.organization.y); }
 vec4 clouds_unpack_org_ice(CloudsParameters p) { return unpack_cloud_morph(p.organization.z); }
 vec4 clouds_unpack_mid_wave(CloudsParameters p) { return unpack_cloud_morph(p.organization.w); }
 

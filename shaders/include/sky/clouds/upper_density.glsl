@@ -40,15 +40,6 @@ bool upper_clouds_high_active(vec4 high_amt) {
     return (high_amt.x > eps) || (high_amt.y > eps) || (high_amt.w > eps);
 }
 
-bool upper_clouds_active() {
-#ifdef CLOUDS_CIRRUS
-    return upper_clouds_mid_active(upper_clouds_mid_amounts())
-        || upper_clouds_high_active(upper_clouds_high_amounts());
-#else
-    return false;
-#endif
-}
-
 // Mid-level (~5 km) vertical optical depth at world_xz (metres).
 float upper_mid_tau_vert(vec2 world_xz, vec2 mid_amt, out float out_as_share) {
     out_as_share = 0.0;

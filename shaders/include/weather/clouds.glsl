@@ -394,24 +394,4 @@ float get_overcast_cloud_light_scale(float overcast) {
     return 1.0;
 }
 
-vec3 apply_overcast_sky_color(
-    vec3 clear_sky_color,
-    vec3 weather_sky_color,
-    float overcast
-) {
-    float clear_luma = dot(clear_sky_color, luminance_weights_rec2020);
-    float weather_luma = dot(weather_sky_color, luminance_weights_rec2020);
-    float night_cap = smoothstep(0.05, -0.05, sun_dir.y);
-    float capped_scale = min(weather_luma, clear_luma) / max(weather_luma, eps);
-    weather_sky_color *= mix(1.0, capped_scale, night_cap);
-
-    float blend = clamp01(
-        max(0.45 * smoothstep(0.20, 0.90, overcast), rainStrength)
-    );
-    vec3 blended = mix(clear_sky_color, weather_sky_color, blend);
-    float dim = mix(1.0, 0.90, smoothstep(0.30, 0.95, overcast))
-        * mix(1.0, 0.60, smoothstep(0.0, 0.90, rainStrength));
-    return blended * dim;
-}
-
 #endif // INCLUDE_WEATHER_CLOUDS

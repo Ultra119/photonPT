@@ -5,10 +5,6 @@
 #define NO_SHADOW_MAP
 #define FROXEL_NO_SSBO
 
-#ifdef HANDHELD_LIGHTING
-#undef HANDHELD_LIGHTING
-#endif
-
 #ifdef SHADOW_SSRT
 #undef SHADOW_SSRT
 #endif
