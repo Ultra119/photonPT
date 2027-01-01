@@ -73,42 +73,44 @@ uniform mat4 vxProjInv;
 uniform mat4 vxProjPrev;
 uniform int vxRenderDistance;
 
-float combined_near = near;
-float combined_far = float(16 * vxRenderDistance);
+#define combined_near near
+#define combined_far float(16 * vxRenderDistance)
 
-mat4 combined_projection_matrix = mat4(
-    vec4(gbufferProjection[0][0], 0.0, 0.0, 0.0),
-    vec4(0.0, gbufferProjection[1][1], 0.0, 0.0),
-    vec4(
-        gbufferProjection[2][0],
-        gbufferProjection[2][1],
-        (combined_far + combined_near) / (combined_near - combined_far),
-        -1.0
-    ),
-    vec4(
-        0.0,
-        0.0,
-        (2.0 * combined_far * combined_near) / (combined_near - combined_far),
-        0.0
+#define combined_projection_matrix \
+    mat4( \
+        vec4(gbufferProjection[0][0], 0.0, 0.0, 0.0), \
+        vec4(0.0, gbufferProjection[1][1], 0.0, 0.0), \
+        vec4( \
+            gbufferProjection[2][0], \
+            gbufferProjection[2][1], \
+            (combined_far + combined_near) / (combined_near - combined_far), \
+            -1.0 \
+        ), \
+        vec4( \
+            0.0, \
+            0.0, \
+            (2.0 * combined_far * combined_near) / (combined_near - combined_far), \
+            0.0 \
+        ) \
     )
-);
 
-mat4 combined_projection_matrix_inverse = mat4(
-    vec4(gbufferProjectionInverse[0][0], 0.0, 0.0, 0.0),
-    vec4(0.0, gbufferProjectionInverse[1][1], 0.0, 0.0),
-    vec4(
-        0.0,
-        0.0,
-        0.0,
-        -(combined_far - combined_near) / (2.0 * combined_far * combined_near)
-    ),
-    vec4(
-        gbufferProjectionInverse[3][0],
-        gbufferProjectionInverse[3][1],
-        -1.0,
-        (combined_far + combined_near) / (2.0 * combined_far * combined_near)
+#define combined_projection_matrix_inverse \
+    mat4( \
+        vec4(gbufferProjectionInverse[0][0], 0.0, 0.0, 0.0), \
+        vec4(0.0, gbufferProjectionInverse[1][1], 0.0, 0.0), \
+        vec4( \
+            0.0, \
+            0.0, \
+            0.0, \
+            -(combined_far - combined_near) / (2.0 * combined_far * combined_near) \
+        ), \
+        vec4( \
+            gbufferProjectionInverse[3][0], \
+            gbufferProjectionInverse[3][1], \
+            -1.0, \
+            (combined_far + combined_near) / (2.0 * combined_far * combined_near) \
+        ) \
     )
-);
 
 #define combined_depth_tex colortex15
 #define lod_depth_tex vxDepthTexTrans

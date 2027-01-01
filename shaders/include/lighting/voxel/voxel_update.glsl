@@ -86,6 +86,17 @@ void update_rt_voxel_grid(
     vec2 tex_coord,
     vec4 tangent_attr
 ) {
+    // Decoupled shape + material encoding from block.properties:
+    //   low 8 bits  : canonical PBR material_id (0..255)
+    //   high bits   : shape_code
+    //     0       = default full-cube / auto-AABB
+    //     1..8    = straight stairs (bottom N/E/S/W, top N/E/S/W)
+    //     9..24   = corner stairs (bottom/top outer & inner quadrants)
+    //     25..26  = bottom / top slabs
+    //     27      = partial non-cube auto-AABB override (walls, fences, carpets, etc.)
+    uint shape_code = block_id >> 8u;
+    block_id = block_id & 0xFFu;
+
     // Remap 0u (default unassigned terrain like stone, dirt, deepslate) to
     // the generic solid ID 111
 #if !defined PROGRAM_GBUFFERS_WATER
@@ -94,12 +105,42 @@ void update_rt_voxel_grid(
     }
 #endif
 
-    // Decode corner stairs (128..143) before 7-bit voxel_img block_id clamping:
-    //   128..135 = bottom corner stairs, 136..143 = top corner stairs
-    //   +0..3 = outer corners (NW=0x1, NE=0x2, SW=0x4, SE=0x8)
-    //   +4..7 = inner corners (missing SE=0x7, SW=0xB, NE=0xD, NW=0xE)
+    // Decode explicit stair/slab/partial shape override before 7-bit voxel_img
+    // block_id clamping so architectural blocks keep BOTH exact voxel geometry
+    // and their real PBR material class in colortex1.
     uint corner_stair_shape = 0u;
-    if (block_id >= 128u && block_id <= 143u) {
+    bool has_explicit_shape = false;
+    bool explicit_fixed_shape = false;
+    uint explicit_shape = VOXEL_SHAPE_CUBE;
+
+    if (shape_code >= 1u && shape_code <= 8u) {
+        has_explicit_shape = true;
+        explicit_fixed_shape = true;
+        if (shape_code == 1u) explicit_shape = VOXEL_SHAPE_STAIRS_B_N;
+        else if (shape_code == 2u) explicit_shape = VOXEL_SHAPE_STAIRS_B_E;
+        else if (shape_code == 3u) explicit_shape = VOXEL_SHAPE_STAIRS_B_S;
+        else if (shape_code == 4u) explicit_shape = VOXEL_SHAPE_STAIRS_B_W;
+        else if (shape_code == 5u) explicit_shape = VOXEL_SHAPE_STAIRS_T_N;
+        else if (shape_code == 6u) explicit_shape = VOXEL_SHAPE_STAIRS_T_E;
+        else if (shape_code == 7u) explicit_shape = VOXEL_SHAPE_STAIRS_T_S;
+        else explicit_shape = VOXEL_SHAPE_STAIRS_T_W;
+    } else if (shape_code >= 9u && shape_code <= 24u) {
+        has_explicit_shape = true;
+        explicit_fixed_shape = true;
+        bool top_corner = shape_code >= 17u;
+        uint ci = (shape_code - 9u) & 7u;
+        uint qmask = (ci < 4u) ? (1u << ci) : (0xFu ^ (1u << (7u - ci)));
+        corner_stair_shape = (1u << 29u) | qmask;
+        explicit_shape = top_corner ? VOXEL_SHAPE_STAIRS_T_N : VOXEL_SHAPE_STAIRS_B_N;
+    } else if (shape_code == 25u || shape_code == 26u) {
+        has_explicit_shape = true;
+        explicit_fixed_shape = true;
+        explicit_shape = (shape_code == 25u) ? VOXEL_SHAPE_SLAB_BOTTOM : VOXEL_SHAPE_SLAB_TOP;
+    } else if (shape_code == 27u) {
+        has_explicit_shape = true;
+        explicit_fixed_shape = false;
+    } else if (block_id >= 128u && block_id <= 143u) {
+        // Legacy fallback for corner stairs in 128..143.
         bool top_corner = block_id >= 136u;
         uint ci = (block_id - 128u) & 7u;
         uint qmask = (ci < 4u) ? (1u << ci) : (0xFu ^ (1u << (7u - ci)));
@@ -107,9 +148,8 @@ void update_rt_voxel_grid(
         block_id = top_corner ? 104u : 98u;
     }
 
-    // Full-cube PBR material classes (144..155) keep the 1-vertex-
-    // per-quad full-cube fast path in voxel_img (exact roughness & metalness
-    // flow to 2nd-bounce PT reflections via bufferObject.7 PBR metadata).
+    // Full-cube PBR material classes (144..155) keep the 1-vertex-per-quad
+    // fast path when shape_code == 0; stairs/slabs/walls use their explicit shape.
     if (block_id >= 144u && block_id <= 155u) {
         block_id = 103u;
     }
@@ -125,7 +165,15 @@ void update_rt_voxel_grid(
 
     bool is_emitter = voxel_emitter_id(block_id);
     bool is_fixed_shape = false;
-    uint fixed_shape = is_emitter ? VOXEL_SHAPE_CUBE : get_voxel_fixed_shape(block_id, is_fixed_shape);
+    uint fixed_shape = VOXEL_SHAPE_CUBE;
+    if (!is_emitter) {
+        if (has_explicit_shape) {
+            is_fixed_shape = explicit_fixed_shape;
+            fixed_shape = explicit_shape;
+        } else {
+            fixed_shape = get_voxel_fixed_shape(block_id, is_fixed_shape);
+        }
+    }
 
     // Stairs, vanilla slabs, and full cubes keep their exact shape
     // Reject non-leading quad vertices before transforms or fetches.

@@ -341,14 +341,16 @@ Material material_from(
             break;
 
         case 11u:
-            // Obsidian (glossy volcanic glass, IOR ~1.52 -> F0 = 0.055)
+            // Obsidian (fractured volcanic glass, IOR ~1.49 -> F0 = 0.038;
+            // dark chipped crevices stay matte stone while purple mineral
+            // facets catch soft volcanic glints without a black-plastic sheen)
 #ifdef HARDCODED_SPECULAR
         {
-            float facet = smoothstep(0.04, 0.26, luma);
-            material.roughness = mix(0.22, 0.08, facet);
-            material.f0 = vec3(0.055);
-            material.porosity = 0.0;
-            material.ssr_multiplier = 1.0;
+            float facet = smoothstep(0.06, 0.28, luma);
+            material.roughness = mix(0.54, 0.24, facet);
+            material.f0 = vec3(0.038);
+            material.porosity = 0.05;
+            material.ssr_multiplier = mix(0.45, 0.80, facet);
         }
 #endif
             break;
@@ -752,14 +754,14 @@ Material material_from(
             break;
 
         case 47u:
-            // Pink glow (spawner, dragon_head, crying_obsidian)
+            // Pink glow (spawner, dragon_head, crying_obsidian, charged respawn_anchor)
 #ifdef HARDCODED_SPECULAR
             if (raw_mask == voxel_crying_obsidian_id) {
-                float facet = smoothstep(0.04, 0.26, luma);
-                material.roughness = mix(0.22, 0.08, facet);
-                material.f0 = vec3(0.055);
-                material.porosity = 0.0;
-                material.ssr_multiplier = 1.0;
+                float facet = smoothstep(0.06, 0.28, luma);
+                material.roughness = mix(0.54, 0.24, facet);
+                material.f0 = vec3(0.038);
+                material.porosity = 0.05;
+                material.ssr_multiplier = mix(0.45, 0.80, facet);
             }
 #endif
 #ifdef HARDCODED_EMISSION
@@ -802,12 +804,15 @@ Material material_from(
             break;
 
         case 54u:
-            // Enchanting table / dragon egg (obsidian base)
+            // Enchanting table / dragon egg (volcanic obsidian base)
 #ifdef HARDCODED_SPECULAR
-            material.roughness = 0.18;
-            material.f0 = vec3(0.05);
-            material.porosity = 0.0;
-            material.ssr_multiplier = 1.0;
+        {
+            float facet = smoothstep(0.06, 0.28, luma);
+            material.roughness = mix(0.48, 0.24, facet);
+            material.f0 = vec3(0.038);
+            material.porosity = 0.05;
+            material.ssr_multiplier = mix(0.50, 0.82, facet);
+        }
 #endif
             break;
 
@@ -1090,7 +1095,7 @@ void material_vanilla_pbr_summary(
 
     switch (material_mask) {
         case 8u:   out_rough = 0.12; break; // Ice
-        case 11u:  out_rough = 0.12; break; // Obsidian / crying obsidian
+        case 11u:  out_rough = 0.34; break; // Obsidian / crying obsidian
         case 12u:  out_rough = 0.12; out_metal = true; break; // Polished metals
         case 13u:  out_rough = 0.10; break; // Gems & crystals
         case 18u:  out_rough = 0.20; out_metal = true; break; // Forged metals
@@ -1114,7 +1119,7 @@ void material_vanilla_pbr_summary(
         case 51u:
         case 52u:
         case 53u:  out_rough = 0.30; break; // Froglights
-        case 54u:  out_rough = 0.18; break; // Enchanting table
+        case 54u:  out_rough = 0.32; break; // Enchanting table
         case 55u:  out_rough = 0.10; break; // Amethyst cluster
         case 144u: out_rough = 0.14; break; // Glazed terracotta
         case 145u: out_rough = 0.20; break; // Polished marble/quartz

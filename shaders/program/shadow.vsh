@@ -80,16 +80,18 @@ uniform int renderStage;
 void main() {
 #if defined PROGRAM_SHADOW_SOLID && !defined COLORWHEEL
     vec2 uv = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
-    uint material_mask = uint(max0(mc_Entity.x - 10000.0));
+    uint raw_material_mask = uint(max0(mc_Entity.x - 10000.0));
+    uint material_mask = raw_material_mask & 0xFFu;
     vec3 tint = gl_Color.rgb;
 #else
     uv = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
-    material_mask = uint(max0(mc_Entity.x - 10000.0));
+    uint raw_material_mask = uint(max0(mc_Entity.x - 10000.0));
+    material_mask = raw_material_mask & 0xFFu;
     tint = gl_Color.rgb;
 #endif
 
 #if !defined PROGRAM_SHADOW_ENTITIES || (defined RTGI_VOXELIZE_ENTITIES && RTGI_VOXELIZE_ENTITIES == 1)
-    update_rt_voxel_grid(material_mask, tint, at_midBlock, clamp01(gl_MultiTexCoord1.xy * (1.0 / 240.0)), mc_midTexCoord, uv, at_tangent);
+    update_rt_voxel_grid(raw_material_mask, tint, at_midBlock, clamp01(gl_MultiTexCoord1.xy * (1.0 / 240.0)), mc_midTexCoord, uv, at_tangent);
 #endif
 
 #if defined WORLD_NETHER
