@@ -45,6 +45,29 @@ float froxel_column_max_surface_z(ivec2 xy) {
     return max0(-zw.x / zw.y);
 }
 
+void froxel_accum_xy_nb(
+    uint curr_bank,
+    ivec2 nxy,
+    int z,
+    float sn,
+    float z_prev,
+    bool near_surface,
+    float surf_c,
+    float edge_tol,
+    float w,
+    inout vec3 sum,
+    inout float w_sum
+) {
+    if (nxy.x >= 0 && nxy.x < FROXEL_X && nxy.y >= 0 && nxy.y < FROXEL_Y) {
+        bool nb_hidden = (z_prev > sn + 0.15);
+        bool cross_edge = near_surface && (abs(sn - surf_c) > edge_tol);
+        if (!nb_hidden && !cross_edge) {
+            sum += froxel_load_local_scatter(curr_bank, ivec3(nxy, z)) * w;
+            w_sum += w;
+        }
+    }
+}
+
 // Depth-aware 3x3 XY bilateral filter on local scatter (diagonals reuse axial min depth).
 vec3 froxel_filtered_local_scatter(
     uint curr_bank,
@@ -71,31 +94,14 @@ vec3 froxel_filtered_local_scatter(
     bool near_surface = (z_next > surf_c - 0.5);
     float edge_tol = max(1.5, 0.08 * surf_c);
 
-    const ivec2 offs[8] = ivec2[8](
-        ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1),
-        ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1)
-    );
-    float surf_nb[8] = float[8](
-        surf_l, surf_r, surf_d, surf_u,
-        min(surf_l, surf_d), min(surf_r, surf_d),
-        min(surf_l, surf_u), min(surf_r, surf_u)
-    );
-
-    for (int i = 0; i < 8; ++i) {
-        ivec2 nxy = xy + offs[i];
-        if (nxy.x >= 0 && nxy.x < FROXEL_X && nxy.y >= 0 && nxy.y < FROXEL_Y) {
-            float sn = surf_nb[i];
-            bool nb_hidden = (z_prev > sn + 0.15);
-            bool cross_edge = near_surface && (abs(sn - surf_c) > edge_tol);
-            if (!nb_hidden && !cross_edge) {
-                vec3 sc_n, ext_n;
-                froxel_load_local(curr_bank, ivec3(nxy, z), sc_n, ext_n);
-                float w = (i < 4) ? 1.5 : 1.0;
-                sum += sc_n * w;
-                w_sum += w;
-            }
-        }
-    }
+    froxel_accum_xy_nb(curr_bank, xy + ivec2(-1,  0), z, surf_l, z_prev, near_surface, surf_c, edge_tol, 1.5, sum, w_sum);
+    froxel_accum_xy_nb(curr_bank, xy + ivec2( 1,  0), z, surf_r, z_prev, near_surface, surf_c, edge_tol, 1.5, sum, w_sum);
+    froxel_accum_xy_nb(curr_bank, xy + ivec2( 0, -1), z, surf_d, z_prev, near_surface, surf_c, edge_tol, 1.5, sum, w_sum);
+    froxel_accum_xy_nb(curr_bank, xy + ivec2( 0,  1), z, surf_u, z_prev, near_surface, surf_c, edge_tol, 1.5, sum, w_sum);
+    froxel_accum_xy_nb(curr_bank, xy + ivec2(-1, -1), z, min(surf_l, surf_d), z_prev, near_surface, surf_c, edge_tol, 1.0, sum, w_sum);
+    froxel_accum_xy_nb(curr_bank, xy + ivec2( 1, -1), z, min(surf_r, surf_d), z_prev, near_surface, surf_c, edge_tol, 1.0, sum, w_sum);
+    froxel_accum_xy_nb(curr_bank, xy + ivec2(-1,  1), z, min(surf_l, surf_u), z_prev, near_surface, surf_c, edge_tol, 1.0, sum, w_sum);
+    froxel_accum_xy_nb(curr_bank, xy + ivec2( 1,  1), z, min(surf_r, surf_u), z_prev, near_surface, surf_c, edge_tol, 1.0, sum, w_sum);
 
     return sum * rcp(w_sum);
 }
@@ -153,8 +159,7 @@ void main() {
             if (z + 1 < FROXEL_Z) {
                 float z_after = froxel_u_to_z(float(z + 2) * inv_z_count, z_scale);
                 if (z_after < surf_c - 0.5) {
-                    vec3 next_sc, next_ex;
-                    froxel_load_local(curr_bank, ivec3(xy, z + 1), next_sc, next_ex);
+                    vec3 next_sc = froxel_load_local_scatter(curr_bank, ivec3(xy, z + 1));
                     z_acc += next_sc * 0.20;
                     z_w += 0.20;
                 }

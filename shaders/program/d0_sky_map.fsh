@@ -358,6 +358,21 @@ void main() {
             }
         }
     } else { // Sky, clouds, and aurora without ground fog
+#if defined WORLD_OVERWORLD
+        // 8x8 tile amortization for the 384x216 sky dome (refreshes every 4 frames).
+        // Force full refresh on time jumps, teleports, or startup frames.
+        uint tile_phase = ((uint(texel.x) >> 3u) & 1u) | (((uint(texel.y) >> 3u) & 1u) << 1u);
+        bool force_full = world_age_changed
+            || frameCounter <= 4
+            || dot(camera_delta(), camera_delta()) >= 16.0;
+        if (!force_full && tile_phase != (uint(frameCounter) & 3u)) {
+            vec3 prev_sky = texelFetch(colortex4, texel, 0).rgb;
+            if (!any(isnan(prev_sky)) && !any(isinf(prev_sky))) {
+                sky_map = prev_sky;
+                return;
+            }
+        }
+#endif
         vec3 ray_dir = unproject_sky(uv);
         sky_map = draw_sky(ray_dir);
     }

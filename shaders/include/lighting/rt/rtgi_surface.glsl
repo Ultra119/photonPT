@@ -102,6 +102,7 @@ vec3 rtgi_unproject(
 // Solve clip.xy = ndc * clip.w at a known view-space Z, including off-axis
 // projections. The caller supplies NDC in the selected lattice.
 bool rtgi_view_at_ndc(vec2 ndc, float view_z, mat4 projection, out vec3 view_pos) {
+    view_pos = vec3(0.0);
     vec4 origin = projection[3] + view_z * projection[2];
     vec2 x = projection[0].xy - ndc * projection[0].w;
     vec2 y = projection[1].xy - ndc * projection[1].w;

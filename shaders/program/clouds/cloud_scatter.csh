@@ -220,9 +220,26 @@ void store_voxel(ivec3 id, vec4 field, vec4 moment, vec2 sky_h) {
     imageStore(DEST_IMG, id + ivec3(0, 0, CLOUD_SKY_H_Z_OFFSET), vec4(sky_h, 0.0, 0.0));
 }
 
+float cloud_scatter_state_signature(float depth_m) {
+    return dot(clouds_params.geometry, vec4(1.0, 0.01, 0.01, 0.001))
+        + dot(clouds_params.low_shape, vec4(1.3, 2.7, 3.1, 1.9))
+        + dot(clouds_params.convection, vec4(4.3, 5.1, 6.7, 2.3))
+        + dot(clouds_params.organization, vec4(1.7, 2.9, 3.7, 4.1))
+        + dot(clouds_params.optics, vec4(5.3, 6.1, 7.3, 8.9))
+        + dot(clouds_params.high_and_rays, vec4(1.1, 2.1, 3.3, 4.7))
+        + depth_m * 0.001;
+}
+
 void main() {
     ivec3 id = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(id, GRID_SIZE))) return;
+
+#if CLOUD_PASS >= 1
+    // Skip entire 3D radiance cache rebuild on sub-tick frames where the world-
+    // snapped grid, sun/moon direction, weather, and cloud shape are unchanged:
+    // cloud_light_a_img persists (clear=false) and already holds the exact volume.
+    if (cloud_state_meta.w > 0.5) return;
+#endif
 
 #if (CLOUD_PASS >= 1) && (CLOUD_PASS <= 6)
     // Amortize coarse cascade to 2 iterations/frame (passes 7..8) when warm-started.
@@ -235,9 +252,14 @@ void main() {
     if (clouds_params.low_shape.y <= 0.001
         && clouds_params.convection.z <= 0.001
         && clouds_params.convection.y <= 0.02) {
-#if CLOUD_PASS == 8
+#if CLOUD_PASS == 0
+        if (id == ivec3(0)) {
+            cloud_state_meta.w = 0.0;
+        }
+#elif CLOUD_PASS == 8
         if (id == ivec3(0)) {
             cloud_state_origin.w = 0.0;
+            cloud_state_meta.w = 0.0;
         }
 #endif
         return;
@@ -264,6 +286,25 @@ void main() {
     float cell_z = cloud_dz_at_u(uv.z, depth_m, z_pow, float(GRID_SIZE.z));
 
 #if CLOUD_PASS == 0
+    // Exact change detection: skip rebuilding the persistent 3D radiance volume
+    // on intermediate sub-tick frames (< 50 ms = 1 MC tick, < 0.6% of one 78 m
+    // fine voxel cell) when grid origins, sun/moon dir, weather, and sliders match.
+    float shape_sig = cloud_scatter_state_signature(depth_m);
+    bool unchanged = (cloud_state_origin.w > 0.5)
+        && all(equal(cloud_state_origin.xy, coarse_origin))
+        && all(equal(cloud_state_fine.xy, fine_origin))
+        && (dot(cloud_state_light.xyz, light) > 0.999995)
+        && (abs(cloud_state_light.w - rainStrength) < 1e-4)
+        && (abs(cloud_state_origin.z - depth_m) < 0.5)
+        && (abs(cloud_state_meta.y - world_age) < 0.02)
+        && (abs(cloud_state_meta.z - shape_sig) < 1e-3);
+    if (unchanged) {
+        if (id == ivec3(0)) {
+            cloud_state_meta.w = 1.0;
+        }
+        return;
+    }
+
     // Coarse 64x64x16 init with world-shifted warm-start from bufferObject.5
     ivec2 delta = ivec2(round((coarse_origin - cloud_state_origin.xy) / CLOUD_COARSE_CELL));
     bool warm = (cloud_state_origin.w > 0.5)
@@ -273,6 +314,7 @@ void main() {
         && (max(abs(delta.x), abs(delta.y)) <= 8);
     if (id == ivec3(0)) {
         cloud_state_meta.x = warm ? 1.0 : 0.0;
+        cloud_state_meta.w = 0.0;
     }
     // Hoist zone shape and sparse Cb cell for this voxel.
     vec3 zone_hft = sample_cloud_zone_hft_world(world_xz);
@@ -345,7 +387,7 @@ void main() {
         cloud_state_light = vec4(light, rainStrength);
         cloud_state_origin = vec4(coarse_origin, depth_m, 1.0);
         cloud_state_fine = vec4(fine_origin, z_pow, float(frameCounter));
-        cloud_state_meta = vec4(0.0);
+        cloud_state_meta = vec4(0.0, world_age, cloud_scatter_state_signature(depth_m), 0.0);
     }
 #endif
     vec4 self = texelFetch(SRC_SAMPLER, id, 0);

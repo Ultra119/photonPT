@@ -32,29 +32,28 @@ struct EmitterLocalCache {
 
 // Local 2x2x2 Level-1 (16^3) weight anchored to `origin`; super-bricks outside
 // are >= 8 blocks away so smoothstep(64, 0, dist_sq) hits exact C^1 zero (no seams).
-float emitter_local_l1_weight(
-    ivec3 p, ivec3 l1_size, int l1_offset, vec3 origin, vec3 normal, bvec3 pos_normal,
-    out uint count
+// Returns uvec2(floatBitsToUint(weight), count) by value (0 out params).
+uvec2 emitter_local_l1_weight(
+    ivec3 p, ivec3 l1_size, int l1_offset, vec3 origin, vec3 normal, bvec3 pos_normal
 ) {
     vec3 lo = vec3(p) * 16.0;
     vec3 hi = min(lo + 16.0, rt_voxel_size_f);
     vec3 delta = origin - clamp(origin, lo, hi);
     float distance_sq = dot(delta, delta);
     if (distance_sq >= 64.0) {
-        count = 0u;
-        return 0.0;
+        return uvec2(0u);
     }
     vec3 furthest = mix(lo, hi, pos_normal);
     if (dot(furthest - origin, normal) < -voxel_endpoint_epsilon) {
-        count = 0u;
-        return 0.0;
+        return uvec2(0u);
     }
-    count = load_emitter_word(l1_offset + emitter_flatten(p, l1_size));
+    uint count = load_emitter_word(l1_offset + emitter_flatten(p, l1_size));
     if (count == 0u) {
-        return 0.0;
+        return uvec2(0u);
     }
     float fade = smoothstep(64.0, 0.0, distance_sq);
-    return fade * float(count) / (1.0 + max(distance_sq, 16.0));
+    float w = fade * float(count) / (1.0 + max(distance_sq, 16.0));
+    return uvec2(floatBitsToUint(w), count);
 }
 
 EmitterLocalCache build_emitter_local_cache(vec3 origin, vec3 normal, float max_distance) {
@@ -67,8 +66,8 @@ EmitterLocalCache build_emitter_local_cache(vec3 origin, vec3 normal, float max_
     uint active_mask = 0u;
     for (int i = 0; i < 8; ++i) {
         ivec3 p = l1_base + ivec3(i & 1, (i >> 1) & 1, i >> 2);
-        uint cnt;
-        float w = emitter_local_l1_weight(p, l1_size, l1_offset, origin, normal, pos_normal, cnt);
+        uvec2 wc = emitter_local_l1_weight(p, l1_size, l1_offset, origin, normal, pos_normal);
+        float w = uintBitsToFloat(wc.x);
         if (w > 0.0) {
             local_total += w;
             active_mask |= 1u << uint(i);
@@ -105,8 +104,9 @@ float emitter_local_cell_pmf(
         return cnt > 0u ? (1.0 / float(cnt)) : 0.0;
     }
     bvec3 pos_normal = greaterThanEqual(normal, vec3(0.0));
-    uint cnt;
-    float w = emitter_local_l1_weight(p, l1_size, l1_offset, origin, normal, pos_normal, cnt);
+    uvec2 wc = emitter_local_l1_weight(p, l1_size, l1_offset, origin, normal, pos_normal);
+    float w = uintBitsToFloat(wc.x);
+    uint cnt = wc.y;
     return (w > 0.0 && cnt > 0u) ? ((w / lcache.local_total) / float(cnt)) : 0.0;
 }
 
@@ -336,14 +336,14 @@ EmitterSelection select_voxel_emitter_sampled(
                 int bit = findLSB(mask);
                 mask &= mask - 1u;
                 ivec3 p = lcache.l1_base + ivec3(bit & 1, (bit >> 1) & 1, bit >> 2);
-                uint cnt;
-                float w = emitter_local_l1_weight(
-                    p, l1_size, l1_offset, origin, normal, pos_normal, cnt
+                uvec2 wc = emitter_local_l1_weight(
+                    p, l1_size, l1_offset, origin, normal, pos_normal
                 );
+                float w = uintBitsToFloat(wc.x);
                 if (w > 0.0) {
                     chosen_p = p;
                     chosen_prob = w / lcache.local_total;
-                    chosen_cnt = cnt;
+                    chosen_cnt = wc.y;
                     if (pick < w) {
                         break;
                     }
@@ -544,6 +544,11 @@ vec4 sample_direct_emitter_ex(
         return rejected;
     }
 
+    // Precompute MIS-weighted emission in f16vec3 before the visibility DDA.
+    float mis = power_mis(emitter_nee_mis_bias * light_pdf, bsdf_ray_count * bsdf_pdf);
+    vec3 pre_rad = get_voxel_emission(block_id, box) * ((bsdf_pdf / light_pdf) * mis);
+    f16vec3 pre_rad_h = f16vec3(min(max0(pre_rad), vec3(65504.0)));
+
     // Include the sampled face in the half-open segment. Require the first
     // entry to match both the selected voxel and its sampled face.
     float end = min(distance_to_light + voxel_endpoint_epsilon, max_distance);
@@ -553,8 +558,7 @@ vec4 sample_direct_emitter_ex(
         return rejected;
     }
 
-    float mis = power_mis(emitter_nee_mis_bias * light_pdf, bsdf_ray_count * bsdf_pdf);
-    vec3 radiance = get_voxel_emission(block_id, box) * hit.transmittance * ((bsdf_pdf / light_pdf) * mis);
+    vec3 radiance = vec3(pre_rad_h) * hit.transmittance;
     sampled_cell = selected.cell;
     return vec4(radiance, 2.0);
 }

@@ -42,10 +42,7 @@ uniform sampler2D colortex7;  // Full-res analytic highlight bokeh splats
 uniform sampler2D colortex15; // G: scene history guide on the resolved lattice
 #endif // LoD declares colortex15 in lod_mod_support.glsl.
 uniform sampler2D colortex1; // G-buffer, or TAAU minimum color and flat normal
-
-#ifdef TAAU
-uniform sampler2D colortex2; // TAA max color
-#endif
+uniform sampler2D colortex2; // Optical glass filter (!TAAU), or TAAU max color
 
 uniform sampler2D depthtex0;
 uniform sampler2D depthtex1;
@@ -163,65 +160,66 @@ vec3 neighborhood_clipping(
     float dof_reject,
     bool is_sky_pixel,
     out bool history_clipped,
-    out vec3 out_min_color,
-    out vec3 out_max_color,
+    out vec2 out_luma_minmax,
     out float pixel_outlier,
     out float bright_pinpoint,
     out vec3 out_gaussian_rgb
 ) {
-    vec3 min_color, max_color;
+    // Stream 3x3 neighborhood in YCoCg instead of holding all 9 taps live.
+    vec3 e = rgb_to_ycocg(current_color);
+    vec3 cross_min = e;
+    vec3 cross_max = e;
+    vec3 box_min = e;
+    vec3 box_max = e;
+    vec3 m1 = e;
+    vec3 m2 = e * e;
+    vec3 gauss_ycocg = 4.0 * e;
 
-    // Fetch 3x3 neighborhood
-    // a b c
-    // d e f
-    // g h i
-    vec3 a = scene_color(clamp(texel + ivec2(-1, 1), ivec2(0), last_texel));
-    vec3 b = scene_color(clamp(texel + ivec2(0, 1), ivec2(0), last_texel));
-    vec3 c = scene_color(clamp(texel + ivec2(1, 1), ivec2(0), last_texel));
-    vec3 d = scene_color(clamp(texel + ivec2(-1, 0), ivec2(0), last_texel));
-    vec3 e = current_color;
-    vec3 f = scene_color(clamp(texel + ivec2(1, 0), ivec2(0), last_texel));
-    vec3 g = scene_color(clamp(texel + ivec2(-1, -1), ivec2(0), last_texel));
-    vec3 h = scene_color(clamp(texel + ivec2(0, -1), ivec2(0), last_texel));
-    vec3 i = scene_color(clamp(texel + ivec2(1, -1), ivec2(0), last_texel));
+    // Cardinal taps (weight 2 in 1-2-1 Gaussian, included in cross & box min/max)
+    vec3 t = rgb_to_ycocg(reinhard(scene_color(clamp(texel + ivec2(0, 1), ivec2(0), last_texel))));
+    cross_min = min(cross_min, t); cross_max = max(cross_max, t);
+    m1 += t; m2 += t * t; gauss_ycocg += 2.0 * t;
 
-    // Convert to YCoCg
-    // Clipping in a luminance-chrominance color space is superior because the
-    // eyes are more sensitive to luminance than chrominance so an AABB where
-    // luminance is one of the axes will result in less visible ghosting than
-    // one which is not aligned to the luminance
-    a = rgb_to_ycocg(reinhard(a));
-    b = rgb_to_ycocg(reinhard(b));
-    c = rgb_to_ycocg(reinhard(c));
-    d = rgb_to_ycocg(reinhard(d));
-    // current_color is already in Reinhard space from main().
-    e = rgb_to_ycocg(e);
-    f = rgb_to_ycocg(reinhard(f));
-    g = rgb_to_ycocg(reinhard(g));
-    h = rgb_to_ycocg(reinhard(h));
-    i = rgb_to_ycocg(reinhard(i));
+    t = rgb_to_ycocg(reinhard(scene_color(clamp(texel + ivec2(-1, 0), ivec2(0), last_texel))));
+    cross_min = min(cross_min, t); cross_max = max(cross_max, t);
+    m1 += t; m2 += t * t; gauss_ycocg += 2.0 * t;
 
-    // Soft minimum and maximum ("Hybrid Reconstruction Antialiasing")
-    //        b         a b c
-    // (min d e f + min d e f) / 2
-    //        h         g h i
-    min_color = min_of(b, d, e, f, h);
-    min_color += min_of(min_color, a, c, g, i);
-    min_color *= 0.5;
+    t = rgb_to_ycocg(reinhard(scene_color(clamp(texel + ivec2(1, 0), ivec2(0), last_texel))));
+    cross_min = min(cross_min, t); cross_max = max(cross_max, t);
+    m1 += t; m2 += t * t; gauss_ycocg += 2.0 * t;
 
-    max_color = max_of(b, d, e, f, h);
-    max_color += max_of(max_color, a, c, g, i);
-    max_color *= 0.5;
+    t = rgb_to_ycocg(reinhard(scene_color(clamp(texel + ivec2(0, -1), ivec2(0), last_texel))));
+    cross_min = min(cross_min, t); cross_max = max(cross_max, t);
+    m1 += t; m2 += t * t; gauss_ycocg += 2.0 * t;
+
+    box_min = cross_min;
+    box_max = cross_max;
+
+    // Corner taps (weight 1 in 1-2-1 Gaussian, included in box min/max)
+    t = rgb_to_ycocg(reinhard(scene_color(clamp(texel + ivec2(-1, 1), ivec2(0), last_texel))));
+    box_min = min(box_min, t); box_max = max(box_max, t);
+    m1 += t; m2 += t * t; gauss_ycocg += t;
+
+    t = rgb_to_ycocg(reinhard(scene_color(clamp(texel + ivec2(1, 1), ivec2(0), last_texel))));
+    box_min = min(box_min, t); box_max = max(box_max, t);
+    m1 += t; m2 += t * t; gauss_ycocg += t;
+
+    t = rgb_to_ycocg(reinhard(scene_color(clamp(texel + ivec2(-1, -1), ivec2(0), last_texel))));
+    box_min = min(box_min, t); box_max = max(box_max, t);
+    m1 += t; m2 += t * t; gauss_ycocg += t;
+
+    t = rgb_to_ycocg(reinhard(scene_color(clamp(texel + ivec2(1, -1), ivec2(0), last_texel))));
+    box_min = min(box_min, t); box_max = max(box_max, t);
+    m1 += t; m2 += t * t; gauss_ycocg += t;
+
+    vec3 min_color = 0.5 * (cross_min + box_min);
+    vec3 max_color = 0.5 * (cross_max + box_max);
 
     pixel_outlier = 0.0;
     bright_pinpoint = 0.0;
 #ifdef TAA_VARIANCE_CLIPPING
-    // Variance clipping ("An Excursion in Temporal Supersampling")
-    mat2x3 moments;
-    moments[0] = (1.0 / 9.0) * (a + b + c + d + e + f + g + h + i);
-    moments[1] = (1.0 / 9.0)
-        * (a * a + b * b + c * c + d * d + e * e + f * f + g * g + h * h
-           + i * i);
+    vec3 mu = (1.0 / 9.0) * m1;
+    vec3 m2_avg = (1.0 / 9.0) * m2;
 
     // Strictness parameter: wider AABB reduces sub-pixel ping-pong flicker on
     // foliage, distant edges, and water sparkles while still clipping ghosts.
@@ -236,8 +234,7 @@ vec3 neighborhood_clipping(
     // Tighten clamp on defocused bokeh and splats during motion or focus pulls.
     gamma = mix(gamma, 1.12, clamp01(dof_reject));
 
-    vec3 mu = moments[0];
-    vec3 sigma = sqrt(max0(moments[1] - moments[0] * moments[0]));
+    vec3 sigma = sqrt(max0(m2_avg - mu * mu));
 
     // Detect isolated 1-px pinholes (edges <= 1.41, isolated gaps ~2.83).
     float center_z = abs(e.x - mu.x) / max(sigma.x, 0.02);
@@ -262,8 +259,7 @@ vec3 neighborhood_clipping(
 #endif
 
     // 3x3 Gaussian (1-2-1) in Reinhard YCoCg from already-fetched taps (0 extra fetches)
-    vec3 gauss_ycocg = (4.0 * e + 2.0 * (b + d + f + h) + (a + c + g + i)) * (1.0 / 16.0);
-    out_gaussian_rgb = max0(ycocg_to_rgb(gauss_ycocg));
+    out_gaussian_rgb = max0(ycocg_to_rgb(gauss_ycocg * (1.0 / 16.0)));
 
     // Perform AABB clipping in YCoCg space, which results in a tighter AABB
     // because luminance (Y) is separated from chrominance (CoCg) as its own
@@ -273,8 +269,7 @@ vec3 neighborhood_clipping(
     if (taa_high > 1e-4 && !is_sky_pixel) {
         history_color = mix(history_color, raw_history, 0.65 * taa_high * (1.0 - clamp01(dof_reject)));
     }
-    out_min_color = min_color;
-    out_max_color = max_color;
+    out_luma_minmax = vec2(min_color.x, max_color.x);
 
     return history_color;
 }
@@ -421,18 +416,19 @@ void main() {
 
 #ifndef TAAU
         bool history_clipped;
-        vec3 min_color, max_color, gaussian_rgb;
+        vec2 luma_minmax;
+        vec3 gaussian_rgb;
         history_color = neighborhood_clipping(texel, last_texel, current_color,
                                               history_color, distance_factor,
                                               motion_pixels, dof_reject,
                                               is_sky_pixel,
-                                              history_clipped, min_color,
-                                              max_color, pixel_outlier,
-                                              star_exempt, gaussian_rgb);
+                                              history_clipped, luma_minmax,
+                                              pixel_outlier, star_exempt,
+                                              gaussian_rgb);
         // Damp sub-pixel shimmer when stationary.
-        float luma_span = max(max_color.x - min_color.x, 1e-4);
-        float luma_margin = min(history_color.x - min_color.x,
-                                max_color.x - history_color.x) / luma_span;
+        float luma_span = max(luma_minmax.y - luma_minmax.x, 1e-4);
+        float luma_margin = min(history_color.x - luma_minmax.x,
+                                luma_minmax.y - history_color.x) / luma_span;
         float edge_flicker = history_clipped ? 1.0 : (1.0 - smoothstep(0.0, 0.35, luma_margin));
         history_color = ycocg_to_rgb(history_color);
 
@@ -451,7 +447,7 @@ void main() {
             alpha = max(alpha * (1.0 - 0.65 * pixel_outlier), damp_floor);
         } else {
             // Exempt pinpoint stars from TAA clamping in motion.
-            float dark_sky = 1.0 - smoothstep(0.10, 0.25, min_color.x);
+            float dark_sky = 1.0 - smoothstep(0.10, 0.25, luma_minmax.x);
             float star_trail = dark_sky
                 * smoothstep(0.003, 0.015, hist_luma - curr_luma * 1.35);
             float star_motion = smoothstep(0.02, 0.30, motion_pixels);

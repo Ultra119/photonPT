@@ -59,44 +59,42 @@ vec4 common_fog(float view_dist, const bool sky) {
 #endif
 
     // Lava fog
-    float lava_fog = spherical_fog(
-        view_dist,
-        lava_fog_start,
-        lava_fog_density * float(isEyeInWater == 2)
-    );
-    fog.rgb += lava_fog_color - lava_fog_color * lava_fog;
-    fog.a *= lava_fog;
-
-    // Powdered snow fog
-    float snow_fog = spherical_fog(
-        view_dist,
-        snow_fog_start,
-        snow_fog_density * float(isEyeInWater == 3)
-    );
-    fog.rgb += snow_fog_color - snow_fog_color * snow_fog;
-    fog.a *= snow_fog;
+    if (isEyeInWater == 2) {
+        float lava_fog = spherical_fog(view_dist, lava_fog_start, lava_fog_density);
+        fog.rgb += lava_fog_color - lava_fog_color * lava_fog;
+        fog.a *= lava_fog;
+    } else if (isEyeInWater == 3) {
+        // Powdered snow fog
+        float snow_fog = spherical_fog(view_dist, snow_fog_start, snow_fog_density);
+        fog.rgb += snow_fog_color - snow_fog_color * snow_fog;
+        fog.a *= snow_fog;
+    }
 
     // Blindness fog
-    fog *= mix(
-        1.0,
-        spherical_fog(
-            view_dist,
-            blindness_fog_start,
-            blindness * blindness_fog_density
-        ),
-        blindness
-    );
+    if (blindness > eps) {
+        fog *= mix(
+            1.0,
+            spherical_fog(
+                view_dist,
+                blindness_fog_start,
+                blindness * blindness_fog_density
+            ),
+            blindness
+        );
+    }
 
     // Darkness fog
-    fog *= mix(
-        1.0,
-        spherical_fog(
-            view_dist,
-            darkness_fog_start,
-            darknessFactor * darkness_fog_density
-        ),
-        darknessFactor
-    );
+    if (darknessFactor > eps) {
+        fog *= mix(
+            1.0,
+            spherical_fog(
+                view_dist,
+                darkness_fog_start,
+                darknessFactor * darkness_fog_density
+            ),
+            darknessFactor
+        );
+    }
 
 #if defined WORLD_NETHER && !defined VL
     // Nether fog

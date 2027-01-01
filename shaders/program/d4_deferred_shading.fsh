@@ -34,10 +34,12 @@ flat in vec3 sky_sh_z;
 #if defined WORLD_OVERWORLD
 flat in vec3 sun_color;
 flat in vec3 moon_color;
+flat in float min_cloud_dist;
 
 #include "/include/fog/overworld/parameters.glsl"
-flat in OverworldFogParameters fog_params;
-
+#define CLOUD_D1_SETUP_SSBO
+#include "/include/sky/clouds/scatter_clipmap.glsl"
+OverworldFogParameters fog_params;
 
 flat in float rainbow_amount;
 #endif
@@ -186,23 +188,20 @@ const bool colortex11MipmapEnabled = true;
 #endif
 
 #ifdef PT_REFLECTIONS
-vec3 sample_pt_reflections(
+vec4 sample_pt_reflections(
     ivec2 pixel,
     ivec2 full_size,
-    bool is_hand,
-    out bool valid
+    bool is_hand
 ) {
-    valid = false;
     ivec2 active_dims = pt_refl_active_dims(full_size);
     if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, active_dims))) {
-        return vec3(0.0);
+        return vec4(0.0);
     }
     PtReflSample s = pt_refl_load(0, pixel, full_size);
     if (s.hit_dist <= 0.0 || s.is_hand != is_hand) {
-        return vec3(0.0);
+        return vec4(0.0);
     }
-    valid = true;
-    return s.radiance;
+    return vec4(s.radiance, 1.0);
 }
 #endif
 
@@ -260,10 +259,7 @@ void main() {
 
     ivec2 texel = ivec2(gl_FragCoord.xy);
 
-    // Sample textures
-
-    float depth = texelFetch(combined_depth_tex, texel, 0).x;
-    vec4 gbuffer_data_0 = texelFetch(colortex1, texel, 0);
+    // Sample opaque depth (defer colortex1 fetch past sky early-out unless VOXY needs it)
 
     RtgiOpaqueDepth surface = rtgi_opaque_depth(texel);
     bool is_hand = surface.kind == rtgi_hand;
@@ -273,6 +269,7 @@ void main() {
     float depth_lod = is_lod ? surface.depth : rtgi_lod_depth(texel);
 #endif
 #ifdef VOXY
+    vec4 gbuffer_data_0 = texelFetch(colortex1, texel, 0);
     // Voxy draws both layers before deferred. Keep the opaque G-buffer for
     // lighting and pass the front layer to fog and water on the next bank.
     float front_depth_lod = texelFetch(lod_depth_tex, texel, 0).r;
@@ -347,6 +344,9 @@ void main() {
         fragment_color = purkinje_shift(fragment_color, vec2(0.0, 1.0));
     } else { // Terrain
         // Unpack gbuffer data
+#ifndef VOXY
+        vec4 gbuffer_data_0 = texelFetch(colortex1, texel, 0);
+#endif
 
         mat4x2 data = mat4x2(
             unpack_unorm_2x8(gbuffer_data_0.x),
@@ -363,7 +363,9 @@ void main() {
         // Cloud shadows
 
 #if defined WORLD_OVERWORLD && defined CLOUD_SHADOWS
-        float cloud_shadows = get_cloud_shadows(colortex8, position_scene);
+        float cloud_shadows = (light_dir.y > 0.001)
+            ? get_cloud_shadows(colortex8, position_scene)
+            : 1.0;
 #else
         const float cloud_shadows = 1.0;
 #endif
@@ -656,28 +658,38 @@ void main() {
 #endif
                 );
             if (pt_refl_eligible && material.roughness <= pt_refl_max_roughness) {
-                bool pt_valid = false;
-                vec3 pt_in = sample_pt_reflections(texel, full_size, is_hand, pt_valid);
-                if (pt_valid) {
-                    vec3 pt_spec = pt_in * pt_refl_demodulated_weight(material, NoV);
+                vec4 pt_in = sample_pt_reflections(texel, full_size, is_hand);
+                if (pt_in.w > 0.5) {
+                    vec3 pt_spec = pt_in.rgb * pt_refl_demodulated_weight(material, NoV);
                     fragment_color += pt_spec * (1.0 - pt_far_fade);
                 }
             }
 #endif
 #if defined ENVIRONMENT_REFLECTIONS || defined SKY_REFLECTIONS
             if (ssr_weight > 1e-3) {
-                mat3 tbn = get_tbn_matrix(normal);
-
+#if defined WORLD_OVERWORLD
+                fog_params.rayleigh_scattering_coeff = cloud_d1_fog_rayleigh.rgb;
+                fog_params.mie_scattering_coeff = cloud_d1_fog_mie_scat.rgb;
+                fog_params.mie_extinction_coeff = cloud_d1_fog_mie_ext.rgb;
+                fog_params.falloff_start = cloud_d1_fog_falloff.xy;
+                fog_params.falloff_half_life = cloud_d1_fog_falloff.zw;
+#endif
+                float ssr_depth = surface.depth;
+#ifdef LOD_MOD_ACTIVE
+                if (is_lod) {
+                    ssr_depth = texelFetch(combined_depth_tex, texel, 0).x;
+                }
+#endif
                 fragment_color += get_specular_reflections(
                     material,
-                    tbn,
-                    vec3(uv, depth),
+                    mat3(1.0),
+                    vec3(uv, ssr_depth),
                     position_view,
                     position_scene + cameraPosition,
                     normal,
                     flat_normal,
                     direction_world,
-                    direction_world * tbn,
+                    vec3(0.0),
                     light_levels.y,
                     cloud_shadows,
                     false
@@ -695,32 +707,36 @@ void main() {
         fragment_color = fragment_color * fog.a + fog.rgb;
 
 #if defined WORLD_OVERWORLD
-        // Fetch clouds/aurora after diffuse and SSR to reduce live VGPRs.
-        float clouds_apparent_distance;
-        vec4 clouds_and_aurora
-            = read_clouds_and_aurora(uv, clouds_apparent_distance);
-
-        // Apply clouds in front of terrain
-
-        if (sqr(clouds_apparent_distance) < length_squared(position_view)) {
-            fragment_color
-                = fragment_color * clouds_and_aurora.w + clouds_and_aurora.xyz;
-        }
-
-        // Apply rainbows in front of terrain
-
+        // Skip cloud fetches when no cloud can lie in front of terrain or rainbow.
+        bool need_terrain_clouds = (view_distance >= min_cloud_dist);
 #ifdef RAINBOWS
-        if (rainbow_amount > eps) {
-            fragment_color = draw_rainbows(
-                fragment_color,
-                direction_world,
-                min(view_distance,
-                    mix(clouds_apparent_distance,
-                        1e6,
-                        linear_step(1.0, 0.95, clouds_and_aurora.w)))
-            );
-        }
+        need_terrain_clouds = need_terrain_clouds || (rainbow_amount > eps);
 #endif
+        if (need_terrain_clouds) {
+            float clouds_apparent_distance;
+            vec4 clouds_and_aurora
+                = read_clouds_and_aurora(uv, clouds_apparent_distance);
+
+            // Apply clouds in front of terrain
+            if (sqr(clouds_apparent_distance) < length_squared(position_view)) {
+                fragment_color
+                    = fragment_color * clouds_and_aurora.w + clouds_and_aurora.xyz;
+            }
+
+            // Apply rainbows in front of terrain
+#ifdef RAINBOWS
+            if (rainbow_amount > eps) {
+                fragment_color = draw_rainbows(
+                    fragment_color,
+                    direction_world,
+                    min(view_distance,
+                        mix(clouds_apparent_distance,
+                            1e6,
+                            linear_step(1.0, 0.95, clouds_and_aurora.w)))
+                );
+            }
+#endif
+        }
 #endif
 
         // Apply purkinje shift

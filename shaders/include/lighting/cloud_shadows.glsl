@@ -96,15 +96,19 @@ vec2 render_cloud_shadow_map(vec2 uv) {
         float ds = (last - first) / float(steps);
         // Hoist zone shape and sparse Cb cell for the shadow ray.
         vec3 mid_pos = local_origin + light_dir * (0.5 * (first + last));
-        vec3 zone_hft = sample_cloud_zone_hft(mid_pos);
+        f16vec3 zone_hft = f16vec3(sample_cloud_zone_hft(mid_pos));
         vec4 cb_cache = cloud_cb_cache_nearby(mid_pos, 0.5 * max(last - first, 0.0) + 500.0);
+        float inv_height_range = rcp(cloud_height_range);
+        float base_alt = bottom - planet_radius;
         for (int i = 0; i < steps && shadow.x > 0.005; ++i) {
             vec3 local_pos = local_origin + light_dir * (first + ds * (float(i) + 0.5));
             if (cloud_column_is_empty_cb(local_pos, cb_cache)) continue;
-            float density = sample_cloud_macro_density_cached(local_pos, 3000.0, zone_hft, cb_cache);
+            float density = sample_cloud_macro_density_cached(local_pos, 3000.0, vec3(zone_hft), cb_cache);
             if (density > eps) {
                 float height = troposphere_height(local_pos);
-                cloud_shadow_step(shadow, density * extinction * ds, (bottom - planet_radius) + height);
+                float transmission = exp(-density * extinction * ds);
+                shadow.x *= transmission;
+                shadow.y = mix((base_alt + height) * inv_height_range, shadow.y, transmission);
             }
         }
     }

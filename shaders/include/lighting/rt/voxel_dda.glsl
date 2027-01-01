@@ -221,7 +221,7 @@ vec4 voxel_plant_cross_hit_nd(
 
 vec4 voxel_shape_hit_nd(
     VoxelRay ray, ivec3 cell, uint payload, uint block_id, uint shape, float start, float end,
-    vec3 entry_normal
+    vec3 entry_normal, bool is_spec_mode
 ) {
     vec3 base = vec3(cell);
     if ((payload >> 31u) != 0u) {
@@ -234,7 +234,7 @@ vec4 voxel_shape_hit_nd(
     if (shape == VOXEL_SHAPE_PLANT) {
         return voxel_plant_cross_hit_nd(ray, cell, start, end);
     }
-    if (block_id == 1u) {
+    if (is_spec_mode && block_id == 1u) {
         return voxel_box_hit_nd(
             ray, base, base + vec3(1.0, 0.875, 1.0), start, end, entry_normal
         );
@@ -600,7 +600,7 @@ VoxelHit trace_voxel_segment(
                                 em += f16vec3(min(tr_work * get_voxel_emission(payload), vec3(65000.0)));
                             }
                         } else {
-                            vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal));
+                            vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal), is_spec_mode);
                             if (hit_nd.w >= 0.0) {
                                 float hit_distance = hit_nd.w;
                                 vec3 normal = hit_nd.xyz;
@@ -609,7 +609,7 @@ VoxelHit trace_voxel_segment(
                                 // (preserve tall waterfalls where water continues above), and
                                 // pass through buried glow-lichen decal faces/edges.
                                 bool pass_buried_decal = false;
-                                if (block_id == 1u && abs(normal.y) < 0.5) {
+                                if (is_spec_mode && block_id == 1u && abs(normal.y) < 0.5) {
                                     ivec3 above = cell + ivec3(0, 1, 0);
                                     bool above_water = is_inside_voxel_grid(above)
                                         && voxel_block_id(texelFetch(voxel_grid, above, 0).r) == 1u;
@@ -792,7 +792,7 @@ VoxelHit trace_voxel_visibility_compact(
                         tr *= f16((block_id == 31u) ? 0.50 : 0.40);
                     } else if (!voxel_thin_plant_emitter(block_id)) {
                         uint shape = (payload >> 31u) != 0u ? VOXEL_SHAPE_CUBE : ((payload >> 19u) & 15u);
-                        vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal));
+                        vec4 hit_nd = voxel_shape_hit_nd(ray, cell, payload, block_id, shape, t, cell_end, vec3(entry_normal), false);
                         if (hit_nd.w >= 0.0) {
                             float hit_distance = hit_nd.w;
                             vec3 normal = hit_nd.xyz;

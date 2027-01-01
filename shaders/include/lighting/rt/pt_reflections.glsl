@@ -42,8 +42,16 @@ bool pt_refl_is_cutout(uint block_id, uint shape_class) {
         || block_id == 127u;
 }
 
+struct PtReflAtlasSample {
+    vec3 albedo;
+    vec3 tex_srgb;
+    float tex_alpha;
+    uint pbr_meta;
+    bool is_textured;
+};
+
 // Sample block_atlas albedo, raw sRGB, and alpha using face-cache UV rect and D4 orientation.
-vec3 pt_refl_sample_atlas_albedo(
+PtReflAtlasSample pt_refl_sample_atlas_albedo(
     ivec3 voxel_cell,
     uint block_id,
     uint shape_class,
@@ -51,16 +59,9 @@ vec3 pt_refl_sample_atlas_albedo(
     vec3 hit_normal,
     float ray_dist,
     float roughness,
-    vec3 fallback_albedo,
-    out vec3 out_tex_srgb,
-    out bool is_textured,
-    out float out_tex_alpha,
-    out uint out_pbr_meta
+    vec3 fallback_albedo
 ) {
-    is_textured = false;
-    out_tex_srgb = vec3(1.0);
-    out_tex_alpha = 1.0;
-    out_pbr_meta = 0u;
+    PtReflAtlasSample res = PtReflAtlasSample(fallback_albedo, vec3(1.0), 1.0, 0u, false);
 #ifdef VOXEL_FACE_CACHE_ACTIVE
     bool is_plant = (shape_class == VOXEL_SHAPE_PLANT);
     bool is_iso_cutout = voxel_face_is_isotropic_cutout(block_id, shape_class);
@@ -73,7 +74,7 @@ vec3 pt_refl_sample_atlas_albedo(
         found = voxel_face_cache_query(world_cell, hit_face ^ 1u, entry);
     }
     if (found) {
-        out_pbr_meta = entry.pbr_meta;
+        res.pbr_meta = entry.pbr_meta;
         if (entry.has_atlas_uv) {
             vec3 hit_local = clamp(hit_voxel - vec3(voxel_cell), vec3(0.0), vec3(1.0));
             vec2 atlas_uv;
@@ -98,22 +99,24 @@ vec3 pt_refl_sample_atlas_albedo(
             float mip = cutout ? min(raw_mip, 0.5) : raw_mip;
             vec4 tex_s = textureLod(block_atlas, atlas_uv, mip);
             if (!any(isnan(tex_s)) && !any(isinf(tex_s))) {
-                is_textured = true;
-                out_tex_alpha = tex_s.a;
+                res.is_textured = true;
+                res.tex_alpha = tex_s.a;
                 if (tex_s.a > 0.08) {
                     vec3 srgb_tinted = clamp01(tex_s.rgb * entry.tint_srgb);
                     vec3 lin709 = srgb_eotf_inv(srgb_tinted);
-                    out_tex_srgb = srgb_tinted;
-                    return max0(lin709 * rec709_to_working_color);
+                    res.tex_srgb = srgb_tinted;
+                    res.albedo = max0(lin709 * rec709_to_working_color);
+                    return res;
                 }
                 if (block_id == 5u) {
-                    return fallback_albedo * 0.55;
+                    res.albedo = fallback_albedo * 0.55;
+                    return res;
                 }
             }
         }
     }
 #endif
-    return fallback_albedo;
+    return res;
 }
 
 // Specular emitter radiance matching raster emission (no area_scale boost).
@@ -247,14 +250,15 @@ vec3 pt_refl_apply_hit_fog(vec3 rad, float dist, float receiver_skylight) {
 }
 
 // Analytic line-segment phase and inverse-square integral for local emitter mist halos.
-float pt_refl_segment_phase_atten(
-    vec3 to_emit, vec3 ray_dir, float d1, out float dist_near, out float s_near
+// Returns vec3(seg_atten, dist_near, s_near).
+vec3 pt_refl_segment_phase_atten(
+    vec3 to_emit, vec3 ray_dir, float d1
 ) {
     float t_rel = dot(to_emit, ray_dir);
     float dist_sq = dot(to_emit, to_emit);
     float perp_sq = max(dist_sq - t_rel * t_rel, 0.0);
-    s_near = clamp(t_rel, 0.0, d1);
-    dist_near = sqrt(max(perp_sq + sqr(s_near - t_rel), 1e-6));
+    float s_near = clamp(t_rel, 0.0, d1);
+    float dist_near = sqrt(max(perp_sq + sqr(s_near - t_rel), 1e-6));
 
     float h = sqrt(perp_sq + 0.75);
     float inv_h = rcp(h);
@@ -278,7 +282,7 @@ float pt_refl_segment_phase_atten(
         float ph = 0.80 * henyey_greenstein_phase(cos_b, 0.55) + 0.20 * isotropic_phase;
         sum += (atan(bb * inv_h) - atan(ab * inv_h)) * ph;
     }
-    return max0(sum) * inv_h;
+    return vec3(max0(sum) * inv_h, dist_near, s_near);
 }
 
 // Post-loop reflected volumetric sunbeams and local emitter mist halos.
@@ -307,31 +311,38 @@ vec3 pt_refl_volumetric_fog(
     if (fog_base > 1e-5 && receiver_skylight > 0.05
         && sun_light_dir.y > -0.02 && max_of(sun_col) > 1e-4) {
         float march_dist = min(hit_dist, 48.0);
-        float ds = march_dist * (1.0 / 3.0);
-        float j = float(rng & 0xFFFFu) * (1.0 / 65536.0);
         float phase = 0.72 * henyey_greenstein_phase(dot(ray_dir, sun_light_dir), 0.65)
             + 0.28 * isotropic_phase;
-        vec3 beam = vec3(0.0);
-        for (int k = 0; k < 3; ++k) {
-            float s = (float(k) + j) * ds;
-            vec3 p_scene = voxel_to_scene_space(origin_voxel + ray_dir * s);
-            float h_fade = exp(-max0((p_scene.y + cameraPosition.y) - SEA_LEVEL) * 0.018);
-#ifdef CLOUD_SHADOWS
-            float c_vis = get_cloud_shadows_fast(colortex8, p_scene);
-#else
-            const float c_vis = 1.0;
-#endif
-            if (c_vis > 0.005) {
-                vec3 s_vis = pt_refl_sun_visibility(p_scene) * c_vis;
-                beam += s_vis * (h_fade * fog_base * ds * exp(-fog_base * s));
-            }
-        }
 #ifdef PT_REFL_WATER_FAST
         const float beam_gain = 0.65;
 #else
         const float beam_gain = 0.85;
 #endif
-        in_scatter += beam * sun_col * (phase * beam_gain * receiver_skylight);
+        // Exact conservative upper bound: skip 3x shadow + cloud taps when
+        // maximum possible in-scatter is strictly below visual threshold (< 0.0025).
+        float max_sunbeam = fog_base * march_dist * phase * beam_gain
+            * receiver_skylight * max_of(sun_col);
+        if (max_sunbeam > 0.0025) {
+            float ds = march_dist * (1.0 / 3.0);
+            float j = float(rng & 0xFFFFu) * (1.0 / 65536.0);
+            vec3 beam = vec3(0.0);
+            int n_steps = 3 + int(frameCounter < -1);
+            for (int k = 0; k < n_steps; ++k) {
+                float s = (float(k) + j) * ds;
+                vec3 p_scene = voxel_to_scene_space(origin_voxel + ray_dir * s);
+                float h_fade = exp(-max0((p_scene.y + cameraPosition.y) - SEA_LEVEL) * 0.018);
+#ifdef CLOUD_SHADOWS
+                float c_vis = get_cloud_shadows_fast(colortex8, p_scene);
+#else
+                const float c_vis = 1.0;
+#endif
+                if (c_vis > 0.005) {
+                    vec3 s_vis = pt_refl_sun_visibility(p_scene) * c_vis;
+                    beam += s_vis * (h_fade * fog_base * ds * exp(-fog_base * s));
+                }
+            }
+            in_scatter += beam * sun_col * (phase * beam_gain * receiver_skylight);
+        }
     }
 #endif
 
@@ -359,10 +370,12 @@ vec3 pt_refl_volumetric_fog(
                 if ((ep >> 31u) != 0u) {
                     EmitterBox e_box = voxel_emitter_box_from_payload(ep);
                     vec3 e_pos = vec3(e_cell) + 0.5 * (e_box.lo + e_box.hi);
-                    float dist_near, s_near;
-                    float seg_int = pt_refl_segment_phase_atten(
-                        e_pos - origin_voxel, ray_dir, halo_d1, dist_near, s_near
+                    vec3 seg_res = pt_refl_segment_phase_atten(
+                        e_pos - origin_voxel, ray_dir, halo_d1
                     );
+                    float seg_int = seg_res.x;
+                    float dist_near = seg_res.y;
+                    float s_near = seg_res.z;
                     if (dist_near < 12.0 && seg_int > 1e-4) {
                         // Cheap 1-tap midpoint occlusion prevents halos leaking through walls.
                         vec3 p_near = origin_voxel + ray_dir * s_near;
@@ -390,8 +403,14 @@ vec3 pt_refl_volumetric_fog(
 #endif
 }
 
+struct PtReflShadeResult {
+    vec3 rad;
+    uint nee_normal_p;
+    uvec2 nee_weight_p;
+};
+
 // Shade reflection hit; cold-wall emitter NEE is deferred past the bounce loop.
-vec3 pt_refl_shade_surface(
+PtReflShadeResult pt_refl_shade_surface(
     VoxelHit hit,
     VoxelSample sample_data,
     vec3 hit_voxel,
@@ -402,12 +421,9 @@ vec3 pt_refl_shade_surface(
     uint pbr_meta,
     vec3 sun_light_dir,
     float receiver_skylight,
-    bool allow_nee,
-    out uint out_nee_normal_p,
-    out uvec2 out_nee_weight_p
+    bool allow_nee
 ) {
-    out_nee_normal_p = 0u;
-    out_nee_weight_p = uvec2(0u);
+    PtReflShadeResult sres = PtReflShadeResult(vec3(0.0), 0u, uvec2(0u));
 
     bool has_pbr = (pbr_meta & (1u << 9u)) != 0u;
 
@@ -437,6 +453,9 @@ vec3 pt_refl_shade_surface(
             emission = albedo * (float(pbr_e4) * (1.0 / 15.0) * voxel_emission_anchor * 0.42 * EMISSION_STRENGTH);
         }
     }
+
+    f16vec3 emission_h = f16vec3(min(emission, vec3(65504.0)));
+    f16vec3 albedo_h = f16vec3(min(albedo, vec3(65504.0)));
 
     // Metallic blocks keep darker diffuse (specular comes from bounce 2).
     bool is_hit_metal = has_pbr
@@ -482,9 +501,9 @@ vec3 pt_refl_shade_surface(
 #if defined RTGI_EMITTER_SAMPLING && !defined PT_REFL_WATER_FAST
         float nee_blend = wc_hit ? (1.0 - clamp01(wc_age * 0.5)) : 1.0;
         if (allow_nee && nee_blend > 1e-3 && has_voxel_emitters()) {
-            out_nee_normal_p = packUnorm2x16(clamp01(encode_unit_vector(hit_normal)));
-            vec3 nee_w = albedo * hit.transmittance * (diff_scale * nee_blend);
-            out_nee_weight_p = uvec2(packHalf2x16(nee_w.rg), packHalf2x16(vec2(nee_w.b, 1.0)));
+            sres.nee_normal_p = packUnorm2x16(clamp01(encode_unit_vector(hit_normal)));
+            vec3 nee_w = vec3(albedo_h) * hit.transmittance * (diff_scale * nee_blend);
+            sres.nee_weight_p = uvec2(packHalf2x16(nee_w.rg), packHalf2x16(vec2(nee_w.b, 1.0)));
         }
 #endif
         if (!wc_hit) {
@@ -495,7 +514,7 @@ vec3 pt_refl_shade_surface(
         }
     }
 
-    vec3 total_rad = emission + albedo * indirect_irrad * diff_scale;
+    vec3 total_rad = vec3(emission_h) + vec3(albedo_h) * indirect_irrad * diff_scale;
 
     // Direct sun/moon with optional colored shadow tint.
 #if defined WORLD_OVERWORLD || defined WORLD_END
@@ -517,16 +536,18 @@ vec3 pt_refl_shade_surface(
 #endif
         if (cloud_vis > 0.005) {
             vec3 shadow_vis = pt_refl_sun_visibility(hit_scene);
-            total_rad += albedo * (safe_sun * shadow_vis * (cloud_vis * eff_cos * rcp_pi * diff_scale));
+            total_rad += vec3(albedo_h) * (safe_sun * shadow_vis * (cloud_vis * eff_cos * rcp_pi * diff_scale));
         }
     }
 #endif
 
-    return total_rad;
+    sres.rad = total_rad;
+    return sres;
 }
 
 // Trace a 2-bounce specular reflection ray with cutout continuation and deferred NEE.
-vec3 pt_refl_trace(
+// Returns vec4(radiance, hit_dist); callers run pt_refl_volumetric_fog() after returning.
+vec4 pt_refl_trace(
     vec3 origin_voxel,
     vec3 ray_dir,
     float max_dist,
@@ -534,8 +555,7 @@ vec3 pt_refl_trace(
     vec3 sun_light_dir,
     float receiver_skylight,
     uint texel_p,
-    bool skip_water,
-    out float hit_dist
+    bool skip_water
 ) {
     uvec2 accum_hd_p = uvec2(packHalf2x16(vec2(0.0)), packHalf2x16(vec2(0.0, pt_refl_sky_distance)));
     // tp_p.y high half packs the in-water flag (1.0 = submerged).
@@ -546,8 +566,9 @@ vec3 pt_refl_trace(
     uint defer_nee_normal_p = 0u;
     uvec2 defer_nee_weight_p = uvec2(0u);
 
-    int bounce = 0;
-    int cutout_skips = 0;
+    // Pack roughness, skylight, and loop flags (bit 0: bounce, 1..3: cutouts, 4..5: exit mode).
+    uint r_sl_p = packHalf2x16(vec2(roughness, receiver_skylight));
+    uint loop_state = 0u;
     float rem_dist = max_dist;
     float seg_dist = 0.0;
     int dda_mode = skip_water ? voxel_ray_specular_water : voxel_ray_specular;
@@ -562,26 +583,19 @@ vec3 pt_refl_trace(
         vec2 tp_bw = unpackHalf2x16(tp_p.y);
         vec3 throughput = vec3(unpackHalf2x16(tp_p.x), tp_bw.x);
         bool in_water = tp_bw.y > 0.5;
+        vec2 r_sl = unpackHalf2x16(r_sl_p);
+        uint bounce = loop_state & 1u;
+        uint cutout_skips = (loop_state >> 1u) & 7u;
 
         if (hit.status != voxel_hit_surface) {
-            vec3 exit_voxel = cur_origin + cur_dir * hit.distance;
-            vec3 env = pt_refl_sky_fallback(cur_dir, exit_voxel, receiver_skylight);
-#if (defined WORLD_OVERWORLD || defined WORLD_END) && !defined PT_REFL_WATER_FAST
-            // Analytic 2nd-bounce sun disc (kept out of colortex4 so primary
-            // reflections never double-count direct GGX sun highlights).
-            if (bounce >= 1 && sun_light_dir.y > 0.0) {
-                const float b2_sun_rad = SUN_ANGULAR_RADIUS * degree * 1.35;
-                float nu = dot(cur_dir, sun_light_dir);
-                if (nu > cos(b2_sun_rad)) {
-                    vec3 s_col = max0(texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb);
-                    float edge = smoothstep(cos(b2_sun_rad), cos(b2_sun_rad * 0.45), nu);
-                    env += min(s_col * (edge * 18.0), vec3(24.0));
-                }
-            }
-#endif
-            accum += throughput * (env * hit.transmittance + hit.passed_emission);
+            accum += throughput * hit.passed_emission;
             accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
                                packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
+            vec3 exit_tp = throughput * hit.transmittance;
+            tp_p = uvec2(packHalf2x16(clamp(exit_tp.rg, vec2(0.0), vec2(65000.0))),
+                         packHalf2x16(vec2(clamp(exit_tp.b, 0.0, 65000.0), 0.0)));
+            cur_origin = cur_origin + cur_dir * hit.distance;
+            loop_state = (loop_state & 0xFu) | ((bounce != 0u ? 2u : 1u) << 4u);
             break;
         }
 
@@ -599,6 +613,11 @@ vec3 pt_refl_trace(
         if (is_w || is_g) {
             accum += throughput * max0(hit.passed_emission);
             throughput *= hit.transmittance;
+            vec3 wg_sky = vec3(0.0);
+            if (!is_w || !in_water) {
+                vec3 wg_refl = reflect(cur_dir, hit_normal);
+                wg_sky = pt_refl_sky_fallback(wg_refl, hit_voxel, r_sl.y);
+            }
             if (is_w) {
                 const vec3 w_abs = vec3(
                     WATER_ABSORPTION_R,
@@ -608,13 +627,11 @@ vec3 pt_refl_trace(
                 if (!in_water) {
                     float NoV_w = clamp01(dot(hit_normal, -cur_dir));
                     float fw = fresnel_dielectric(max(NoV_w, 0.02), 0.02).x;
-                    vec3 w_refl = reflect(cur_dir, hit_normal);
-                    vec3 w_sky = pt_refl_sky_fallback(w_refl, hit_voxel, receiver_skylight);
                     vec3 w_amb = max0(texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb);
                     vec3 w_scatter = (vec3(0.025, 0.11, 0.14) * rec709_to_working_color)
-                        * w_amb * smoothstep(0.05, 0.50, receiver_skylight);
-                    accum += throughput * (w_sky * fw + w_scatter * (1.0 - fw));
-                    if (bounce == 0 && hd >= pt_refl_sky_distance - 1.0) {
+                        * w_amb * smoothstep(0.05, 0.50, r_sl.y);
+                    accum += throughput * (wg_sky * fw + w_scatter * (1.0 - fw));
+                    if (bounce == 0u && hd >= pt_refl_sky_distance - 1.0) {
                         hd = max(total_seg_dist, 0.05);
                     }
                     throughput *= (1.0 - fw) * exp(-w_abs * 2.5);
@@ -628,21 +645,19 @@ vec3 pt_refl_trace(
                     max(NoV_g, 0.02),
                     sample_data.block_id == 99u ? 0.045 : 0.04
                 ).x;
-                vec3 g_refl = reflect(cur_dir, hit_normal);
-                vec3 g_sky = pt_refl_sky_fallback(g_refl, hit_voxel, receiver_skylight);
-                accum += throughput * g_sky * (fg * 0.72);
+                accum += throughput * wg_sky * (fg * 0.72);
                 if (sample_data.block_id == 99u) {
                     vec3 amb_g = max0(texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb);
                     vec3 t_tint = vec3(0.22, 0.16, 0.26) * rec709_to_rec2020;
                     accum += throughput * t_tint * amb_g
-                        * (0.10 * (1.0 - fg) * smoothstep(0.05, 0.45, receiver_skylight));
+                        * (0.10 * (1.0 - fg) * smoothstep(0.05, 0.45, r_sl.y));
                     throughput *= (1.0 - fg * 0.85) * vec3(0.28, 0.22, 0.32);
                 } else if (sample_data.block_id != 80u) {
                     vec3 g_tint = clamp01(voxel_tint_color(sample_data.block_id - 81u) * rec709_to_rec2020);
                     vec3 g_trans = mix(vec3(1.0), pow(max(g_tint, vec3(0.02)), vec3(0.55)), 0.85);
                     vec3 amb_g = max0(texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb);
                     accum += throughput * g_tint * amb_g
-                        * (0.14 * (1.0 - fg) * smoothstep(0.05, 0.45, receiver_skylight));
+                        * (0.14 * (1.0 - fg) * smoothstep(0.05, 0.45, r_sl.y));
                     throughput *= (1.0 - fg * 0.85) * g_trans;
                 } else {
                     throughput *= (1.0 - fg * 0.85);
@@ -654,19 +669,19 @@ vec3 pt_refl_trace(
             rem_dist -= adv;
             seg_dist += adv;
             cur_origin = hit_voxel + cur_dir * step_eps;
-            if (cutout_skips >= 3 || rem_dist <= 0.05 || max_of(throughput) < 0.02
-                || any(lessThan(cur_origin, vec3(0.0)))
-                || any(greaterThanEqual(cur_origin, rt_voxel_size_f))) {
-                vec3 env = pt_refl_sky_fallback(cur_dir, hit_voxel, receiver_skylight);
-                accum += throughput * env;
-                accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
-                                   packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
-                break;
-            }
             accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
                                packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
+            if (cutout_skips >= 3u || rem_dist <= 0.05 || max_of(throughput) < 0.02
+                || any(lessThan(cur_origin, vec3(0.0)))
+                || any(greaterThanEqual(cur_origin, rt_voxel_size_f))) {
+                tp_p = uvec2(packHalf2x16(clamp(throughput.rg, vec2(0.0), vec2(65000.0))),
+                             packHalf2x16(vec2(clamp(throughput.b, 0.0, 65000.0), 0.0)));
+                cur_origin = hit_voxel;
+                loop_state = (loop_state & 0xFu) | (1u << 4u);
+                break;
+            }
             tp_p = uvec2(packHalf2x16(throughput.rg), packHalf2x16(vec2(throughput.b, float(in_water))));
-            ++cutout_skips;
+            loop_state = bounce | ((cutout_skips + 1u) << 1u);
             continue;
         }
 
@@ -674,16 +689,16 @@ vec3 pt_refl_trace(
             sample_data.block_id, sample_data.color, sample_data.emitter_box
         );
 
-        float cur_rough = (bounce == 0) ? roughness : max(roughness, 0.08);
-        vec3 tex_srgb = vec3(1.0);
-        bool is_textured = false;
-        float tex_alpha = 1.0;
-        uint hit_pbr = 0u;
-        vec3 hit_albedo = pt_refl_sample_atlas_albedo(
+        float cur_rough = (bounce == 0u) ? r_sl.x : max(r_sl.x, 0.08);
+        PtReflAtlasSample atlas = pt_refl_sample_atlas_albedo(
             hit.cell, sample_data.block_id, sample_data.shape_class,
-            hit_voxel, hit_normal, total_seg_dist, cur_rough, vmat.albedo,
-            tex_srgb, is_textured, tex_alpha, hit_pbr
+            hit_voxel, hit_normal, total_seg_dist, cur_rough, vmat.albedo
         );
+        vec3 hit_albedo = atlas.albedo;
+        vec3 tex_srgb = atlas.tex_srgb;
+        bool is_textured = atlas.is_textured;
+        float tex_alpha = atlas.tex_alpha;
+        uint hit_pbr = atlas.pbr_meta;
 
         // Alpha-cutout pass-through: transparent gaps in leaves, vines, X-cross
         // grass/flowers, grates, and roots let the reflection ray continue.
@@ -700,7 +715,7 @@ vec3 pt_refl_trace(
         if ((is_thin_untextured_plant
                 || (pt_refl_is_cutout(sample_data.block_id, sample_data.shape_class)
                     && is_textured && tex_alpha < 0.45))
-            && cutout_skips < 3) {
+            && cutout_skips < 3u) {
             float step_eps = (sample_data.shape_class == VOXEL_SHAPE_PLANT) ? 0.015 : 0.025;
             float adv = hit.distance + step_eps;
             accum += throughput * hit.passed_emission;
@@ -708,23 +723,23 @@ vec3 pt_refl_trace(
             rem_dist -= adv;
             seg_dist += adv;
             cur_origin = hit_voxel + cur_dir * step_eps;
+            accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
+                               packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
             if (rem_dist <= 0.05
                 || any(lessThan(cur_origin, vec3(0.0)))
                 || any(greaterThanEqual(cur_origin, rt_voxel_size_f))) {
-                vec3 env = pt_refl_sky_fallback(cur_dir, hit_voxel, receiver_skylight);
-                accum += throughput * env;
-                accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
-                                   packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
+                tp_p = uvec2(packHalf2x16(clamp(throughput.rg, vec2(0.0), vec2(65000.0))),
+                             packHalf2x16(vec2(clamp(throughput.b, 0.0, 65000.0), 0.0)));
+                cur_origin = hit_voxel;
+                loop_state = (loop_state & 0xFu) | (1u << 4u);
                 break;
             }
-            accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
-                               packHalf2x16(vec2(clamp(accum.b, 0.0, 65000.0), hd)));
             tp_p = uvec2(packHalf2x16(throughput.rg), packHalf2x16(vec2(throughput.b, float(in_water))));
-            ++cutout_skips;
+            loop_state = bounce | ((cutout_skips + 1u) << 1u);
             continue;
         }
 
-        if (bounce == 0) {
+        if (bounce == 0u) {
             hd = max(total_seg_dist, 0.05);
         }
 
@@ -743,27 +758,25 @@ vec3 pt_refl_trace(
             hit_albedo = vec3(0.0);
         }
 
-        uint b_nee_norm_p;
-        uvec2 b_nee_w_p;
-        vec3 surf_rad = pt_refl_shade_surface(
+        PtReflShadeResult shaded = pt_refl_shade_surface(
             hit, sample_data, hit_voxel, hit_normal,
             hit_albedo, tex_srgb, is_textured, hit_pbr,
-            sun_light_dir, receiver_skylight,
-            bounce == 0 && total_seg_dist <= rt_primary_max_distance,
-            b_nee_norm_p, b_nee_w_p
+            sun_light_dir, r_sl.y,
+            bounce == 0u && total_seg_dist <= rt_primary_max_distance
         );
-        if (bounce == 0) {
+        vec3 surf_rad = shaded.rad;
+        if (bounce == 0u) {
             // Reuse cur_origin for bounce 2 and post-loop NEE.
             cur_origin = hit_voxel + hit_normal * 0.04;
-            if (b_nee_w_p.y != 0u) {
-                defer_nee_normal_p = b_nee_norm_p;
-                defer_nee_weight_p = b_nee_w_p;
+            if (shaded.nee_weight_p.y != 0u) {
+                defer_nee_normal_p = shaded.nee_normal_p;
+                defer_nee_weight_p = shaded.nee_weight_p;
             }
         }
         vec3 bounce_rad = pt_refl_apply_hit_fog(
             surf_rad * hit.transmittance + hit.passed_emission,
             total_seg_dist,
-            receiver_skylight
+            r_sl.y
         );
         accum += throughput * max0(bounce_rad);
         accum_hd_p = uvec2(packHalf2x16(clamp(accum.rg, vec2(0.0), vec2(65000.0))),
@@ -781,10 +794,10 @@ vec3 pt_refl_trace(
             ? (float(hit_pbr & 0xFu) * (1.0 / 15.0))
             : ((b2_metal || hit_bid == 8u || hit_bid == 11u || hit_bid == 13u) ? 0.14 : 0.85);
         float b2_rough_w = 1.0 - smoothstep(0.16, 0.42, hit_rough);
-        bool glossy_hit = (bounce == 0)
+        bool glossy_hit = (bounce == 0u)
             && b2_rough_w > 0.05
             && total_seg_dist < 24.0
-            && roughness < 0.22;
+            && r_sl.x < 0.22;
         if (!glossy_hit) {
             break;
         }
@@ -801,23 +814,42 @@ vec3 pt_refl_trace(
         throughput *= hit.transmittance * f2 * (b2_rough_w * (b2_metal ? 0.90 : 0.78));
         tp_p = uvec2(packHalf2x16(throughput.rg), packHalf2x16(vec2(throughput.b, float(in_water))));
         cur_dir = reflect(cur_dir, hit_normal);
-        bounce = 1;
-        cutout_skips = 0;
+        loop_state = 1u; // bounce = 1, cutout_skips = 0
         rem_dist = 24.0;
         seg_dist = 0.0;
 #endif
     }
 
-    vec3 accum_out = vec3(unpackHalf2x16(accum_hd_p.x), unpackHalf2x16(accum_hd_p.y).x);
-    hit_dist = unpackHalf2x16(accum_hd_p.y).y;
+    uint exit_env_mode = (loop_state >> 4u) & 3u;
+
+    // Single post-loop sky fallback reusing cur_origin and tp_p.
+    if (exit_env_mode != 0u) {
+        vec2 r_sl = unpackHalf2x16(r_sl_p);
+        vec3 env = pt_refl_sky_fallback(cur_dir, cur_origin, r_sl.y);
+#if (defined WORLD_OVERWORLD || defined WORLD_END) && !defined PT_REFL_WATER_FAST
+        // Analytic 2nd-bounce sun disc (kept out of colortex4 so primary
+        // reflections never double-count direct GGX sun highlights).
+        if (exit_env_mode == 2u && sun_light_dir.y > 0.0) {
+            const float b2_sun_rad = SUN_ANGULAR_RADIUS * degree * 1.35;
+            float nu = dot(cur_dir, sun_light_dir);
+            if (nu > cos(b2_sun_rad)) {
+                vec3 s_col = max0(texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb);
+                float edge = smoothstep(cos(b2_sun_rad), cos(b2_sun_rad * 0.45), nu);
+                env += min(s_col * (edge * 18.0), vec3(24.0));
+            }
+        }
+#endif
+        vec3 exit_tp = vec3(unpackHalf2x16(tp_p.x), unpackHalf2x16(tp_p.y).x);
+        vec2 a_bh = unpackHalf2x16(accum_hd_p.y);
+        vec3 a_sum = vec3(unpackHalf2x16(accum_hd_p.x), a_bh.x) + exit_tp * env;
+        accum_hd_p = uvec2(packHalf2x16(clamp(a_sum.rg, vec2(0.0), vec2(65000.0))),
+                           packHalf2x16(vec2(clamp(a_sum.b, 0.0, 65000.0), a_bh.y)));
+    }
 
 #if defined RTGI_EMITTER_SAMPLING && !defined PT_REFL_WATER_FAST
+    // Keep accum_hd_p and defer_nee_weight_p packed across sample_direct_emitter_ex.
     if (defer_nee_weight_p.y != 0u) {
         vec3 nee_n = decode_unit_vector(unpackUnorm2x16(defer_nee_normal_p));
-        vec3 nee_w = vec3(
-            unpackHalf2x16(defer_nee_weight_p.x),
-            unpackHalf2x16(defer_nee_weight_p.y).x
-        );
         uint seed = lowbias32(texel_p)
             ^ lowbias32(uint(frameCounter) * 0x9e3779b9u + 0xc2b2ae35u);
         ivec3 b_cell;
@@ -825,17 +857,24 @@ vec3 pt_refl_trace(
             voxel_sampler, cur_origin, nee_n, seed, 1.0, 24.0, b_cell
         );
         if (nee_s.a > 1.5 && !any(isnan(nee_s.rgb)) && !any(isinf(nee_s.rgb))) {
-            accum_out += nee_w * min(max0(nee_s.rgb), vec3(8.0));
+            vec3 nee_w = vec3(
+                unpackHalf2x16(defer_nee_weight_p.x),
+                unpackHalf2x16(defer_nee_weight_p.y).x
+            );
+            vec2 a_bh = unpackHalf2x16(accum_hd_p.y);
+            vec3 a_sum = vec3(unpackHalf2x16(accum_hd_p.x), a_bh.x)
+                + nee_w * min(max0(nee_s.rgb), vec3(8.0));
+            accum_hd_p = uvec2(packHalf2x16(clamp(a_sum.rg, vec2(0.0), vec2(65000.0))),
+                               packHalf2x16(vec2(clamp(a_sum.b, 0.0, 65000.0), a_bh.y)));
         }
     }
 #endif
 
-    // Post-loop reflected volumetric sunbeams and emitter mist halos.
-    accum_out += pt_refl_volumetric_fog(
-        origin_voxel, ray_dir, hit_dist, sun_light_dir, receiver_skylight, texel_p
-    );
-
-    return (!any(isnan(accum_out)) && !any(isinf(accum_out))) ? max0(accum_out) : vec3(0.0);
+    vec2 out_bh = unpackHalf2x16(accum_hd_p.y);
+    vec3 accum_out = vec3(unpackHalf2x16(accum_hd_p.x), out_bh.x);
+    float hit_dist = out_bh.y;
+    vec3 safe_out = (!any(isnan(accum_out)) && !any(isinf(accum_out))) ? max0(accum_out) : vec3(0.0);
+    return vec4(safe_out, hit_dist);
 }
 
 #endif // INCLUDE_LIGHTING_PT_REFLECTIONS

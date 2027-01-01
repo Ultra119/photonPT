@@ -24,6 +24,7 @@ bool raymarch_depth_buffer(
     uint refinement_step_count,
     out vec3 ray_pos
 ) {
+    ray_pos = vec3(0.0);
     if (view_dir.z > 0.0 && view_dir.z >= -view_pos.z) {
         return false;
     }

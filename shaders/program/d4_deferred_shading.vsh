@@ -23,9 +23,7 @@ flat out vec3 sky_sh_z;
 #if defined WORLD_OVERWORLD
 flat out vec3 sun_color;
 flat out vec3 moon_color;
-
-#include "/include/fog/overworld/parameters.glsl"
-flat out OverworldFogParameters fog_params;
+flat out float min_cloud_dist;
 
 flat out float rainbow_amount;
 #endif
@@ -70,6 +68,7 @@ uniform float biome_temperature;
 uniform float biome_humidity;
 uniform float desert_sandstorm;
 
+uniform float eyeAltitude;
 uniform float world_age;
 uniform float time_sunrise;
 uniform float time_noon;
@@ -87,7 +86,6 @@ uniform float time_midnight;
 #include "/include/lighting/colors/light_color.glsl"
 #include "/include/sky/atmosphere.glsl"
 #include "/include/weather/clouds.glsl"
-#include "/include/weather/fog.glsl"
 #include "/include/weather/rainbow.glsl"
 #endif
 
@@ -132,7 +130,10 @@ void main() {
 
     sun_color = get_sun_exposure() * get_sun_tint() * cloud_light_scale;
     moon_color = get_moon_exposure() * get_moon_tint() * cloud_light_scale;
-    fog_params = get_fog_parameters(weather);
+    // Conservative lower bound on world distance to the lowest possible cloud
+    // altitude so near/mid terrain can skip cloud_and_aurora fetches cleanly.
+    float cloud_base_mc_y = (clouds_params.geometry.x - planet_radius) * rcp(CLOUDS_SCALE) + SEA_LEVEL;
+    min_cloud_dist = max0(cloud_base_mc_y - eyeAltitude - 32.0);
 
     rainbow_amount = get_rainbow_amount(weather);
 #endif

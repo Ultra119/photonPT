@@ -45,17 +45,19 @@ void main() {
         return;
     }
 
-    PtReflSample c = pt_refl_load(src_bank, texel, full_size);
+    uvec4 raw_c = pt_refl_load_raw(src_bank, texel, full_size);
+    float raw_hd = unpackHalf2x16(raw_c.y).y;
+    float raw_rough = float((raw_c.z >> 16u) & 0xFFu) * (1.0 / 255.0);
 
-    // Bypass matte/distant/mirror pixels (Bank 0 already holds pass-0 trace on dst_bank == 0).
-    if (c.hit_dist <= 0.0 || c.roughness <= (pt_refl_smooth_cutoff + 0.005)) {
+    // Bypass matte, distant, and mirror pixels without unpacking.
+    if (isnan(raw_hd) || isinf(raw_hd) || raw_hd <= 0.0 || raw_rough <= (pt_refl_smooth_cutoff + 0.005)) {
 #if PT_REFL_FILTER_PASS == 0
-        pt_refl_store(dst_bank, texel, full_size, pt_refl_pack(
-            c.radiance, c.hit_dist, c.normal, c.roughness, c.history_len, c.view_z, c.is_hand
-        ));
+        pt_refl_store(dst_bank, texel, full_size, raw_c);
 #endif
         return;
     }
+
+    PtReflSample c = pt_refl_unpack(raw_c);
 
 #if PT_REFL_FILTER_PASS == 0
     int stride = (c.roughness >= 0.25) ? 2 : 1;

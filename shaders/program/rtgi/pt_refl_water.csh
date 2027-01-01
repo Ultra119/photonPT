@@ -112,10 +112,21 @@ uniform float biome_may_rain;
 #endif
 #ifdef WORLD_OVERWORLD
 #include "/include/fog/overworld/parameters.glsl"
+#define CLOUD_D1_SETUP_SSBO
+#include "/include/sky/clouds/scatter_clipmap.glsl"
 OverworldFogParameters fog_params;
 vec3 light_color;
-#include "/include/weather/fog.glsl"
 #include "/include/fog/overworld/analytic.glsl"
+
+OverworldFogParameters pt_refl_load_overworld_fog_params() {
+    OverworldFogParameters p;
+    p.rayleigh_scattering_coeff = cloud_d1_fog_rayleigh.rgb;
+    p.mie_scattering_coeff = cloud_d1_fog_mie_scat.rgb;
+    p.mie_extinction_coeff = cloud_d1_fog_mie_ext.rgb;
+    p.falloff_start = cloud_d1_fog_falloff.xy;
+    p.falloff_half_life = cloud_d1_fog_falloff.zw;
+    return p;
+}
 #endif
 #define VOXEL_FACE_CACHE_READONLY
 #include "/include/lighting/rt/pt_reflections.glsl"
@@ -187,7 +198,7 @@ vec3 translucent_distant_ssr_fallback(
                     ssr_col = max0(ssr_col - fog_sc * sub_scale)
                         * rcp(max(fog_tr, vec3(0.45)));
 #endif
-                    fog_params = get_fog_parameters(get_weather());
+                    fog_params = pt_refl_load_overworld_fog_params();
                     light_color = max0(texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb);
                     float fog_shadow = 1.0 - sqr(max0(dot(light_dir, ray_dir)));
 #ifdef CLOUD_SHADOWS
@@ -283,13 +294,16 @@ void main() {
     float view_dist;
     length_normalize(position_scene - eye_scene, direction_world, view_dist);
 
-    vec3 normal = decode_unit_vector(wd.xy);
-    uint packed_meta = uint(round(max0(wd.w)));
+    bool has_packed_glass_tint = wd.w < -0.5;
+    uint packed_meta = has_packed_glass_tint
+        ? uint(round(-wd.w - 1.0))
+        : uint(round(max0(wd.w)));
     float skylight = float(packed_meta & 15u) * (1.0 / 15.0);
     uint face = min((packed_meta >> 4u) & 7u, 5u);
     float roughness = max(float((packed_meta >> 7u) & 7u) * 0.05, 0.02);
-    bool is_water_surf = ((packed_meta >> 10u) & 1u) != 0u;
+    bool is_water_surf = !has_packed_glass_tint && (((packed_meta >> 10u) & 1u) != 0u);
     vec3 flat_normal = voxel_face_normal(face);
+    vec3 normal = has_packed_glass_tint ? flat_normal : decode_unit_vector(wd.xy);
 
     vec3 pt_ray_dir = reflect(direction_world, normal);
     if (dot(flat_normal, pt_ray_dir) <= 0.0) {
@@ -320,7 +334,7 @@ void main() {
     if (view_dist <= pt_pixel_dist) {
         pt_traced = true;
         vec3 origin_voxel = scene_to_voxel_space(position_scene) + flat_normal * 0.05;
-        refl_rad = pt_refl_trace(
+        vec4 pt_res = pt_refl_trace(
             origin_voxel,
             pt_ray_dir,
             pt_ray_dist,
@@ -328,9 +342,10 @@ void main() {
             light_dir,
             skylight,
             texel_p,
-            is_water_surf && isEyeInWater == 0,
-            pt_hit_dist
+            is_water_surf && isEyeInWater == 0
         );
+        refl_rad = pt_res.rgb;
+        pt_hit_dist = pt_res.w;
         pt_hit_surface = pt_hit_dist < (pt_refl_sky_distance - 1.0);
     }
 
@@ -344,10 +359,22 @@ void main() {
     vec3 post_scene = view_to_scene_space(post_view);
     float post_view_dist = length(post_scene - gbufferModelViewInverse[3].xyz);
 
+    if (pt_traced) {
+        // Post-trace reflected volumetric sunbeams and emitter mist halos.
+        refl_rad += pt_refl_volumetric_fog(
+            scene_to_voxel_space(post_scene),
+            post_ray_dir,
+            pt_hit_dist,
+            light_dir,
+            ws.y,
+            texel_p
+        );
+    }
+
     if (pt_hit_surface) {
 #ifdef WORLD_OVERWORLD
         if (isEyeInWater == 0 && pt_hit_dist > 0.25) {
-            fog_params = get_fog_parameters(get_weather());
+            fog_params = pt_refl_load_overworld_fog_params();
             light_color = max0(texelFetch(colortex4, ivec2(sky_meta_x, 0), 0).rgb);
             float fog_shadow = 1.0 - sqr(max0(dot(light_dir, post_ray_dir)));
 #ifdef CLOUD_SHADOWS
@@ -409,6 +436,39 @@ void main() {
     out_refl = purkinje_shift(out_refl, vec2(0.0, ws.y));
     if (!any(isnan(out_refl)) && !any(isinf(out_refl))) {
         vec4 cur = imageLoad(colorimg13, out_texel);
+        vec4 wd_post = texelFetch(colortex7, out_texel, 0);
+        if (wd_post.w < -0.5) {
+            // Front surface is stained/tinted glass: tint any behind-glass
+            // translucent layer (water reflection/scatter, ice, portals) in
+            // linear Rec.709 before adding the untinted front glass reflection.
+            if (cur.a > ws.x * 1.15 + 0.005) {
+                uint rg = uint(round(max0(wd_post.x)));
+                vec3 glass_tint_709 = vec3(
+                    float(rg & 31u) * (1.0 / 31.0),
+                    float((rg >> 5u) & 31u) * (1.0 / 31.0),
+                    clamp01(wd_post.y)
+                );
+                vec3 cur709 = max0(cur.rgb * rec2020_to_rec709);
+                cur.rgb = max0((cur709 * glass_tint_709) * rec709_to_rec2020);
+            }
+        } else if (((uint(round(max0(wd_post.w))) >> 10u) & 1u) != 0u) {
+#ifdef SKY_REFLECTIONS
+            // Replace the 1-tap behind-glass water sky fallback with the full
+            // PT + SSR reflection when water is the front-most layer.
+            vec3 water_sky_fb = translucent_far_sky(post_ray_dir, ws.y);
+            float fb_lum = dot(water_sky_fb, luminance_weights);
+            if (fb_lum > 14.0) {
+                water_sky_fb *= (14.0 + 4.0 * log2(1.0 + (fb_lum - 14.0) * 0.25)) / fb_lum;
+            }
+            water_sky_fb = purkinje_shift(
+                water_sky_fb * (ws.x * PT_REFL_INTENSITY),
+                vec2(0.0, ws.y)
+            );
+            if (!any(isnan(water_sky_fb)) && !any(isinf(water_sky_fb))) {
+                cur.rgb = max0(cur.rgb - max0(water_sky_fb));
+            }
+#endif
+        }
         cur.rgb += max0(out_refl);
         imageStore(colorimg13, out_texel, cur);
     }

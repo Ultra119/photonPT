@@ -111,6 +111,14 @@ PtReflSample pt_refl_unpack(uvec4 p) {
     return s;
 }
 
+uvec4 pt_refl_load_raw(int bank, ivec2 texel, ivec2 dims) {
+    uint idx = pt_refl_slot_index(bank, texel, dims);
+    if (idx >= pt_refl_buf.length()) {
+        return uvec4(0u, packHalf2x16(vec2(0.0, pt_refl_invalid)), 0x00FF0000u, 0u);
+    }
+    return pt_refl_buf[idx];
+}
+
 PtReflSample pt_refl_load(int bank, ivec2 texel, ivec2 dims) {
     uint idx = pt_refl_slot_index(bank, texel, dims);
     if (idx >= pt_refl_buf.length()) {

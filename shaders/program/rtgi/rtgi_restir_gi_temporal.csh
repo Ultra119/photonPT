@@ -113,7 +113,7 @@ bool restir_find_previous_tap(
             }
             uvec4 p_guide = previous_even ? texelFetch(rtgi_guide_even_sampler, tap, 0)
                                           : texelFetch(rtgi_guide_odd_sampler, tap, 0);
-            vec3 p_view;
+            vec3 p_view = vec3(0.0);
             if (!rtgi_guide_matches(p_guide, material)
                 || !rtgi_view_from_guide(p_guide, grid.full_size, previous_jitter,
                                          gbufferPreviousProjection, p_view)) {
@@ -178,6 +178,7 @@ void main() {
             grid, target_res, bank, scene_pos, world_normal, material, prev_tap, prev_world_normal)) {
         return;
     }
+    uint prev_norm_p = packUnorm2x16(encode_unit_vector(prev_world_normal));
 
     RestirGiReservoir prev = restir_gi_unpack(
         load_gi_reservoir(prev_tap, target_res, restir_gi_history_bank)
@@ -191,8 +192,7 @@ void main() {
 
     ivec3 grid_shift = camera_grid_shift();
     float p0_of_1 = 0.0;
-    bool prev_valid = false;
-    vec3 prev_trans = vec3(1.0);
+    uint prev_vis_p = 0u;
     bool emitter_removed = false;
 
     if (prev.sample_data.kind != restir_gi_kind_empty && prev.weight > 0.0 && prev.target_pdf > 0.0) {
@@ -215,8 +215,8 @@ void main() {
                 && restir_gi_surface_exists(voxel_sampler, prev.sample_data)) {
                 p0_of_1 = restir_gi_target_pdf(origin, world_normal, prev.sample_data, two_sided);
                 if (p0_of_1 > 0.0) {
-                    prev_valid = restir_gi_trace_visibility(
-                        voxel_sampler, origin, prev.sample_data, prev_trans
+                    prev_vis_p = restir_gi_trace_visibility_packed(
+                        voxel_sampler, origin, prev.sample_data.pos_or_dir, prev.sample_data.kind
                     );
                 }
             }
@@ -249,14 +249,15 @@ void main() {
 
     if (initial.sample_data.kind != restir_gi_kind_empty
         && initial.weight > 0.0 && initial.target_pdf > 0.0) {
+        vec3 pwn = decode_unit_vector(unpackUnorm2x16(prev_norm_p));
         float p0_of_0 = initial.target_pdf;
         // Mirror line 214's guard: short (<0.25) or grazing (<0.08 cos) corner hits
         // are rejected next frame, so set p1_of_0 = 0 (m0 = 1.0) instead of 1/(1+M_prev).
         float p1_of_0 = 0.0;
-        if (restir_gi_temporal_eligible(origin, prev_world_normal, initial.sample_data, two_sided)) {
-            p1_of_0 = dot(prev_world_normal, world_normal) > 0.9999
+        if (restir_gi_temporal_eligible(origin, pwn, initial.sample_data, two_sided)) {
+            p1_of_0 = dot(pwn, world_normal) > 0.9999
                 ? p0_of_0
-                : restir_gi_target_pdf(origin, prev_world_normal, initial.sample_data, two_sided);
+                : restir_gi_target_pdf(origin, pwn, initial.sample_data, two_sided);
         }
         float m0 = (m0_count * p0_of_0) / max(m0_count * p0_of_0 + m1_count * p1_of_0, 1e-20);
         float w0 = m0 * p0_of_0 * initial.weight;
@@ -266,12 +267,12 @@ void main() {
         }
     }
 
-    if (prev_valid) {
+    if ((prev_vis_p >> 31u) != 0u) {
         float p1_of_1 = prev.target_pdf;
         float m1 = (m1_count * p1_of_1) / max(m1_count * p1_of_1 + m0_count * p0_of_1, 1e-20);
         float w1 = m1 * p0_of_1 * prev.weight;
         if (restir_gi_update(combined, prev.sample_data, w1, p0_of_1, random_dimension(gi_seed, 1))) {
-            restir_gi_set_trans(combined, prev_trans);
+            restir_gi_set_trans(combined, unpackUnorm4x8(prev_vis_p & 0x00FFFFFFu).rgb);
         }
     }
 

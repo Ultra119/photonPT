@@ -260,6 +260,41 @@ bool voxel_face_cache_query(ivec3 world_cell, uint face, out VoxelFaceEntry entr
 }
 
 #ifndef VOXEL_FACE_CACHE_READONLY
+// Read-only freshness check for shadow pass: skips tangent matrix transforms,
+// UV orientation encoding, and SSBO atomic writes when the exact voxel/shape
+// is already cached and well below the 60-frame LRU reclaim threshold.
+bool voxel_face_cache_is_fresh_shadow(
+    ivec3 voxel_cell,
+    uint face,
+    uint packed_voxel,
+    uint packed_shape
+) {
+    if (voxel_face_slots.length() < voxel_face_cache_size) {
+        return true;
+    }
+    ivec3 world_cell = voxel_face_world_cell_from_voxel(voxel_cell);
+    uint start = voxel_face_hash1(world_cell, face) & voxel_face_cache_mask;
+    uint key = voxel_face_hash2(world_cell, face);
+    for (int p = 0; p < voxel_face_cache_max_probes; ++p) {
+        uint idx = (start + uint(p)) & voxel_face_cache_mask;
+        uint existing = voxel_face_slots[idx].w0.x;
+        if (existing == 0u) {
+            return false;
+        }
+        if (existing == key) {
+            uint prev_voxel = voxel_face_slots[idx].w0.z;
+            bool same_geom = prev_voxel == packed_voxel
+                && (packed_shape == 0u || voxel_face_slots[idx].w0.w != 0u);
+            if (!same_geom) {
+                return false;
+            }
+            uint st = voxel_face_slots[idx].w1.w;
+            return (st & voxel_face_cache_seen_bit) != 0u || (st & 0xFFFFu) < 24u;
+        }
+    }
+    return false;
+}
+
 void voxel_face_cache_deposit(
     ivec3 voxel_cell,
     uint face,

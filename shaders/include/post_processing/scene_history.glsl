@@ -44,8 +44,20 @@ TaaReceiver taa_receiver(ivec2 texel, ivec2 size, vec2 jitter, vec2 display_uv) 
             // Camera motion cannot reproject independently animated held items.
             return receiver;
         }
-        receiver.kind = depth == opaque ? taa_opaque : taa_translucent;
-    } else if (depth == 1.0) {
+#ifndef TAAU
+        // Transparent glass/ice/gel panes (colortex2.a >= 0.20, unlike water at
+        // 0.0) transmit ~95% background light: reprojecting at the close glass
+        // depth smears distant terrain/ocean/sky behind the window. Follow the
+        // behind-glass background surface (depthtex1 + colortex1 normal / sky).
+        if (depth < opaque && texelFetch(colortex2, texel, 0).a >= 0.20) {
+            depth = opaque;
+        }
+#endif
+        if (depth < 1.0) {
+            receiver.kind = depth == opaque ? taa_opaque : taa_translucent;
+        }
+    }
+    if (depth == 1.0) {
         receiver.kind = taa_sky;
 #ifdef LOD_MOD_ACTIVE
         if (rtgi_in_bounds(texel, textureSize(lod_depth_tex, 0))) {
@@ -59,7 +71,7 @@ TaaReceiver taa_receiver(ivec2 texel, ivec2 size, vec2 jitter, vec2 display_uv) 
             }
         }
 #endif
-    } else {
+    } else if (receiver.kind == taa_invalid) {
         return receiver;
     }
 

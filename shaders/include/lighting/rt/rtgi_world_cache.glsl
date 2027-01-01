@@ -177,29 +177,29 @@ bool world_cache_query_bilinear_with_stale(
         return false;
     }
 
-    vec3 center_rad;
+    vec3 center_rad_f;
     float center_age;
     uint center_stale;
     bool center_ok = world_cache_query_full(
-        world_cache_cell_from_voxel(center_cell), normal, center_rad, center_age, center_stale
+        world_cache_cell_from_voxel(center_cell), normal, center_rad_f, center_age, center_stale
     );
+    f16vec3 center_rad_h = f16vec3(min(max0(center_rad_f), vec3(65504.0)));
 
     uint axis = world_cache_face(normal) >> 1u;
-    ivec3 t0 = axis == 0u ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
-    ivec3 t1 = axis == 2u ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
-
-    float u = dot(voxel_pos, vec3(t0)) - 0.5;
-    float v = dot(voxel_pos, vec3(t1)) - 0.5;
+    float u = ((axis == 0u) ? voxel_pos.y : voxel_pos.x) - 0.5;
+    float v = ((axis == 2u) ? voxel_pos.y : voxel_pos.z) - 0.5;
     int i0 = int(floor(u));
     int i1 = int(floor(v));
-    float fu = u - float(i0);
-    float fv = v - float(i1);
+    f16vec2 fuv = f16vec2(u - float(i0), v - float(i1));
 
-    ivec3 base_cell = center_cell
-        + t0 * (i0 - int(dot(vec3(center_cell), vec3(t0))))
-        + t1 * (i1 - int(dot(vec3(center_cell), vec3(t1))));
+    ivec3 base_cell = (axis == 0u)
+        ? ivec3(center_cell.x, i0, i1)
+        : ((axis == 1u) ? ivec3(i0, center_cell.y, i1) : ivec3(i0, i1, center_cell.z));
+    int c_dx = ((axis == 0u) ? center_cell.y : center_cell.x) - i0;
+    int c_dy = ((axis == 2u) ? center_cell.y : center_cell.z) - i1;
+    int center_k = (c_dx >= 0 && c_dx <= 1 && c_dy >= 0 && c_dy <= 1) ? (c_dx | (c_dy << 1)) : -1;
 
-    vec3 rad_sum = vec3(0.0);
+    f16vec3 rad_sum_h = f16vec3(0.0);
     float age_sum = 0.0;
     float w_sum = 0.0;
     uint max_used_stale = 0u;
@@ -207,21 +207,25 @@ bool world_cache_query_bilinear_with_stale(
     for (int k = 0; k < wc_taps; ++k) {
         int dx = k & 1;
         int dy = k >> 1;
+        float fu = float(fuv.x);
+        float fv = float(fuv.y);
         float w = (dx == 0 ? (1.0 - fu) : fu) * (dy == 0 ? (1.0 - fv) : fv);
         if (w <= 1e-4) {
             continue;
         }
-        ivec3 cell = base_cell + t0 * dx + t1 * dy;
+        ivec3 cell = base_cell + ((axis == 0u)
+            ? ivec3(0, dx, dy)
+            : ((axis == 1u) ? ivec3(dx, 0, dy) : ivec3(dx, dy, 0)));
         if (!is_inside_voxel_grid(cell)) {
             continue;
         }
-        vec3 tap_rad;
-        float tap_age;
-        uint tap_stale;
-        bool tap_ok;
-        if (cell == center_cell) {
+        vec3 tap_rad = vec3(0.0);
+        float tap_age = 0.0;
+        uint tap_stale = 0u;
+        bool tap_ok = false;
+        if (k == center_k) {
             tap_ok = center_ok;
-            tap_rad = center_rad;
+            tap_rad = vec3(center_rad_h);
             tap_age = center_age;
             tap_stale = center_stale;
         } else {
@@ -236,7 +240,7 @@ bool world_cache_query_bilinear_with_stale(
             }
         }
         if (tap_ok) {
-            rad_sum += w * tap_rad;
+            rad_sum_h += f16vec3(min(w * tap_rad, vec3(65504.0)));
             age_sum += w * tap_age;
             w_sum += w;
             max_used_stale = max(max_used_stale, tap_stale);
@@ -245,7 +249,7 @@ bool world_cache_query_bilinear_with_stale(
     if (w_sum <= 1e-4) {
         return false;
     }
-    radiance = rad_sum / w_sum;
+    radiance = vec3(rad_sum_h) / w_sum;
     cache_age = age_sum / w_sum;
     out_stale = max_used_stale;
     return true;
@@ -384,12 +388,7 @@ void world_cache_invalidate_neighborhood(ivec3 world_cell, bool emitter_edit, in
         world_cache_invalidate_face(world_cell + dirs[f], uf ^ 1u, emitter_edit);
     }
     if (emitter_edit) {
-<<<<<<< ours
         // Clear 3x3x3 neighborhood faces around an edited emitter.
-=======
-        // Clear all 6 faces across the 3x3x3 neighborhood around a removed/edited
-        // emitter immediately before deferred1_a runs on this frame.
->>>>>>> theirs
         int n27 = 27 + int(world_cache_slots.length() == 0u);
         for (int ci = 0; ci < n27; ++ci) {
             ivec3 off = ivec3((ci % 3) - 1, ((ci / 3) % 3) - 1, (ci / 9) - 1);
