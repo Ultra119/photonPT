@@ -22,8 +22,8 @@ const uint world_cache_count_mask = 0x3FFFFFFFu;
 const uint world_cache_stale_mask = 0xFFFFu;
 const uint world_cache_brick_flag = 1u << 30u;
 const float world_cache_max_age = 16.0;
-// Retain visited cells for ~6-10s; edits and time changes evict via the control slot.
-const uint world_cache_evict_frames = 600u;
+// Retain visited cells across long sessions; edits and time changes evict via the control slot.
+const uint world_cache_evict_frames = 18000u;
 
 // 32-byte std430 slot:
 //   w0.x = non-zero 32-bit key checksum (0u == empty slot)

@@ -7,8 +7,8 @@
 #define RTGI_USE_RESTIR_DI
 #endif
 
-// Split-pass macros allow deferred1_b (DI-only) and deferred1_c (GI + WorldCache)
-// to compile as separate low-VGPR kernels with zero cross-stage register bloat.
+// Split-pass macros let deferred1_b (DI-only) and deferred1_c (GI + WorldCache)
+// compile as separate kernels.
 #if defined RTGI_SPATIAL_STAGE_DI
 #define RTGI_SPATIAL_DO_DI
 #if !defined RTGI_RESTIR_GI && !defined RTGI_WORLD_CACHE
@@ -57,8 +57,7 @@ uniform usampler2D rtgi_frame_state_sampler;
 uniform usampler2D rtgi_guide_even_sampler;
 uniform usampler2D rtgi_guide_odd_sampler;
 #if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
-uniform sampler2D depthtex2;
-layout(std430, binding = 3) readonly buffer RtgiRestirDiBuffer {
+layout(std430, binding = 3) buffer RtgiRestirDiBuffer {
     uvec4 di_reservoirs[];
 };
 #endif
@@ -152,6 +151,14 @@ uvec4 load_reservoir(ivec2 texel, ivec2 target_res, int bank) {
     uint idx = uint(bank) * stride + uint(texel.y) * uint(target_res.x) + uint(texel.x);
     return idx < di_reservoirs.length() ? di_reservoirs[idx] : uvec4(0u);
 }
+
+void store_reservoir(ivec2 texel, ivec2 target_res, int bank, uvec4 reservoir) {
+    uint stride = uint(target_res.x) * uint(target_res.y);
+    uint idx = uint(bank) * stride + uint(texel.y) * uint(target_res.x) + uint(texel.x);
+    if (idx < di_reservoirs.length()) {
+        di_reservoirs[idx] = reservoir;
+    }
+}
 #endif
 
 void store_debug_emitter(ivec2 texel, vec4 emitter) {
@@ -190,83 +197,6 @@ vec3 finalize_raw(ivec2 texel, vec4 raw, vec3 added_rgb, bool valid_added, out b
     return final_rgb;
 }
 
-#if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
-// Short-range screen-space contact shadow toward the winning blocklight emitter
-// using depthtex2 (opaque/cutout world before hand). Captures blade-accurate
-// shadows from short grass, tall grass, flowers, ferns, crops, vines, fences,
-// and mobs without voxelizing non-solid plants into the 3D DDA grid.
-float rtgi_blocklight_contact_shadow(
-    vec3 center_view,
-    vec3 world_normal,
-    vec3 delta_world,
-    float dist_sq,
-    RtgiGrid grid,
-    vec2 jitter,
-    float dither
-) {
-    float view_depth = -center_view.z;
-    if (view_depth > 28.0 || !(dist_sq > 0.04)) {
-        return 1.0;
-    }
-    float dist = sqrt(dist_sq);
-    // Stop strictly before the emitter surface so the emitter never self-shadows.
-    float max_dist = min(2.2, dist - 0.28);
-    if (max_dist <= 0.12) {
-        return 1.0;
-    }
-
-    vec3 light_dir_view = mat3(gbufferModelView) * (delta_world / dist);
-    vec3 view_normal = mat3(gbufferModelView) * world_normal;
-    // Lift slightly off the receiver surface to avoid flat/grazing self-shadowing
-    // while staying below low grass blades and flower stems.
-    vec3 ray_start = center_view + view_normal * (0.015 + 0.002 * view_depth);
-
-    const int steps = 8;
-    const float inv_steps = 1.0 / float(steps);
-    float proj_z = gbufferProjection[2].z;
-    float proj_w = gbufferProjection[3].z;
-
-    int dyn_steps = steps + int(frameCounter < -1);
-    for (int i = 0; i < dyn_steps; ++i) {
-        float u = (float(i) + dither) * inv_steps;
-        // Quadratic spacing keeps dense root precision near grass blades
-        // while reaching up to 2.2 blocks for tall grass shadows.
-        float frac = u * u;
-        vec3 ray_pos = ray_start + light_dir_view * (frac * max_dist);
-        if (ray_pos.z >= -0.05) {
-            break;
-        }
-        vec4 clip = gbufferProjection * vec4(ray_pos, 1.0);
-        if (clip.w <= 0.0) {
-            break;
-        }
-        vec2 ndc = clip.xy / clip.w;
-        vec2 screen_px = rtgi_raster_position(ndc, grid.full_size, jitter);
-        ivec2 sample_px = ivec2(floor(screen_px));
-        if (!rtgi_in_bounds(sample_px, grid.full_active)) {
-            break;
-        }
-        float depth_sample = texelFetch(depthtex2, sample_px, 0).x;
-        if (depth_sample >= 1.0) {
-            continue;
-        }
-        float sample_z = -proj_w / (depth_sample * 2.0 - 1.0 + proj_z);
-        float ray_depth = -ray_pos.z;
-        float dz = sample_z - ray_pos.z;
-        float z_bias = 0.015 + 0.003 * ray_depth;
-        float step_len = (2.0 * u * inv_steps) * max_dist;
-        float z_thick = clamp(max(0.20 + 0.025 * ray_depth, step_len * 1.1), 0.20, 0.60);
-        if (dz > z_bias && dz < z_thick) {
-            float dist_fade = 1.0 - smoothstep(0.72, 1.0, frac);
-            vec2 edge = min(screen_px, vec2(grid.full_active) - screen_px);
-            float edge_fade = smoothstep(0.0, 24.0, min(edge.x, edge.y));
-            return 1.0 - dist_fade * edge_fade;
-        }
-    }
-    return 1.0;
-}
-#endif
-
 void main() {
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 target_res = imageSize(rtgi_raw_img);
@@ -294,6 +224,11 @@ void main() {
 
     uvec4 guide = load_guide(texel, even);
     if ((guide.w & rtgi_guide_covered) == 0u || (guide.w & rtgi_guide_raw_valid) == 0u) {
+#if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
+        if (run_di) {
+            store_reservoir(texel, target_res, 1 - bank, uvec4(0u));
+        }
+#endif
 #ifdef RTGI_SPATIAL_DO_GI
         store_gi_reservoir(texel, target_res, restir_gi_history_bank, RestirGiSlot(uvec4(0u), uvec4(0u)));
 #endif
@@ -319,12 +254,19 @@ void main() {
 
     vec3 center_view;
     if (!rtgi_view_from_guide(guide, grid.full_size, jitter, gbufferProjection, center_view)) {
+#if defined RTGI_SPATIAL_DO_DI && defined RTGI_USE_RESTIR_DI
+        if (run_di) {
+            store_reservoir(texel, target_res, 1 - bank, uvec4(0u));
+        }
+#endif
 #ifdef RTGI_SPATIAL_DO_GI
         store_gi_reservoir(texel, target_res, restir_gi_history_bank, RestirGiSlot(uvec4(0u), uvec4(0u)));
 #endif
+#if defined RTGI_SPATIAL_DO_GI || defined RTGI_SPATIAL_DO_WC || defined RTGI_SPATIAL_FINALIZE
         vec4 raw_early = imageLoad(rtgi_raw_img, texel);
         bool dummy_ok;
         finalize_raw(texel, raw_early, vec3(0.0), true, dummy_ok);
+#endif
         store_debug_emitter(texel, vec4(0.0));
         return;
     }
@@ -729,6 +671,7 @@ void main() {
         }
 
         direct_emitter = vec4(0.0, 0.0, 0.0, total_count > 0u ? 1.0 : 0.0);
+        uvec4 spatial_di_out = uvec4(0u);
         uint di_win_enc = (di_st >> 17u) & 7u;
         if (di_win_enc > 0u && win_pdf > 0.0 && comb_w_sum > 0.0 && ((di_st >> 20u) & 1u) != 0u) {
             ivec2 win_tap = (di_win_enc == 4u)
@@ -738,22 +681,17 @@ void main() {
             combined.count = total_count;
             combined.target_pdf = win_pdf;
             combined.weight = comb_w_sum / win_pdf;
+            vec3 winning_trans = unpackUnorm4x8(win_trans_p).rgb;
+            combined.tinted = any(lessThan(winning_trans, vec3(0.999)));
+            spatial_di_out = restir_pack(combined);
 
+#if GI_DEBUG == GI_DEBUG_EMITTER
             uint win_block_id;
             vec3 win_emission, win_lnorm, win_delta;
             float win_dist_sq, win_cos_x, win_cos_y;
             if (restir_eval_geometry(voxel_sampler, origin, world_normal, combined.sample_data,
                                      two_sided, win_block_id, win_emission, win_lnorm, win_delta,
                                      win_dist_sq, win_cos_x, win_cos_y)) {
-                vec3 winning_trans = unpackUnorm4x8(win_trans_p).rgb;
-                if (!two_sided) {
-                    vec3 sscs_view = transform(gbufferModelView, voxel_to_scene_space(origin));
-                    float sscs = rtgi_blocklight_contact_shadow(
-                        sscs_view, world_normal, win_delta, win_dist_sq,
-                        grid, jitter, random_dimension(seed, 15)
-                    );
-                    winning_trans *= sscs;
-                }
                 if (max_of(winning_trans) > 0.0) {
                     direct_emitter = restir_shade_sample_from_geom(
                         voxel_sampler, origin, world_normal, combined, winning_trans, two_sided,
@@ -761,13 +699,12 @@ void main() {
                     );
                 }
             }
+#endif
         }
-        bool ok_di = rtgi_finite(direct_emitter)
-            && all(greaterThanEqual(direct_emitter.rgb, vec3(0.0)));
-        valid_added = valid_added && ok_di;
-        if (ok_di) {
-            total_added += direct_emitter.rgb;
-        }
+        // Publish spatially-reused DI reservoir into dead bank (1 - bank) for
+        // decoupled full-res Channel 3 evaluation; direct blocklight is NOT
+        // mixed into half-res indirect GI.
+        store_reservoir(texel, target_res, 1 - bank, spatial_di_out);
     }
 #endif
 
@@ -1060,6 +997,7 @@ void main() {
     }
 #endif
 
+#if defined RTGI_SPATIAL_DO_GI || defined RTGI_SPATIAL_DO_WC || defined RTGI_SPATIAL_FINALIZE
     vec4 raw = imageLoad(rtgi_raw_img, texel);
     bool ok_final;
     vec3 final_rgb = finalize_raw(
@@ -1078,6 +1016,7 @@ void main() {
             final_rgb, emitter_changed
         );
     }
+#endif
 #endif
     store_debug_emitter(texel, direct_emitter);
 }

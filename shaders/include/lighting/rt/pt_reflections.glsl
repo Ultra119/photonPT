@@ -486,33 +486,35 @@ PtReflShadeResult pt_refl_shade_surface(
     }
 #endif
 
-    // Defer emitter NEE when world cache is cold.
-    // Gate Overworld sky ambient fallback by receiver skylight.
-    if (!wc_hit || wc_age < 2.0) {
-#if defined WORLD_OVERWORLD
-        float sky_amb_gate = smoothstep(0.05, 0.45, receiver_skylight);
-#else
-        const float sky_amb_gate = 1.0;
-#endif
-        vec3 fallback_amb = texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb * (pi * sky_amb_gate);
-        fallback_amb = (!any(isnan(fallback_amb)) && !any(isinf(fallback_amb)))
-            ? max0(fallback_amb) : vec3(0.0);
-        vec3 fallback_gi = fallback_amb * 0.18;
+    // With WorldCache active, leave uncached cells without synthetic ambient light
+    // and rely on direct sun and emitter NEE.
+#ifdef RTGI_WORLD_CACHE
 #if defined RTGI_EMITTER_SAMPLING && !defined PT_REFL_WATER_FAST
-        float nee_blend = wc_hit ? (1.0 - clamp01(wc_age * 0.5)) : 1.0;
-        if (allow_nee && nee_blend > 1e-3 && has_voxel_emitters()) {
-            sres.nee_normal_p = packUnorm2x16(clamp01(encode_unit_vector(hit_normal)));
-            vec3 nee_w = vec3(albedo_h) * hit.transmittance * (diff_scale * nee_blend);
-            sres.nee_weight_p = uvec2(packHalf2x16(nee_w.rg), packHalf2x16(vec2(nee_w.b, 1.0)));
-        }
-#endif
-        if (!wc_hit) {
-            vec3 bl_col = vec3(1.0, 0.66, 0.34) * rec709_to_working_color;
-            indirect_irrad = fallback_gi + bl_col * (sqr(sample_data.block_light) * 0.25);
-        } else {
-            indirect_irrad = mix(fallback_gi, indirect_irrad, clamp01(wc_age * 0.5));
-        }
+    if (!wc_hit && allow_nee && has_voxel_emitters()) {
+        sres.nee_normal_p = packUnorm2x16(clamp01(encode_unit_vector(hit_normal)));
+        vec3 nee_w = vec3(albedo_h) * hit.transmittance * diff_scale;
+        sres.nee_weight_p = uvec2(packHalf2x16(nee_w.rg), packHalf2x16(vec2(nee_w.b, 1.0)));
     }
+#endif
+#else
+#if defined WORLD_OVERWORLD
+    float sky_amb_gate = smoothstep(0.05, 0.45, receiver_skylight);
+#else
+    const float sky_amb_gate = 1.0;
+#endif
+    vec3 fallback_amb = texelFetch(colortex4, ivec2(sky_meta_x, 2), 0).rgb * (pi * sky_amb_gate);
+    fallback_amb = (!any(isnan(fallback_amb)) && !any(isinf(fallback_amb)))
+        ? max0(fallback_amb) : vec3(0.0);
+    vec3 bl_col = vec3(1.0, 0.66, 0.34) * rec709_to_working_color;
+    indirect_irrad = fallback_amb * 0.18 + bl_col * (sqr(sample_data.block_light) * 0.25);
+#if defined RTGI_EMITTER_SAMPLING && !defined PT_REFL_WATER_FAST
+    if (allow_nee && has_voxel_emitters()) {
+        sres.nee_normal_p = packUnorm2x16(clamp01(encode_unit_vector(hit_normal)));
+        vec3 nee_w = vec3(albedo_h) * hit.transmittance * diff_scale;
+        sres.nee_weight_p = uvec2(packHalf2x16(nee_w.rg), packHalf2x16(vec2(nee_w.b, 1.0)));
+    }
+#endif
+#endif
 
     vec3 total_rad = vec3(emission_h) + vec3(albedo_h) * indirect_irrad * diff_scale;
 

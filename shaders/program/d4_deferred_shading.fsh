@@ -59,6 +59,9 @@ uniform sampler2D colortex5; // previous frame color
 uniform sampler2D colortex6; // ambient lighting data
 uniform sampler2D colortex11; // clouds history
 uniform sampler2D colortex12; // clouds data
+#if defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
+uniform usampler2D rtgi_frame_state_sampler;
+#endif
 
 #if defined WORLD_OVERWORLD && defined GALAXY
 uniform sampler2D colortex13;
@@ -162,6 +165,13 @@ const bool colortex11MipmapEnabled = true;
 #else
 #include "/include/lighting/shadows/pcss.glsl"
 #include "/include/lighting/shadows/ssrt.glsl"
+#endif
+#if defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
+#ifndef SHADOW_DENOISE_READONLY
+#define SHADOW_DENOISE_READONLY
+#endif
+#include "/include/lighting/rt/pt_state.glsl"
+#include "/include/lighting/shadows/blocklight_denoise.glsl"
 #endif
 #include "/include/lighting/specular_lighting.glsl"
 #ifdef PT_REFLECTIONS
@@ -409,6 +419,24 @@ void main() {
             material_mask, surface.kind, light_levels, cloud_shadows,
             max_of(shadows), need_ao, fused_ao
         ) * RTGI_INTENSITY;
+#if defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
+        if (surface.kind == rtgi_world) {
+            int di_bank = frameCounter & 1;
+            uvec4 di_st = texelFetch(rtgi_frame_state_sampler, ivec2(3, di_bank), 0);
+            if (di_st.x == uint(frameCounter) && di_st.y == rtgi_frame_tag) {
+                vec3 bl_local = scene_to_voxel_space(position_scene);
+                vec3 bl_edge = min(bl_local, rt_voxel_size_f - bl_local);
+                float bl_fade_xz = clamp(0.10 * rt_voxel_size_f.x, 12.0, 24.0);
+                float bl_fade_y = min(12.0, 0.25 * rt_voxel_size_f.y);
+                float bl_cov = smoothstep(0.0, bl_fade_xz, min(bl_edge.x, bl_edge.z))
+                    * smoothstep(0.0, bl_fade_y, bl_edge.y);
+                if (bl_cov > 0.0) {
+                    vec3 direct_blocklight = bl_load_output(texel, full_size, 1 - di_bank);
+                    indirect_radiance += direct_blocklight * (bl_cov * RTGI_INTENSITY);
+                }
+            }
+        }
+#endif
 #if RTGI_RESOLUTION == 1
         ao = fused_ao;
 #endif
@@ -597,6 +625,24 @@ void main() {
             material_mask, surface.kind, light_levels, cloud_shadows,
             max_of(shadows), need_ao, fused_ao
         ) * RTGI_INTENSITY;
+#if defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
+        if (surface.kind == rtgi_world) {
+            int di_bank = frameCounter & 1;
+            uvec4 di_st = texelFetch(rtgi_frame_state_sampler, ivec2(3, di_bank), 0);
+            if (di_st.x == uint(frameCounter) && di_st.y == rtgi_frame_tag) {
+                vec3 bl_local = scene_to_voxel_space(position_scene);
+                vec3 bl_edge = min(bl_local, rt_voxel_size_f - bl_local);
+                float bl_fade_xz = clamp(0.10 * rt_voxel_size_f.x, 12.0, 24.0);
+                float bl_fade_y = min(12.0, 0.25 * rt_voxel_size_f.y);
+                float bl_cov = smoothstep(0.0, bl_fade_xz, min(bl_edge.x, bl_edge.z))
+                    * smoothstep(0.0, bl_fade_y, bl_edge.y);
+                if (bl_cov > 0.0) {
+                    vec3 direct_blocklight = bl_load_output(texel, full_size, 1 - di_bank);
+                    indirect_radiance += direct_blocklight * (bl_cov * RTGI_INTENSITY);
+                }
+            }
+        }
+#endif
 #if RTGI_RESOLUTION == 1
         ao = fused_ao;
 #endif

@@ -728,10 +728,8 @@ option.RT_AO_RADIUS = RT Contact AO Radius
 option.RT_AO_RADIUS.comment = Maximum contact-occlusion distance in blocks. Keep this small; large-scale occlusion comes from RTGI.
 option.RT_AO_RAYS = RT Contact AO Rays
 option.RT_AO_RAYS.comment = Visibility rays per half-resolution contact-AO pixel. More rays reduce noise at a performance cost.
-option.RTGI_VOXELIZE_ENTITIES                                       = Voxelize Entities
-option.RTGI_VOXELIZE_ENTITIES.comment                               = Experimental: voxelizes mobs and entities into the voxel scene in the shadow pass. Allows dynamic entities to cast and receive indirect voxel shadows.
-value.RTGI_VOXELIZE_ENTITIES.0                                      = OFF
-value.RTGI_VOXELIZE_ENTITIES.1                                      = ON
+option.BLOCKLIGHT_ENTITY_SHADOWS                                    = Blocklight Entity Shadows
+option.BLOCKLIGHT_ENTITY_SHADOWS.comment                            = Full-resolution path-traced dynamic shadows of the player, mobs, and animated block entities from torches, lanterns, lava, and all block emitters (requires ReSTIR DI).
 
 option.PT_BOUNCES                                                    = PT Max Bounces
 option.PT_BOUNCES.comment                                            = Maximum number of indirect diffuse bounces evaluated per path.\n1 - Direct hit radiance only.\n2 - Multi-bounce indirect transport.\n3 - Full deep multi-bounce transport.

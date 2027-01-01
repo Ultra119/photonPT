@@ -27,9 +27,6 @@ bool is_voxel_terrain_stage() {
     return true;
 #elif defined PROGRAM_SHADOW
     if (renderStage == MC_RENDER_STAGE_BLOCK_ENTITIES) return true;
-#if defined RTGI_VOXELIZE_ENTITIES && RTGI_VOXELIZE_ENTITIES == 1
-    if (renderStage == MC_RENDER_STAGE_ENTITIES) return true;
-#endif
     return any(equal(
         ivec4(renderStage),
         ivec4(
@@ -380,18 +377,29 @@ void update_rt_voxel_grid(
         uvec3 v_lo = uvec3(clamp(floor(scaled + 0.02), vec3(0.0), vec3(15.0)));
         uvec3 v_hi_m1 = uvec3(clamp(ceil(scaled - 0.02) - 1.0, vec3(0.0), vec3(15.0)));
         uint partial_bit = has_interior ? (1u << 30u) : 0u;
+#if defined BLOCK_ENTITY_SHADOWS && defined BLOCKLIGHT_ENTITY_SHADOWS && defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI
+#if defined PROGRAM_GBUFFERS_BLOCK || defined PROGRAM_SHADOW_BLOCK
+        uint be_bit = (1u << 28u);
+#elif defined PROGRAM_SHADOW
+        uint be_bit = (renderStage == MC_RENDER_STAGE_BLOCK_ENTITIES) ? (1u << 28u) : 0u;
+#else
+        uint be_bit = 0u;
+#endif
+#else
+        uint be_bit = 0u;
+#endif
         uint sc = imageLoad(voxel_shape_img, cell).r;
         final_shape = sc;
         for (int iter = 0; iter < 16; ++iter) {
             uint desired;
             if ((sc >> 31u) == 0u) {
-                desired = (1u << 31u) | partial_bit | pack_emitter_aabb(v_lo, v_hi_m1);
+                desired = (1u << 31u) | partial_bit | be_bit | pack_emitter_aabb(v_lo, v_hi_m1);
             } else {
                 uvec3 cur_lo = uvec3(sc & 15u, (sc >> 4u) & 15u, (sc >> 8u) & 15u);
                 uvec3 cur_hi = uvec3((sc >> 12u) & 15u, (sc >> 16u) & 15u, (sc >> 20u) & 15u);
                 uvec3 m_lo = min(cur_lo, v_lo);
                 uvec3 m_hi = max(cur_hi, v_hi_m1);
-                desired = (1u << 31u) | (sc & (1u << 30u)) | partial_bit | pack_emitter_aabb(m_lo, m_hi);
+                desired = (1u << 31u) | (sc & ((1u << 30u) | (1u << 28u))) | partial_bit | be_bit | pack_emitter_aabb(m_lo, m_hi);
             }
             if (desired == sc) {
                 final_shape = sc;

@@ -11,7 +11,17 @@
 
 #include "/include/global.glsl"
 
-#if !defined PROGRAM_SHADOW_SOLID || defined COLORWHEEL
+#if (defined PROGRAM_SHADOW_ENTITIES || defined PROGRAM_SHADOW_BLOCK) && !defined COLORWHEEL
+#define SHADOW_HAS_CAPTURE_GSH
+#endif
+
+#if defined SHADOW_HAS_CAPTURE_GSH
+out vec2 v_uv;
+flat out uint v_material_mask;
+flat out vec3 v_tint;
+out vec3 v_scene_pos;
+flat out uint v_ent_flags;
+#elif !defined PROGRAM_SHADOW_SOLID || defined COLORWHEEL
 out vec2 uv;
 
 flat out uint material_mask;
@@ -67,6 +77,11 @@ uniform float biome_humidity;
 // from multiple vertices deterministically.
 
 uniform int renderStage;
+#if defined PROGRAM_SHADOW_ENTITIES && !defined COLORWHEEL
+uniform int entityId;
+#elif defined PROGRAM_SHADOW_BLOCK && !defined COLORWHEEL
+uniform int blockEntityId;
+#endif
 
 // ------------
 //   Includes
@@ -83,6 +98,14 @@ void main() {
     uint raw_material_mask = uint(max0(mc_Entity.x - 10000.0));
     uint material_mask = raw_material_mask & 0xFFu;
     vec3 tint = gl_Color.rgb;
+#elif defined SHADOW_HAS_CAPTURE_GSH
+    vec2 uv = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
+    uint raw_material_mask = uint(max0(mc_Entity.x - 10000.0));
+    uint material_mask = raw_material_mask & 0xFFu;
+    vec3 tint = gl_Color.rgb;
+    v_uv = uv;
+    v_material_mask = material_mask;
+    v_tint = tint;
 #else
     uv = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
     uint raw_material_mask = uint(max0(mc_Entity.x - 10000.0));
@@ -90,19 +113,30 @@ void main() {
     tint = gl_Color.rgb;
 #endif
 
-#if !defined PROGRAM_SHADOW_ENTITIES || (defined RTGI_VOXELIZE_ENTITIES && RTGI_VOXELIZE_ENTITIES == 1)
+#if !defined PROGRAM_SHADOW_ENTITIES
     update_rt_voxel_grid(raw_material_mask, tint, at_midBlock, clamp01(gl_MultiTexCoord1.xy * (1.0 / 240.0)), mc_midTexCoord, uv, at_tangent);
 #endif
 
+    vec3 pos = transform(gl_ModelViewMatrix, gl_Vertex.xyz);
+
+#if defined SHADOW_HAS_CAPTURE_GSH
+    v_scene_pos = (shadowModelViewInverse * vec4(pos, 1.0)).xyz;
+#if defined PROGRAM_SHADOW_ENTITIES
+    uint ent_skip = (entityId == 10102) ? 1u : 0u; // skip lightning bolts
+    uint ent_trans = (entityId == 10064) ? 2u : 0u; // slime translucent shadow
+    v_ent_flags = ent_skip | ent_trans | ((uint(max(entityId, 0)) & 0xFFFFu) << 16u);
+#else
+    v_ent_flags = 4u | ((uint(max(blockEntityId, 0)) & 0xFFFFu) << 16u);
+#endif
+#endif
+
 #if defined WORLD_NETHER
-    // No shadows, discard vertices now
+    // No shadows, discard vertices now (after entity capture inputs are populated)
     gl_Position = vec4(-1.0);
     return;
 #endif
 
     bool is_top_vertex = uv.y < mc_midTexCoord.y;
-
-    vec3 pos = transform(gl_ModelViewMatrix, gl_Vertex.xyz);
 
 #if !defined PROGRAM_SHADOW_ENTITIES
     // Skip expensive shadowModelViewInverse/animate_vertex/shadowModelView
