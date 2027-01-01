@@ -423,9 +423,10 @@ void main() {
     valid_batch = valid_batch && rtgi_finite(vec4(accum_radiance, lum));
     if (valid_batch) {
         float scale = min(1.0, 65504.0 / max(max_of(accum_radiance), eps));
-#ifndef RTGI_USE_RESTIR_ANY
-        // Under ReSTIR DI/GI, spatial passes add resampled direct/indirect radiance
-        // and apply RTGI_MAX_RADIANCE to the combined estimator once.
+#ifndef RTGI_RESTIR_GI
+        // Under ReSTIR GI, deferred1_e adds resampled indirect radiance and
+        // applies RTGI_MAX_RADIANCE once. Direct blocklight (Channel 3) is
+        // decoupled from rtgi_raw_img, so DI-only clamps indirect radiance here.
         if (RTGI_MAX_RADIANCE > 0.0) {
             scale = min(scale, RTGI_MAX_RADIANCE / max(lum, eps));
         }

@@ -67,7 +67,7 @@ shared vec4 tile_raw[4][8]; // rgb: raw_di, a: 0 = invalid, 1 = static world, 2 
 shared vec2 tile_aux[4][8]; // x: penumbra_world, y: raw_luma
 shared uint tile_g[4][8];   // packed (linear_z_f16, normal_code_u16) for geometry-aware 3x3 LDS
 
-#if (defined RTGI_RESTIR_GI || defined RTGI_WORLD_CACHE) && GI_DEBUG != GI_DEBUG_EMITTER
+#if GI_DEBUG != GI_DEBUG_EMITTER
 #define BLOCKLIGHT_USE_4SLOT_DI
 #endif
 

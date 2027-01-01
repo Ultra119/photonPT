@@ -35,6 +35,7 @@ layout(std430, binding = 4) writeonly buffer RtgiEmitterIndexBuffer {
 };
 shared uint membership[512];
 shared uint word_counts[16];
+shared uint word_flux[16];
 
 // True when all 6 flush faces are buried by adjacent cubes or emitter boxes
 // (matches voxel_occludes_emitter_face in rtgi_emitters.glsl).
@@ -108,6 +109,7 @@ void main() {
     if (gl_SubgroupSize == 32u) {
         uint sg = uint(lane) >> 5u;
         uint sg_count = 0u;
+        uint sg_flux = 0u;
         for (int z = 0; z < 8; ++z) {
             ivec3 cell = first + ivec3(lane & 7, lane >> 3, z);
             uint payload = imageLoad(voxel_img, cell).r;
@@ -118,19 +120,26 @@ void main() {
                     member = false;
                 }
             }
+            uint flux = member ? emitter_index_flux_weight(voxel_block_id(payload)) : 0u;
             uint mask = subgroupBallot(member).x;
+            uint z_flux = subgroupAdd(flux);
             if (gl_SubgroupInvocationID == 0u) {
                 int word = leaf_index * emitter_mask_words + z * 2 + int(sg);
                 rtgi_emitter_index_buf[word] = mask;
                 sg_count += uint(bitCount(mask));
+                sg_flux += z_flux;
             }
         }
         if (gl_SubgroupInvocationID == 0u) {
             word_counts[sg] = sg_count;
+            word_flux[sg] = sg_flux;
         }
         barrier();
         if (lane == 0) {
-            rtgi_emitter_index_buf[count_word] = word_counts[0] + word_counts[1];
+            rtgi_emitter_index_buf[count_word] = emitter_pack_leaf_meta(
+                word_counts[0] + word_counts[1],
+                word_flux[0] + word_flux[1]
+            );
         }
         return;
     }
@@ -145,27 +154,37 @@ void main() {
                 member = false;
             }
         }
-        membership[z * 64 + lane] = uint(member);
+        membership[z * 64 + lane] = member
+            ? emitter_index_flux_weight(voxel_block_id(payload))
+            : 0u;
     }
     barrier();
 
     if (lane < emitter_mask_words) {
         uint mask = 0u;
+        uint flux = 0u;
         for (int bit = 0; bit < 32; ++bit) {
-            mask |= membership[32 * lane + bit] << bit;
+            uint w = membership[32 * lane + bit];
+            if (w != 0u) {
+                mask |= 1u << bit;
+                flux += w;
+            }
         }
         int word = leaf_index * emitter_mask_words + lane;
         rtgi_emitter_index_buf[word] = mask;
         word_counts[lane] = uint(bitCount(mask));
+        word_flux[lane] = flux;
     }
     barrier();
 
     if (lane == 0) {
         uint count = 0u;
+        uint flux = 0u;
         for (int word = 0; word < emitter_mask_words; ++word) {
             count += word_counts[word];
+            flux += word_flux[word];
         }
-        rtgi_emitter_index_buf[count_word] = count;
+        rtgi_emitter_index_buf[count_word] = emitter_pack_leaf_meta(count, flux);
     }
 }
 
@@ -208,7 +227,11 @@ void main() {
         ivec3 child = first + ivec3(i & 1, (i >> 1) & 1, i >> 2);
         if (all(lessThan(child, child_size))) {
             int word = child_offset + emitter_flatten(child, child_size);
+#if EMITTER_BUILD_LEVEL == 1
+            count += emitter_leaf_flux_from_word(rtgi_emitter_index_buf[word]);
+#else
             count += rtgi_emitter_index_buf[word];
+#endif
 #if EMITTER_BUILD_LEVEL == 1 && INFO >= 4
             if ((imageLoad(rtgi_emitter_marks_img, emitter_mark_texel(child)).r & 0xFF00u) != 0u) {
                 all_empty = false;

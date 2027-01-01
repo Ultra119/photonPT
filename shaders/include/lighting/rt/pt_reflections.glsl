@@ -410,11 +410,11 @@ vec3 pt_refl_volumetric_fog(
         vec3 p_mid = origin_voxel + ray_dir * (halo_d1 * 0.42);
         ivec3 l1_size = emitter_level_size(1);
         ivec3 p_l1 = clamp(ivec3(floor(p_mid)) >> 4, ivec3(0), max(l1_size - 1, ivec3(0)));
-        uint cnt = load_emitter_word(
-            emitter_level_offset(0) + emitter_leaf_count + emitter_flatten(p_l1, l1_size)
+        uint flux_sum = load_emitter_word(
+            emitter_level_offset(1) + emitter_flatten(p_l1, l1_size)
         );
-        if (cnt > 0u) {
-            ivec3 e_cell = sample_emitter_in_l1(p_l1, cnt, rng, 3);
+        if (flux_sum > 0u) {
+            ivec3 e_cell = sample_emitter_in_l1(p_l1, flux_sum, rng, 3);
             if (e_cell.x >= 0 && is_inside_voxel_grid(e_cell)) {
                 uint ep = texelFetch(voxel_sampler, e_cell, 0).r;
                 if ((ep >> 31u) != 0u) {
@@ -439,7 +439,8 @@ vec3 pt_refl_volumetric_fog(
                             float t_rad = clamp01(1.0 - dist_near * (1.0 / 12.0));
                             float r_fade = t_rad * t_rad;
                             vec3 e_rad = pt_refl_emitter_radiance(voxel_block_id(ep));
-                            vec3 halo = e_rad * (halo_dens * seg_int * r_fade * min(float(cnt), 16.0) * 0.55);
+                            float eff_cnt = clamp(float(flux_sum) * (1.0 / 64.0), 1.0, 16.0);
+                            vec3 halo = e_rad * (halo_dens * seg_int * r_fade * eff_cnt * 0.55);
                             in_scatter += min(max0(halo), vec3(1.5));
                         }
                     }

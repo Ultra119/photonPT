@@ -24,49 +24,52 @@ struct EmitterSelection {
 };
 
 struct EmitterLocalCache {
-    ivec3 l1_base;
+    ivec3 l2_base;
     float local_total;
     float alpha;
-    uint active_mask; // 8-bit mask of reachable non-empty Level-1 (16^3) super-bricks
+    uint active_mask; // 8-bit mask of reachable non-empty Level-2 (32^3) bricks
 };
 
-// Local 2x2x2 Level-1 (16^3) weight anchored to `origin`; super-bricks outside
-// are >= 8 blocks away so smoothstep(64, 0, dist_sq) hits exact C^1 zero (no seams).
-// Returns uvec2(floatBitsToUint(weight), count) by value (0 out params).
-uvec2 emitter_local_l1_weight(
-    ivec3 p, ivec3 l1_size, int l1_offset, vec3 origin, vec3 normal, bvec3 pos_normal
+// Local 2x2x2 Level-2 (32^3) weight anchored to `origin`; bricks outside are
+// >= 16 blocks away so smoothstep(local_r_sq, 0, dist_sq) hits exact C^1 zero
+// (no seams) while bridging 16-block and root octree splits across 1-block
+// camera-origin shifts. Returns uvec2(floatBitsToUint(weight), flux) by value.
+uvec2 emitter_local_l2_weight(
+    ivec3 p, ivec3 l2_size, int l2_offset, vec3 origin, vec3 normal, bvec3 pos_normal,
+    float local_r_sq
 ) {
-    vec3 lo = vec3(p) * 16.0;
-    vec3 hi = min(lo + 16.0, rt_voxel_size_f);
+    vec3 lo = vec3(p) * 32.0;
+    vec3 hi = min(lo + 32.0, rt_voxel_size_f);
     vec3 delta = origin - clamp(origin, lo, hi);
     float distance_sq = dot(delta, delta);
-    if (distance_sq >= 64.0) {
+    if (distance_sq >= local_r_sq) {
         return uvec2(0u);
     }
     vec3 furthest = mix(lo, hi, pos_normal);
     if (dot(furthest - origin, normal) < -voxel_endpoint_epsilon) {
         return uvec2(0u);
     }
-    uint count = load_emitter_word(l1_offset + emitter_flatten(p, l1_size));
-    if (count == 0u) {
+    uint flux = load_emitter_word(l2_offset + emitter_flatten(p, l2_size));
+    if (flux == 0u) {
         return uvec2(0u);
     }
-    float fade = smoothstep(64.0, 0.0, distance_sq);
-    float w = fade * float(count) / (1.0 + max(distance_sq, 16.0));
-    return uvec2(floatBitsToUint(w), count);
+    float fade = smoothstep(local_r_sq, 0.0, distance_sq);
+    float w = fade * float(flux) / (1.0 + max(distance_sq, 16.0));
+    return uvec2(floatBitsToUint(w), flux);
 }
 
 EmitterLocalCache build_emitter_local_cache(vec3 origin, vec3 normal, float max_distance) {
-    ivec3 l1_size = emitter_level_size(1);
-    ivec3 l1_base = clamp((ivec3(floor(origin)) - 8) >> 4, ivec3(0), max(l1_size - 2, ivec3(0)));
-    int l1_offset = emitter_level_offset(0) + emitter_leaf_count;
+    ivec3 l2_size = emitter_level_size(2);
+    ivec3 l2_base = clamp((ivec3(floor(origin)) - 16) >> 5, ivec3(0), max(l2_size - 2, ivec3(0)));
+    int l2_offset = emitter_level_offset(2);
     bvec3 pos_normal = greaterThanEqual(normal, vec3(0.0));
+    float local_r_sq = min(256.0, sqr(max_distance + voxel_endpoint_epsilon));
 
     float local_total = 0.0;
     uint active_mask = 0u;
     for (int i = 0; i < 8; ++i) {
-        ivec3 p = l1_base + ivec3(i & 1, (i >> 1) & 1, i >> 2);
-        uvec2 wc = emitter_local_l1_weight(p, l1_size, l1_offset, origin, normal, pos_normal);
+        ivec3 p = l2_base + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        uvec2 wc = emitter_local_l2_weight(p, l2_size, l2_offset, origin, normal, pos_normal, local_r_sq);
         float w = uintBitsToFloat(wc.x);
         if (w > 0.0) {
             local_total += w;
@@ -74,12 +77,13 @@ EmitterLocalCache build_emitter_local_cache(vec3 origin, vec3 normal, float max_
         }
     }
 
-    // Smoothly ramp local mixture share up to 0.75 when nearby emitters exist,
-    // collapsing C^1-continuously to 0.0 when the 2x2x2 super-brick window is empty.
+    // Scale local mixture share smoothly against bright-emitter flux scale (4.0)
+    // so stray dim L1 glow lichen (flux=1, w~0.06) never hijacks 75% of rays
+    // away from nearby lava/torches, while bright local lights reach up to 0.65.
     float alpha = local_total > 0.0
-        ? 0.75 * (local_total / (local_total + 0.001))
+        ? 0.65 * (local_total / (local_total + 4.0))
         : 0.0;
-    return EmitterLocalCache(l1_base, local_total, alpha, active_mask);
+    return EmitterLocalCache(l2_base, local_total, alpha, active_mask);
 }
 
 float emitter_local_cell_pmf(
@@ -88,8 +92,8 @@ float emitter_local_cell_pmf(
     if (lcache.alpha <= 0.0) {
         return 0.0;
     }
-    ivec3 p = cell >> 4;
-    ivec3 d = p - lcache.l1_base;
+    ivec3 p = cell >> 5;
+    ivec3 d = p - lcache.l2_base;
     if (any(lessThan(d, ivec3(0))) || any(greaterThan(d, ivec3(1)))) {
         return 0.0;
     }
@@ -97,17 +101,31 @@ float emitter_local_cell_pmf(
     if ((lcache.active_mask & bit_mask) == 0u) {
         return 0.0;
     }
-    ivec3 l1_size = emitter_level_size(1);
-    int l1_offset = emitter_level_offset(0) + emitter_leaf_count;
+    ivec3 l2_size = emitter_level_size(2);
+    int l2_offset = emitter_level_offset(2);
+    float p_brick;
+    uint p_flux;
     if (lcache.active_mask == bit_mask) {
-        uint cnt = load_emitter_word(l1_offset + emitter_flatten(p, l1_size));
-        return cnt > 0u ? (1.0 / float(cnt)) : 0.0;
+        p_flux = load_emitter_word(l2_offset + emitter_flatten(p, l2_size));
+        p_brick = 1.0;
+    } else {
+        bvec3 pos_normal = greaterThanEqual(normal, vec3(0.0));
+        float local_r_sq = min(256.0, sqr(max_distance + voxel_endpoint_epsilon));
+        uvec2 wc = emitter_local_l2_weight(p, l2_size, l2_offset, origin, normal, pos_normal, local_r_sq);
+        float w = uintBitsToFloat(wc.x);
+        p_flux = wc.y;
+        p_brick = w > 0.0 ? (w / lcache.local_total) : 0.0;
     }
-    bvec3 pos_normal = greaterThanEqual(normal, vec3(0.0));
-    uvec2 wc = emitter_local_l1_weight(p, l1_size, l1_offset, origin, normal, pos_normal);
-    float w = uintBitsToFloat(wc.x);
-    uint cnt = wc.y;
-    return (w > 0.0 && cnt > 0u) ? ((w / lcache.local_total) / float(cnt)) : 0.0;
+    if (p_brick <= 0.0 || p_flux == 0u) {
+        return 0.0;
+    }
+    ivec3 leaf = cell >> 3;
+    uint meta = load_emitter_word(emitter_level_offset(0) + emitter_flatten(leaf, emitter_leaf_size));
+    uint flux0 = emitter_leaf_flux_from_word(meta);
+    uint cnt0 = emitter_leaf_count_from_word(meta);
+    return (flux0 > 0u && cnt0 > 0u)
+        ? (p_brick * (float(flux0) / float(p_flux)) / float(cnt0))
+        : 0.0;
 }
 
 ivec3 find_nth_emitter_in_leaf(ivec3 leaf, int leaf_index, uint rank) {
@@ -133,23 +151,68 @@ ivec3 sample_emitter_in_leaf(ivec3 leaf, uint count, uint seed, int dim) {
     return find_nth_emitter_in_leaf(leaf, leaf_index, rank);
 }
 
-// Draw uniformly from all `p_count` emitters inside Level-1 super-brick `p`
-// (exact 1 / p_count probability, matching emitter_local_cell_pmf identically).
-ivec3 sample_emitter_in_l1(ivec3 p, uint p_count, uint seed, int dim) {
+// Draw flux-weighted from all emitters inside Level-1 super-brick `p`.
+ivec3 sample_emitter_in_l1(ivec3 p, uint p_flux, uint seed, int dim) {
+    if (p_flux == 0u) {
+        return ivec3(-1);
+    }
     int l0_offset = emitter_level_offset(0);
     ivec3 first_leaf = p * 2;
-    uint rank = min(uint(random_dimension(seed, dim) * float(p_count)), p_count - 1u);
+    uint rank = min(uint(random_dimension(seed, dim) * float(p_flux)), p_flux - 1u);
     for (int i = 0; i < 8; ++i) {
         ivec3 leaf = first_leaf + ivec3(i & 1, (i >> 1) & 1, i >> 2);
         if (any(greaterThanEqual(leaf, emitter_leaf_size))) {
             continue;
         }
         int leaf_index = emitter_flatten(leaf, emitter_leaf_size);
-        uint cnt = load_emitter_word(l0_offset + leaf_index);
-        if (rank < cnt) {
-            return find_nth_emitter_in_leaf(leaf, leaf_index, rank);
+        uint meta = load_emitter_word(l0_offset + leaf_index);
+        uint flux = emitter_leaf_flux_from_word(meta);
+        if (rank < flux) {
+            uint cnt = emitter_leaf_count_from_word(meta);
+            return cnt > 0u ? sample_emitter_in_leaf(leaf, cnt, seed, dim + 1) : ivec3(-1);
         }
-        rank -= cnt;
+        rank -= flux;
+    }
+    return ivec3(-1);
+}
+
+// Draw flux-weighted from all emitters inside Level-2 (32^3) brick `p`
+// with exact telescoping probability P(cell | p) = (flux0 / p_flux) / cnt0,
+// matching emitter_local_cell_pmf identically.
+ivec3 sample_emitter_in_l2(ivec3 p, uint p_flux, uint seed, int dim) {
+    if (p_flux == 0u) {
+        return ivec3(-1);
+    }
+    ivec3 l1_size = emitter_level_size(1);
+    int l1_offset = emitter_level_offset(1);
+    ivec3 first_l1 = p * 2;
+    uint rank = min(uint(random_dimension(seed, dim) * float(p_flux)), p_flux - 1u);
+    for (int i = 0; i < 8; ++i) {
+        ivec3 c1 = first_l1 + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        if (any(greaterThanEqual(c1, l1_size))) {
+            continue;
+        }
+        uint flux1 = load_emitter_word(l1_offset + emitter_flatten(c1, l1_size));
+        if (rank < flux1) {
+            int l0_offset = emitter_level_offset(0);
+            ivec3 first_l0 = c1 * 2;
+            for (int j = 0; j < 8; ++j) {
+                ivec3 leaf = first_l0 + ivec3(j & 1, (j >> 1) & 1, j >> 2);
+                if (any(greaterThanEqual(leaf, emitter_leaf_size))) {
+                    continue;
+                }
+                int leaf_index = emitter_flatten(leaf, emitter_leaf_size);
+                uint meta = load_emitter_word(l0_offset + leaf_index);
+                uint flux0 = emitter_leaf_flux_from_word(meta);
+                if (rank < flux0) {
+                    uint cnt0 = emitter_leaf_count_from_word(meta);
+                    return cnt0 > 0u ? sample_emitter_in_leaf(leaf, cnt0, seed, dim + 1) : ivec3(-1);
+                }
+                rank -= flux0;
+            }
+            return ivec3(-1);
+        }
+        rank -= flux1;
     }
     return ivec3(-1);
 }
@@ -180,9 +243,10 @@ float query_voxel_emitter_global(vec3 origin, vec3 normal, ivec3 target, float m
                 float distance_sq = dot(delta, delta);
                 vec3 furthest = mix(lo, hi, pos_normal);
                 if (distance_sq <= reach_sq && dot(furthest - origin, normal) >= -voxel_endpoint_epsilon) {
-                    uint count = load_emitter_word(offset + emitter_flatten(child, size));
-                    if (count > 0u) {
-                        float w = float(count) / (1.0 + max(distance_sq, min_dist_sq));
+                    uint raw_w = load_emitter_word(offset + emitter_flatten(child, size));
+                    uint flux = (level == 0) ? emitter_leaf_flux_from_word(raw_w) : raw_w;
+                    if (flux > 0u) {
+                        float w = float(flux) / (1.0 + max(distance_sq, min_dist_sq));
                         total += w;
                         if (i == chosen) {
                             chosen_w = w;
@@ -199,7 +263,7 @@ float query_voxel_emitter_global(vec3 origin, vec3 normal, ivec3 target, float m
     }
 
     int leaf_index = emitter_flatten(leaf, emitter_leaf_size);
-    uint count = load_emitter_word(offset + leaf_index);
+    uint count = emitter_leaf_count_from_word(load_emitter_word(offset + leaf_index));
     if (count == 0u) {
         return 0.0;
     }
@@ -248,9 +312,10 @@ EmitterSelection select_voxel_emitter_global(
                 float distance_sq = dot(delta, delta);
                 vec3 furthest = mix(lo, hi, pos_normal);
                 if (distance_sq <= reach_sq && dot(furthest - origin, normal) >= -voxel_endpoint_epsilon) {
-                    uint count = load_emitter_word(offset + emitter_flatten(child, size));
-                    if (count > 0u) {
-                        float w = float(count) / (1.0 + max(distance_sq, min_dist_sq));
+                    uint raw_w = load_emitter_word(offset + emitter_flatten(child, size));
+                    uint flux = (level == 0) ? emitter_leaf_flux_from_word(raw_w) : raw_w;
+                    if (flux > 0u) {
+                        float w = float(flux) / (1.0 + max(distance_sq, min_dist_sq));
                         total += w;
                         if (query) {
                             if (i == target_child) {
@@ -284,7 +349,7 @@ EmitterSelection select_voxel_emitter_global(
 
     if (ok) {
         int leaf_index = emitter_flatten(leaf, emitter_leaf_size);
-        uint count = load_emitter_word(offset + leaf_index);
+        uint count = emitter_leaf_count_from_word(load_emitter_word(offset + leaf_index));
         if (count > 0u) {
             if (query) {
                 int first_word = leaf_index * emitter_mask_words;
@@ -320,33 +385,34 @@ EmitterSelection select_voxel_emitter_sampled(
     bool ok = true;
 
     if (take_local) {
-        ivec3 l1_size = emitter_level_size(1);
-        int l1_offset = emitter_level_offset(0) + emitter_leaf_count;
+        ivec3 l2_size = emitter_level_size(2);
+        int l2_offset = emitter_level_offset(2);
         ivec3 chosen_p = ivec3(-1);
         float chosen_prob = 0.0;
-        uint chosen_cnt = 0u;
+        uint chosen_flux = 0u;
         uint mask = lcache.active_mask;
         if ((mask & (mask - 1u)) == 0u) {
-            // Single active local super-brick: skip weight recomputation completely.
+            // Single active local brick: skip weight recomputation completely.
             int bit = findLSB(mask);
-            chosen_p = lcache.l1_base + ivec3(bit & 1, (bit >> 1) & 1, bit >> 2);
-            chosen_cnt = load_emitter_word(l1_offset + emitter_flatten(chosen_p, l1_size));
+            chosen_p = lcache.l2_base + ivec3(bit & 1, (bit >> 1) & 1, bit >> 2);
+            chosen_flux = load_emitter_word(l2_offset + emitter_flatten(chosen_p, l2_size));
             chosen_prob = 1.0;
         } else {
             bvec3 pos_normal = greaterThanEqual(normal, vec3(0.0));
+            float local_r_sq = min(256.0, sqr(max_distance + voxel_endpoint_epsilon));
             float pick = random_dimension(seed, EMITTER_ROOT_LEVEL + 11) * lcache.local_total;
             while (mask != 0u) {
                 int bit = findLSB(mask);
                 mask &= mask - 1u;
-                ivec3 p = lcache.l1_base + ivec3(bit & 1, (bit >> 1) & 1, bit >> 2);
-                uvec2 wc = emitter_local_l1_weight(
-                    p, l1_size, l1_offset, origin, normal, pos_normal
+                ivec3 p = lcache.l2_base + ivec3(bit & 1, (bit >> 1) & 1, bit >> 2);
+                uvec2 wc = emitter_local_l2_weight(
+                    p, l2_size, l2_offset, origin, normal, pos_normal, local_r_sq
                 );
                 float w = uintBitsToFloat(wc.x);
                 if (w > 0.0) {
                     chosen_p = p;
                     chosen_prob = w / lcache.local_total;
-                    chosen_cnt = wc.y;
+                    chosen_flux = wc.y;
                     if (pick < w) {
                         break;
                     }
@@ -354,14 +420,24 @@ EmitterSelection select_voxel_emitter_sampled(
                 }
             }
         }
-        if (chosen_p.x >= 0 && chosen_cnt > 0u) {
-            cell = sample_emitter_in_l1(chosen_p, chosen_cnt, seed, EMITTER_ROOT_LEVEL + 12);
+        if (chosen_p.x >= 0 && chosen_flux > 0u) {
+            cell = sample_emitter_in_l2(chosen_p, chosen_flux, seed, EMITTER_ROOT_LEVEL + 12);
         }
         if (cell.x >= 0) {
-            p_local = chosen_prob / float(chosen_cnt);
-            if (cell == last_local_cell) {
-                g_pmf = last_local_g_pmf;
-                need_global = false;
+            ivec3 leaf = cell >> 3;
+            uint meta = load_emitter_word(
+                emitter_level_offset(0) + emitter_flatten(leaf, emitter_leaf_size)
+            );
+            uint flux0 = emitter_leaf_flux_from_word(meta);
+            uint cnt0 = emitter_leaf_count_from_word(meta);
+            if (flux0 > 0u && cnt0 > 0u) {
+                p_local = chosen_prob * (float(flux0) / float(chosen_flux)) / float(cnt0);
+                if (cell == last_local_cell) {
+                    g_pmf = last_local_g_pmf;
+                    need_global = false;
+                }
+            } else {
+                ok = false;
             }
         } else {
             ok = false;

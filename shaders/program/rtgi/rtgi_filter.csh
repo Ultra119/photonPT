@@ -295,7 +295,11 @@ void main() {
     float nbr_mean_y = nbr_w_sum > 1e-4 ? (nbr_y_sum / nbr_w_sum) : center_y;
     float ref_max_y = nbr_valid_cnt >= 3 ? nbr_max2_y : nbr_max1_y;
     if (!missing_center && nbr_w_sum > 0.10) {
+#if (defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI) || defined RTGI_RESTIR_GI
         float ff_cap = max(ref_max_y * 1.25, nbr_mean_y * 1.85) + 0.004;
+#else
+        float ff_cap = max(ref_max_y * 2.0, nbr_mean_y * 3.0) + 0.04;
+#endif
         if (center_y > ff_cap) {
             float old_y = center_y;
             center.rgb *= ff_cap / max(old_y, 1e-5);
@@ -324,7 +328,11 @@ void main() {
     float sum_w2_var = missing_center ? 0.0 : sqr(0.25) * sqr(smooth_center_se);
     float sum_w_var = missing_center ? 0.0 : 0.25 * sqr(smooth_center_se);
 
+#if (defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI) || defined RTGI_RESTIR_GI
     float tap_ff_cap = max(max(center_y, ref_max_y) * 1.65, nbr_mean_y * 2.0) + 0.010;
+#else
+    float tap_ff_cap = max(max(center_y, ref_max_y) * 2.5, nbr_mean_y * 3.5) + 0.08;
+#endif
     for (int k = 0; k < 8; ++k) {
         float gw = rtgi_get_tg(tg03, tg47, k);
         if (gw <= 0.0) {
@@ -438,7 +446,11 @@ void main() {
     float nbr_mean_y = nbr_w_sum > 1e-4 ? (nbr_y_sum / nbr_w_sum) : center_y;
     float ref_max_y = nbr_valid_cnt >= 3 ? nbr_max2_y : nbr_max1_y;
     if (nbr_w_sum > 0.08) {
+#if (defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI) || defined RTGI_RESTIR_GI
         float ff_cap = max(ref_max_y * 1.25, nbr_mean_y * 1.75) + 0.003;
+#else
+        float ff_cap = max(ref_max_y * 2.0, nbr_mean_y * 3.0) + 0.03;
+#endif
         if (center_y > ff_cap) {
             center.rgb *= ff_cap / max(center_y, 1e-5);
             center_y = ff_cap;
@@ -451,7 +463,11 @@ void main() {
     float center_var = sqr(center.a);
     float sum_w2_var = sqr(center_k) * center_var;
     float sum_w_var = center_k * center_var;
+#if (defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI) || defined RTGI_RESTIR_GI
     float tap_ff_cap = max(max(center_y, ref_max_y) * 1.55, nbr_mean_y * 1.9) + 0.008;
+#else
+    float tap_ff_cap = max(max(center_y, ref_max_y) * 2.4, nbr_mean_y * 3.2) + 0.06;
+#endif
 
     for (int k = 0; k < 8; ++k) {
         float weight = rtgi_get_tg(tg03, tg47, k);

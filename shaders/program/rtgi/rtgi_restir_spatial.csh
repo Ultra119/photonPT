@@ -10,14 +10,14 @@
 // Split-pass macros let deferred1_d (DI-only) and deferred1_e (GI + WorldCache)
 // compile as separate kernels.
 #if defined RTGI_SPATIAL_STAGE_DI
+#if GI_DEBUG == GI_DEBUG_EMITTER
+#define RTGI_SPATIAL_DO_DI
 #if !defined RTGI_RESTIR_GI && !defined RTGI_WORLD_CACHE
-#define RTGI_SPATIAL_DO_DI
 #define RTGI_SPATIAL_FINALIZE
-#elif GI_DEBUG == GI_DEBUG_EMITTER
-#define RTGI_SPATIAL_DO_DI
+#endif
 #elif defined RTGI_USE_RESTIR_DI
 // Full-res Channel 3 (deferred3_h) traces visibility itself, so deferred1_d
-// only performs a coplanar hole-fill.
+// runs the coplanar 4-slot hole-filler for all modes.
 #define RTGI_SPATIAL_DI_FAST_FILL
 #endif
 #elif defined RTGI_SPATIAL_STAGE_GI
@@ -182,16 +182,22 @@ void main() {
 
         self_lit = (c_res.x >> 31u) != 0u;
         uint self_cnt = (c_res.y >> 20u) & 2047u;
+        uint min_y_cnt = (self_cnt >= 8u) ? 8u : 4u;
+        float cl = 0.0;
         if (self_lit) {
             keys.x = (c_res.x & 0x0FFFFFFFu) | (1u << 31u);
             float cp = uintBitsToFloat(c_res.w);
             key_p.x = (rtgi_finite(vec4(cp, 0.0, 0.0, 0.0)) && cp > 0.0) ? cp : 0.0;
             key_cnt = 1;
-            float cl = uintBitsToFloat(c_res.z) * cp;
-            if (self_cnt >= 8u && rtgi_finite(vec4(cl, 0.0, 0.0, 0.0)) && cl > 0.0) {
-                y_sum = 0.25 * cl;
-                y_cnt = 0.25;
+            float raw_cl = uintBitsToFloat(c_res.z) * cp;
+            if (rtgi_finite(vec4(raw_cl, 0.0, 0.0, 0.0)) && raw_cl > 0.0) {
+                cl = (RTGI_MAX_RADIANCE > 0.0) ? min(raw_cl, RTGI_MAX_RADIANCE) : raw_cl;
             }
+        }
+        if (!two_sided && self_cnt >= min_y_cnt) {
+            float cw = clamp(float(self_cnt) * (1.0 / 16.0), 0.25, 1.0);
+            y_sum = (0.25 * cw) * cl;
+            y_cnt = 0.25 * cw;
         }
 
         // Pass 1: 12 antipodal coplanar taps rotated across r=1..8.
@@ -231,10 +237,12 @@ void main() {
             }
             uint n_idx = uint(tap.y) * uint(target_res.x) + uint(tap.x);
             uvec4 n_res = di_reservoirs[src_off + n_idx];
-            if ((n_res.x >> 31u) == 0u) {
+            bool n_lit = (n_res.x >> 31u) != 0u;
+            uint n_cnt = (n_res.y >> 20u) & 2047u;
+            bool need_y = !two_sided && n_cnt >= min_y_cnt;
+            if (!n_lit && !need_y) {
                 continue;
             }
-            uint ck = (n_res.x & 0x0FFFFFFFu) | (1u << 31u);
             uvec4 n_guide = load_guide_fast(tap, even);
             float n_d = uintBitsToFloat(n_guide.y);
             if (!rtgi_guide_matches(n_guide, material) || !(n_d > 0.0)) {
@@ -253,27 +261,35 @@ void main() {
             if (gw <= 0.25) {
                 continue;
             }
-            float npdf = uintBitsToFloat(n_res.w);
-            if (!rtgi_finite(vec4(npdf, 0.0, 0.0, 0.0)) || !(npdf > 0.0)) {
-                npdf = 0.0;
-            }
-            if (self_lit && !two_sided) {
-                uint n_cnt = (n_res.y >> 20u) & 2047u;
-                float nl = uintBitsToFloat(n_res.z) * npdf;
-                if (n_cnt >= 8u && rtgi_finite(vec4(nl, 0.0, 0.0, 0.0)) && nl > 0.0) {
-                    if (y_cnt >= 2.0) {
-                        nl = min(nl, 2.0 * (y_sum * rcp(y_cnt)));
-                    }
-                    float rw = (ring == 0) ? 1.0 : ((ring == 1) ? 0.85 : 0.60);
-                    y_sum += rw * nl;
-                    y_cnt += rw;
+            float npdf = 0.0;
+            if (n_lit) {
+                npdf = uintBitsToFloat(n_res.w);
+                if (!rtgi_finite(vec4(npdf, 0.0, 0.0, 0.0)) || !(npdf > 0.0)) {
+                    npdf = 0.0;
                 }
             }
-            di_fast_insert_key(keys, key_p, key_cnt, many, ck, npdf, self_lit && !two_sided);
+            // Include empty coplanar neighbors as 0 so avg_y estimates E[W * target_pdf].
+            if (need_y) {
+                float nl = 0.0;
+                if (n_lit && npdf > 0.0) {
+                    float raw_nl = uintBitsToFloat(n_res.z) * npdf;
+                    if (rtgi_finite(vec4(raw_nl, 0.0, 0.0, 0.0)) && raw_nl > 0.0) {
+                        nl = (RTGI_MAX_RADIANCE > 0.0) ? min(raw_nl, RTGI_MAX_RADIANCE) : raw_nl;
+                    }
+                }
+                float cw = clamp(float(n_cnt) * (1.0 / 16.0), 0.25, 1.0);
+                float rw = ((ring == 0) ? 1.0 : ((ring == 1) ? 0.85 : 0.60)) * cw;
+                y_sum += rw * nl;
+                y_cnt += rw;
+            }
+            if (n_lit) {
+                uint ck = (n_res.x & 0x0FFFFFFFu) | (1u << 31u);
+                di_fast_insert_key(keys, key_p, key_cnt, many, ck, npdf, !two_sided);
+            }
         }
 
         // Wide antipodal energy-only rings for 5+ emitter clusters (skipped on 1-2 light rooms).
-        if (self_lit && !two_sided && (many || key_cnt >= 3)) {
+        if (!two_sided && (many || key_cnt >= 3)) {
             float wide_chord = min(6.0, 0.25 + 18.0 * footprint / grazing);
             float ang3 = fract(f_idx * 0.61803399 + 0.125) * half_pi;
             float rad3 = 8.5 + 3.0 * fract(f_idx * 0.24512233);
@@ -308,11 +324,8 @@ void main() {
                 }
                 uint n_idx = uint(tap.y) * uint(target_res.x) + uint(tap.x);
                 uvec4 n_res = di_reservoirs[src_off + n_idx];
-                if ((n_res.x >> 31u) == 0u) {
-                    continue;
-                }
                 uint n_cnt = (n_res.y >> 20u) & 2047u;
-                if (n_cnt < 8u) {
+                if (n_cnt < min_y_cnt) {
                     continue;
                 }
                 uvec4 n_guide = load_guide_fast(tap, even);
@@ -331,16 +344,17 @@ void main() {
                 if (gw <= 0.25) {
                     continue;
                 }
-                float npdf = uintBitsToFloat(n_res.w);
-                float nl = uintBitsToFloat(n_res.z) * npdf;
-                if (rtgi_finite(vec4(nl, 0.0, 0.0, 0.0)) && nl > 0.0) {
-                    if (y_cnt >= 2.0) {
-                        nl = min(nl, 2.0 * (y_sum * rcp(y_cnt)));
+                float nl = 0.0;
+                if ((n_res.x >> 31u) != 0u) {
+                    float raw_nl = uintBitsToFloat(n_res.z) * uintBitsToFloat(n_res.w);
+                    if (rtgi_finite(vec4(raw_nl, 0.0, 0.0, 0.0)) && raw_nl > 0.0) {
+                        nl = (RTGI_MAX_RADIANCE > 0.0) ? min(raw_nl, RTGI_MAX_RADIANCE) : raw_nl;
                     }
-                    float rw = (wr == 0) ? 0.55 : ((wr == 1) ? 0.45 : 0.35);
-                    y_sum += rw * nl;
-                    y_cnt += rw;
                 }
+                float cw = clamp(float(n_cnt) * (1.0 / 16.0), 0.25, 1.0);
+                float rw = ((wr == 0) ? 0.55 : ((wr == 1) ? 0.45 : 0.35)) * cw;
+                y_sum += rw * nl;
+                y_cnt += rw;
             }
         }
 
@@ -400,7 +414,7 @@ void main() {
 
     // Keep avg_y strictly pixel-centered (never pooled across the 8x4 workgroup):
     // workgroup pooling or local plane fitting introduces 16x8 vertical/horizontal seams.
-    float avg_y = (self_lit && !two_sided && y_cnt >= 1.5) ? min(y_sum * rcp(y_cnt), 65000.0) : 0.0;
+    float avg_y = (!two_sided && y_cnt >= 0.75) ? min(y_sum * rcp(y_cnt), 65000.0) : 0.0;
     s_di_keys[lane] = lane_valid ? keys : uvec4(0u);
     s_di_kp[lane] = lane_valid
         ? uvec2(packHalf2x16(min(key_p.xy, vec2(65000.0))), packHalf2x16(min(key_p.zw, vec2(65000.0))))
@@ -457,7 +471,7 @@ void main() {
         }
         uvec2 p_kph = s_di_kp[p];
         vec4 p_kp = vec4(unpackHalf2x16(p_kph.x), unpackHalf2x16(p_kph.y));
-        if (self_lit && !two_sided && (pm_bits & 0x20000u) != 0u) {
+        if (!two_sided && (pm_bits & 0x20000u) != 0u) {
             many = true;
         }
         for (int j = 0; j < 4; ++j) {
@@ -466,7 +480,7 @@ void main() {
                 break;
             }
             float pp = (j == 0) ? p_kp.x : ((j == 1) ? p_kp.y : ((j == 2) ? p_kp.z : p_kp.w));
-            di_fast_insert_key(keys, key_p, key_cnt, many, pk, pp, self_lit && !two_sided);
+            di_fast_insert_key(keys, key_p, key_cnt, many, pk, pp, !two_sided);
         }
     }
 
@@ -1242,15 +1256,18 @@ void main() {
 #else
             const float max_search_radius = 28.0;
 #endif
-            // Bound spatial reuse in world space (~0.80 blocks) so distant 10-25m
-            // walls and oblique planes still span a wide enough pixel disk to
-            // prevent reservoir clumping, while exact plane/normal + Jacobian
-            // reconnection keeps shading sharp at every pixel.
-            float search_radius = min(max_search_radius, max(2.5, 0.80 / max(footprint, 1e-4)));
+            // Bound spatial reuse in world space (~0.80 blocks when converged),
+            // tighter on freshly disoccluded pixels (c_count < 12) with per-pixel rotation.
+            float gi_age_t = smoothstep(1.0, 12.0, float(c_count));
+            float gi_world_r = mix(0.28, 0.80, gi_age_t);
+            float search_radius = min(max_search_radius, max(2.5, gi_world_r / max(footprint, 1e-4)));
 
             // Uniform Golden-Angle Vogel disk (rotated per frame, translation-invariant).
             float f_idx = float(frameCounter & 1023);
-            float base_angle = fract(f_idx * 0.61803399) * tau;
+            float px_ang_off = (c_count < 8u)
+                ? (float(lowbias32(pixel_key ^ uint(frameCounter)) >> 8u) * (tau / 16777216.0))
+                : 0.0;
+            float base_angle = fract(f_idx * 0.61803399) * tau + px_ang_off;
             float rad_jitter = fract(f_idx * 0.38196601);
             vec2 rot_dir = vec2(cos(base_angle), sin(base_angle));
             const float ga_cos = -0.73736888;

@@ -514,8 +514,16 @@ void main() {
         float nb_slow = nb_count > 0 ? (nb_sum_slow * inv_nb) : previous_luminance;
         float nb_raw = nb_count > 0 ? (nb_sum_raw * inv_nb) : 0.0;
         float ref_y = nb_count >= 2 ? max(previous_luminance, nb_slow) : previous_luminance;
+#if (defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI) || defined RTGI_RESTIR_GI
         float spike_knee = max(ref_y * 3.5 + 2.5 * frame_sigma, ref_y * 2.5 + 0.12);
         bool isolated_spike = (nb_count < 2) || (luminance > max(nb_raw * 2.5, 0.18));
+#else
+        // Pure PT without ReSTIR produces legitimate heavy-tailed 1/pmf hits on
+        // distant or partially occluded emitters; only Winsorize extreme fireflies
+        // so valid sparse hits never spiral into energy loss.
+        float spike_knee = max(ref_y * 12.0 + 6.0 * frame_sigma, ref_y * 8.0 + 1.5);
+        bool isolated_spike = (nb_count < 2) || (luminance > max(nb_raw * 3.0, 1.0));
+#endif
         if (isolated_spike && luminance > spike_knee) {
             float excess = luminance - spike_knee;
             blend_y = spike_knee + excess / (1.0 + excess / max(spike_knee, 0.05));
@@ -527,7 +535,7 @@ void main() {
 #if (defined RTGI_EMITTER_SAMPLING && defined RTGI_RESTIR_DI) || defined RTGI_RESTIR_GI
     const float alpha_fast = 0.17;
 #else
-    const float alpha_fast = 0.25;
+    const float alpha_fast = 0.14;
 #endif
     float fast_alpha_eff = max(alpha_fast, 1.0 / (history.stats.z + 1.0));
     float new_fast_y = mix(prev_fast_y, blend_y, fast_alpha_eff);
@@ -572,17 +580,17 @@ void main() {
 #else
         float n_eff = float(patch_count);
         float k_sig = darkening
-            ? (exact_static ? 2.2 : 2.9)
-            : (exact_static ? 2.6 : 3.4);
+            ? (exact_static ? 3.2 : 3.8)
+            : (exact_static ? 3.5 : 4.2);
         float sigma_band = (k_sig * inversesqrt(n_eff)) * patch_sigma;
         if (darkening) {
-            sigma_band = min(sigma_band, (exact_static ? 0.55 : 0.66) * patch_slow);
+            sigma_band = min(sigma_band, (exact_static ? 0.80 : 0.86) * patch_slow);
         }
         float rel_band = (darkening
-            ? (exact_static ? 0.24 : 0.36)
-            : (exact_static ? 0.28 : 0.42)) * max(patch_fast, patch_slow);
-        const float floor_band = 0.002;
-        float adapt_alpha_max = min(0.75, 0.65 * RTGI_ADAPT_STRENGTH);
+            ? (exact_static ? 0.36 : 0.48)
+            : (exact_static ? 0.42 : 0.54)) * max(patch_fast, patch_slow);
+        const float floor_band = 0.012;
+        float adapt_alpha_max = min(0.55, 0.45 * RTGI_ADAPT_STRENGTH);
 #endif
         coherent_shift = abs(signed_diff) > max(floor_band, rel_band);
         float threshold = max(floor_band, max(rel_band, sigma_band));

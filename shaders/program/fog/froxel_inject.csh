@@ -620,10 +620,11 @@ vec4 froxel_local_emitter_scattering(
                     vec3 delta = vpos - clamp(vpos, lo, hi);
                     float dist_sq = dot(delta, delta);
                     if (dist_sq < FROXEL_EMIT_MAX_DIST_SQ) {
-                        uint cnt = froxel_load_emitter_word(offset + emitter_flatten(child, size));
-                        if (cnt > 0u) {
+                        uint raw_w = froxel_load_emitter_word(offset + emitter_flatten(child, size));
+                        uint flux = (level == 0) ? emitter_leaf_flux_from_word(raw_w) : raw_w;
+                        if (flux > 0u) {
                             float w_fade = clamp01(1.0 - dist_sq * (1.0 / FROXEL_EMIT_MAX_DIST_SQ));
-                            float w = float(cnt) * (0.12 + 0.88 * w_fade)
+                            float w = float(flux) * (0.12 + 0.88 * w_fade)
                                 / (0.65 + max(dist_sq, min_dist_sq));
                             total += w;
                             if (chosen < 0) {
@@ -660,7 +661,7 @@ vec4 froxel_local_emitter_scattering(
         }
 
         int leaf_index = emitter_flatten(coord, emitter_leaf_size);
-        uint leaf_cnt = froxel_load_emitter_word(l0_off + leaf_index);
+        uint leaf_cnt = emitter_leaf_count_from_word(froxel_load_emitter_word(l0_off + leaf_index));
         if (leaf_cnt == 0u) {
             samples_taken++;
             continue;
