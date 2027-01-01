@@ -126,7 +126,8 @@ void main() {
     uint ent_trans = (entityId == 10064) ? 2u : 0u; // slime translucent shadow
     v_ent_flags = ent_skip | ent_trans | ((uint(max(entityId, 0)) & 0xFFFFu) << 16u);
 #else
-    v_ent_flags = 4u | ((uint(max(blockEntityId, 0)) & 0xFFFFu) << 16u);
+    uint be_skip = voxel_emitter_id(material_mask) ? 1u : 0u;
+    v_ent_flags = be_skip | 4u | ((uint(max(blockEntityId, 0)) & 0xFFFFu) << 16u);
 #endif
 #endif
 

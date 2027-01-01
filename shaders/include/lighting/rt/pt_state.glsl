@@ -43,4 +43,32 @@ const float rtgi_reset_invalid = 7.0;
 const float rtgi_reset_first = 8.0;
 const float rtgi_reset_adaptive = 9.0;
 
+// Compact 4-slot coplanar emitter list + smooth 5+ cluster avg_restir_y packed
+// into a single uvec4 (bufferObject.3 dead bank `1 - bank`):
+//   bits [0..27] of xyzw : 28-bit emitter cell keys
+//   bit  31      of xyzw : slot valid bit
+//   bit  28      of x    : many_emitters flag (5+ unique coplanar emitters)
+//   11 bits (x[29..30], y[28..30], z[28..30], w[28..30]): log2 avg_restir_y
+uvec4 bl_pack_4slot_di(uvec4 keys, bool many, float avg_y) {
+    uint qy = (avg_y > 1e-4)
+        ? uint(clamp(round((log2(avg_y) + 13.287712) * 68.0), 1.0, 2047.0))
+        : 0u;
+    uvec4 clean = keys & uvec4(0x8FFFFFFFu);
+    clean.x |= (many ? (1u << 28u) : 0u) | ((qy & 3u) << 29u);
+    clean.y |= ((qy >> 2u) & 7u) << 28u;
+    clean.z |= ((qy >> 5u) & 7u) << 28u;
+    clean.w |= ((qy >> 8u) & 7u) << 28u;
+    return clean;
+}
+
+void bl_unpack_4slot_di(uvec4 packed, out uvec4 keys, out bool many, out float avg_y) {
+    keys = packed & uvec4(0x8FFFFFFFu);
+    many = ((packed.x >> 28u) & 1u) != 0u;
+    uint qy = ((packed.x >> 29u) & 3u)
+        | (((packed.y >> 28u) & 7u) << 2u)
+        | (((packed.z >> 28u) & 7u) << 5u)
+        | (((packed.w >> 28u) & 7u) << 8u);
+    avg_y = (qy > 0u) ? exp2(float(qy) * (1.0 / 68.0) - 13.287712) : 0.0;
+}
+
 #endif

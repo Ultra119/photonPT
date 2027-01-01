@@ -5,9 +5,7 @@ layout(location = 1) out vec2 ambient_history_data; // cloud occluder depth, AO 
 
 /* RENDERTARGETS: 6,14 */
 
-// ------------
-//   Uniforms
-// ------------
+// Uniforms
 
 uniform sampler3D stbn_tex;
 
@@ -32,9 +30,7 @@ uniform float far;
 uniform int frameCounter;
 uniform vec2 taa_offset;
 
-// ------------
-//   Includes
-// ------------
+// Includes
 
 #include "/include/utility/camera_motion.glsl"
 #include "/include/lighting/rt/rtgi_opaque_depth.glsl"
@@ -102,6 +98,43 @@ vec2 gather_ao_history(RtgiGrid grid, ivec2 texel, vec3 view_pos, vec3 scene_pos
         float age = texelFetch(colortex14, tap, 0).y;
         if (weight > 0.0 && age >= 1.0 && age <= ao_max_age) {
             sum += weight * age * vec2(sample_value.r, 1.0);
+        }
+    }
+
+    // Under TAA, subpixel jitter flips half-res anchors across 90-degree corners
+    // and thin edges even when stationary; rescue coplanar history from 3x3
+    // neighbors so corner AO never resets to raw 1-SPP noise.
+    if (sum.y <= 1e-4) {
+        ivec2 center_tap = stationary ? texel : ivec2(round(vec2(base) + fraction));
+        float w_norm = 0.0;
+        vec2 fb_sum = vec2(0.0);
+        int fb_n = 9 + int(frameCounter < -1);
+        for (int k = 0; k < fb_n; ++k) {
+            int dx = (k % 3) - 1;
+            int dy = (k / 3) - 1;
+            if (dx == 0 && dy == 0 && stationary) {
+                continue;
+            }
+            ivec2 tap = center_tap + ivec2(dx, dy);
+            if (!rtgi_in_bounds(tap, grid.gi_active)) {
+                continue;
+            }
+            vec4 sample_value = texelFetch(colortex6, tap, 0);
+            vec3 tap_view;
+            if (!rt_ao_view_pos(sample_value, tap, grid, jitter, gbufferPreviousProjection, tap_view)) {
+                continue;
+            }
+            vec3 tap_normal = previous_rotation * decode_unit_vector(unpack_unorm_2x8(sample_value.a));
+            float gw = rtgi_geometry_weight(tap_view - previous_view, normal, tap_normal, footprint, chord);
+            float age = texelFetch(colortex14, tap, 0).y;
+            if (gw > 0.05 && age >= 1.0 && age <= ao_max_age) {
+                float w = gw / (1.0 + float(dx * dx + dy * dy));
+                fb_sum += w * age * vec2(sample_value.r, 1.0);
+                w_norm += w;
+            }
+        }
+        if (w_norm > 1e-4) {
+            sum = fb_sum / w_norm;
         }
     }
     return sum;

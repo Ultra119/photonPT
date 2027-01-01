@@ -1,6 +1,4 @@
-// Dedicated ReSTIR DI initial + temporal reuse pass (deferred1_c), split out of
-// rtgi_trace.csh so path tracing, GI temporal, and DI temporal each compile with
-// minimal static VGPR pressure and high Wave32 occupancy.
+// Dedicated ReSTIR DI initial and temporal reuse pass (deferred1_c).
 
 #include "/include/global.glsl"
 
@@ -44,6 +42,7 @@ void store_di_reservoir(ivec2 texel, ivec2 target_res, int bank, uvec4 reservoir
 
 #include "/include/lighting/rt/voxel_samplers.glsl"
 
+uniform mat4 gbufferModelView;
 uniform mat4 gbufferModelViewInverse;
 uniform mat4 gbufferProjection;
 uniform mat4 gbufferPreviousModelView;
@@ -61,6 +60,7 @@ uniform int frameCounter;
 #include "/include/lighting/rt/rtgi_restir.glsl"
 
 bool restir_find_previous_tap(
+    ivec2 cur_texel, float cur_linear_z,
     RtgiGrid grid, ivec2 target_res, int bank, uvec4 previous, bool prev_state_ok,
     vec3 scene_pos, vec3 world_normal, uint material,
     out ivec2 best_tap, out vec3 best_prev_world_normal
@@ -77,6 +77,30 @@ bool restir_find_previous_tap(
         && uvec4(target_res, grid.gi_active) == imageLoad(rtgi_frame_state_img, ivec2(2, prev_bank));
     if (!compatible) {
         return false;
+    }
+
+    bool previous_even = prev_bank == 0;
+    bool cam_exact_static = dot(displacement, displacement) < 1e-8
+        && max_of(abs(gbufferModelView[0].xyz - gbufferPreviousModelView[0].xyz)) < 1e-5
+        && max_of(abs(gbufferModelView[1].xyz - gbufferPreviousModelView[1].xyz)) < 1e-5
+        && max_of(abs(gbufferModelView[2].xyz - gbufferPreviousModelView[2].xyz)) < 1e-5;
+    if (cam_exact_static) {
+        uvec4 p_guide = previous_even ? texelFetch(rtgi_guide_even_sampler, cur_texel, 0)
+                                      : texelFetch(rtgi_guide_odd_sampler, cur_texel, 0);
+        float p_d = uintBitsToFloat(p_guide.y);
+        if (rtgi_guide_matches(p_guide, material) && p_d > 0.0) {
+            vec3 tap_world_normal = rtgi_guide_normal(p_guide);
+            float z_tol = max(0.05, 0.03 * cur_linear_z);
+            if ((rtgi_is_foliage(material) || dot(world_normal, tap_world_normal) >= 0.90)
+                && abs(p_d - cur_linear_z) <= z_tol) {
+                best_tap = cur_texel;
+                best_prev_world_normal = tap_world_normal;
+                return true;
+            }
+        }
+        // Under TAA, subpixel jitter shifts by +/-0.5px even on a stationary
+        // camera; fall through to 2x2 reprojection on miss so distant roof
+        // stairs and grass blades keep M=28 instead of resetting to M=2.
     }
 
     vec3 previous_view = transform(gbufferPreviousModelView, scene_pos + displacement);
@@ -100,7 +124,11 @@ bool restir_find_previous_tap(
     float max_chord = min(6.0, 0.10 + 2.5 * footprint / grazing);
     bool is_foliage = rtgi_is_foliage(material);
 
-    bool previous_even = prev_bank == 0;
+    vec2 p_inv_proj = vec2(rcp(gbufferPreviousProjection[0].x), rcp(gbufferPreviousProjection[1].y));
+    vec2 p_ndc_scale = 2.0 * rcp(vec2(grid.full_size) * taau_render_scale);
+    vec2 p_ndc_base = (vec2(0.5) - previous_jitter) * p_ndc_scale - 1.0
+        + vec2(gbufferPreviousProjection[2].x, gbufferPreviousProjection[2].y);
+
     float best_w = 0.0;
 
     for (int y = 0; y <= 1; ++y) {
@@ -113,13 +141,16 @@ bool restir_find_previous_tap(
             }
             uvec4 p_guide = previous_even ? texelFetch(rtgi_guide_even_sampler, tap, 0)
                                           : texelFetch(rtgi_guide_odd_sampler, tap, 0);
-            vec3 p_view = vec3(0.0);
-            if (!rtgi_guide_matches(p_guide, material)
-                || !rtgi_view_from_guide(p_guide, grid.full_size, previous_jitter,
-                                         gbufferPreviousProjection, p_view)) {
+            float p_d = uintBitsToFloat(p_guide.y);
+            if (!rtgi_guide_matches(p_guide, material) || !(p_d > 0.0)) {
                 continue;
             }
             vec3 tap_world_normal = rtgi_guide_normal(p_guide);
+            if (!is_foliage && dot(world_normal, tap_world_normal) < 0.85) {
+                continue;
+            }
+            vec2 p_px = vec2(p_guide.x & 65535u, p_guide.x >> 16u);
+            vec3 p_view = vec3((p_px * p_ndc_scale + p_ndc_base) * p_inv_proj, -1.0) * p_d;
             vec3 tap_view_normal = mat3(gbufferPreviousModelView) * tap_world_normal;
             w *= is_foliage
                 ? rtgi_foliage_weight(p_view - previous_view, prev_normal_view,
@@ -138,8 +169,8 @@ bool restir_find_previous_tap(
 
 RestirReservoir restir_temporal_reuse(
     bool prev_found, ivec2 best_tap, ivec2 target_res, uint prev_norm_p, int prev_bank,
-    vec3 origin, uint norm_p, uvec4 initial_p, uint seed, bool two_sided,
-    inout bool emitter_removed, out uint prev_bounce_witness_p
+    vec3 origin, uint norm_p, uvec4 initial_p, uint seed, bool two_sided, bool start_is_air,
+    bool borrowed_spatial, inout bool emitter_removed, out uint prev_bounce_witness_p
 ) {
     prev_bounce_witness_p = 0u;
     if (!prev_found) {
@@ -173,28 +204,26 @@ RestirReservoir restir_temporal_reuse(
             && !emitter_index_member(texelFetch(voxel_sampler, shifted_prev.cell, 0).r)) {
             emitter_removed = true;
         }
-        uint b_id;
-        vec3 em, lnorm, delta;
-        float dist_sq, cx, cy;
         vec3 wn_eval = rtgi_guide_normal(uvec4(0u, 0u, norm_p, 0u));
-        if (restir_eval_geometry(voxel_sampler, origin, wn_eval, shifted_prev,
-                                 two_sided, b_id, em, lnorm, delta, dist_sq, cx, cy)) {
-            float cand_p0 = restir_target_pdf_from_geom(em, cx, cy, dist_sq);
-            if (cand_p0 > 0.0) {
-                prev_vis = restir_trace_visibility_tinted(
-                    voxel_sampler, origin, shifted_prev.cell, lnorm, delta, dist_sq
-                );
-                if (prev_vis > 0) {
-                    p0_of_1 = cand_p0;
-                }
+        vec4 cand_dp = restir_eval_cand_pdf_delta(
+            voxel_sampler, origin, wn_eval, shifted_prev, two_sided
+        );
+        if (cand_dp.w > 0.0) {
+            prev_vis = restir_trace_visibility_tinted(
+                voxel_sampler, origin, shifted_prev.cell,
+                cand_dp.xyz, dot(cand_dp.xyz, cand_dp.xyz), start_is_air
+            );
+            if (prev_vis > 0) {
+                p0_of_1 = cand_dp.w;
             }
         }
     }
 
     // Re-unpack prev and initial reservoirs after prev visibility DDA.
     prev = restir_unpack(packed_prev);
-    prev.count = min(prev.count, restir_temporal_cap);
+    prev.count = min(prev.count, borrowed_spatial ? 6u : restir_temporal_cap);
     prev.sample_data.cell -= grid_shift;
+
     RestirReservoir initial = restir_unpack(initial_p);
     RestirReservoir combined = restir_empty_reservoir();
     float m0_count = float(initial.count);
@@ -206,8 +235,10 @@ RestirReservoir restir_temporal_reuse(
         float p0_of_0 = initial.target_pdf;
         float p1_of_0 = dot(best_prev_world_normal, world_normal) > 0.9999
             ? p0_of_0
-            : restir_target_pdf(voxel_sampler, origin, best_prev_world_normal,
-                                initial.sample_data, two_sided);
+            : restir_eval_cand_pdf_delta(
+                voxel_sampler, origin, best_prev_world_normal,
+                initial.sample_data, two_sided
+            ).w;
         float m0 = (m0_count * p0_of_0) / max(m0_count * p0_of_0 + m1_count * p1_of_0, 1e-20);
         float w0 = m0 * p0_of_0 * initial.weight;
         if (restir_update(combined, initial.sample_data, w0, p0_of_0, random_dimension(seed, 0))) {
@@ -276,6 +307,9 @@ void main() {
     uvec4 guide = even ? imageLoad(rtgi_guide_even_img, texel)
                        : imageLoad(rtgi_guide_odd_img, texel);
     if ((guide.w & rtgi_guide_covered) == 0u || (guide.w & rtgi_guide_raw_valid) == 0u) {
+        if (has_emitters) {
+            store_di_reservoir(texel, target_res, bank, uvec4(0u));
+        }
         return;
     }
 
@@ -287,32 +321,168 @@ void main() {
 
     vec3 view_pos;
     if (!rtgi_view_from_guide(guide, grid.full_size, jitter, gbufferProjection, view_pos)) {
+        if (has_emitters) {
+            store_di_reservoir(texel, target_res, bank, uvec4(0u));
+        }
         return;
     }
     vec3 scene_pos = transform(gbufferModelViewInverse, view_pos);
     vec3 voxel_pos = scene_to_voxel_space(scene_pos);
     if (any(lessThan(voxel_pos, vec3(0.0))) || any(greaterThanEqual(voxel_pos, rt_voxel_size_f))) {
+        if (has_emitters) {
+            store_di_reservoir(texel, target_res, bank, uvec4(0u));
+        }
         return;
     }
 
     uint pixel_key = guide.x;
     uint norm_p = guide.z;
+    float cur_linear_z = uintBitsToFloat(guide.y);
     vec3 world_normal = rtgi_guide_normal(guide);
     uint material = rtgi_guide_material(guide);
     bool two_sided = rtgi_is_foliage(material);
-    vec3 origin = rtgi_receiver_origin(voxel_sampler, voxel_pos, world_normal, material);
+
+#if INFO <= 3 && (defined RTGI_RESTIR_GI || defined RTGI_WORLD_CACHE) && GI_DEBUG != GI_DEBUG_EMITTER
+    // 4-phase hold for already-lit, converged (M >= 24) stationary half-res tiles;
+    // empty, shadowed, and unconverged pixels run at full rate.
+    uint wg_phase = (gl_WorkGroupID.x & 1u) | ((gl_WorkGroupID.y & 1u) << 1u);
+    if (has_emitters && prev_any_emitter_seen && prev_state_ok
+        && wg_phase != (uint(frameCounter) & 3u)) {
+        vec3 disp0 = camera_delta();
+        bool cam_static0 = dot(disp0, disp0) < 1e-8
+            && max_of(abs(gbufferModelView[0].xyz - gbufferPreviousModelView[0].xyz)) < 1e-5
+            && max_of(abs(gbufferModelView[1].xyz - gbufferPreviousModelView[1].xyz)) < 1e-5
+            && max_of(abs(gbufferModelView[2].xyz - gbufferPreviousModelView[2].xyz)) < 1e-5
+            && uvec4(grid.full_size, grid.full_active) == imageLoad(rtgi_frame_state_img, ivec2(1, prev_bank))
+            && uvec4(target_res, grid.gi_active) == imageLoad(rtgi_frame_state_img, ivec2(2, prev_bank));
+        if (cam_static0) {
+            uvec4 p_guide = (prev_bank == 0) ? texelFetch(rtgi_guide_even_sampler, texel, 0)
+                                             : texelFetch(rtgi_guide_odd_sampler, texel, 0);
+            float p_d = uintBitsToFloat(p_guide.y);
+            if (rtgi_guide_matches(p_guide, material) && p_d > 0.0
+                && abs(p_d - cur_linear_z) <= max(0.05, 0.03 * cur_linear_z)
+                && (two_sided || dot(world_normal, rtgi_guide_normal(p_guide)) >= 0.90)) {
+                uvec4 p_res = load_di_reservoir(texel, target_res, prev_bank);
+                uint p_cnt = (p_res.y >> 20u) & 2047u;
+                if ((p_res.x >> 31u) != 0u && p_cnt >= 24u) {
+                    bool still_valid = true;
+                    bool hold_removed = false;
+                    if ((p_res.x >> 31u) != 0u) {
+                        ivec3 p_cell = ivec3(
+                            int(p_res.x & 1023u),
+                            int((p_res.x >> 10u) & 255u),
+                            int((p_res.x >> 18u) & 1023u)
+                        );
+                        if (!is_inside_voxel_grid(p_cell)
+                            || !emitter_index_member(texelFetch(voxel_sampler, p_cell, 0).r)) {
+                            still_valid = false;
+                            hold_removed = true;
+                        }
+                    } else if ((p_res.x & restir_bounce_witness_bit) != 0u) {
+                        ivec3 w_cell = ivec3(
+                            int(p_res.x & 1023u),
+                            int((p_res.x >> 10u) & 255u),
+                            int((p_res.x >> 18u) & 1023u)
+                        );
+                        if (!is_inside_voxel_grid(w_cell)
+                            || !emitter_index_member(texelFetch(voxel_sampler, w_cell, 0).r)) {
+                            still_valid = false;
+                            hold_removed = true;
+                        }
+                    }
+                    if (still_valid) {
+                        store_di_reservoir(texel, target_res, bank, p_res);
+                        if ((p_res.x >> 31u) != 0u
+                            && imageLoad(rtgi_frame_state_img, ivec2(3, bank)).x != uint(frameCounter)) {
+                            imageStore(rtgi_frame_state_img, ivec2(3, bank),
+                                       uvec4(uint(frameCounter), rtgi_frame_tag, 0u, 0u));
+                        }
+                        if ((p_res.x & restir_bounce_witness_bit) != 0u
+                            && imageLoad(rtgi_frame_state_img, ivec2(4, bank)).x != uint(frameCounter)) {
+                            imageStore(rtgi_frame_state_img, ivec2(4, bank),
+                                       uvec4(uint(frameCounter), rtgi_frame_tag, 0u, 0u));
+                        }
+                        return;
+                    } else if (hold_removed) {
+                        guide.w |= rtgi_guide_emitter_changed;
+                        if (even) {
+                            imageStore(rtgi_guide_even_img, texel, guide);
+                        } else {
+                            imageStore(rtgi_guide_odd_img, texel, guide);
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
+
+    vec4 origin_air = rtgi_receiver_origin_air(voxel_sampler, voxel_pos, world_normal, material);
+    vec3 origin = origin_air.xyz;
+    bool start_is_air = origin_air.w > 0.5;
 
     uint seed = lowbias32(pixel_key) ^ lowbias32(uint(frameCounter) + 0xc2b2ae35u);
 
     ivec2 prev_tap = ivec2(-1);
     vec3 prev_world_normal = world_normal;
     bool prev_found = prev_any_emitter_seen && restir_find_previous_tap(
-        grid, target_res, bank, prev_hdr, prev_state_ok,
+        texel, cur_linear_z, grid, target_res, bank, prev_hdr, prev_state_ok,
         scene_pos, world_normal, material, prev_tap, prev_world_normal
     );
-    // Pack texel, prev_tap, and prev_world_normal across restir_sample_initial.
+    bool borrowed_spatial = false;
+#if INFO <= 3 && (defined RTGI_RESTIR_GI || defined RTGI_WORLD_CACHE) && GI_DEBUG != GI_DEBUG_EMITTER
+    // Spatial-temporal emitter propagation for distant/weak/empty half-res pixels;
+    // borrows a coplanar lit neighbor verified by visibility at origin.
+    if (has_emitters && prev_found) {
+        uvec4 p_cur = load_di_reservoir(prev_tap, target_res, prev_bank);
+        bool p_empty = (p_cur.x >> 31u) == 0u;
+        float cur_pdf = p_empty ? 0.0 : uintBitsToFloat(p_cur.w);
+        if (p_empty || (cur_pdf < 0.05 && (((texel.x + texel.y + frameCounter) & 1) == 0))) {
+            bool prev_even = (prev_bank == 0);
+            int rot = (frameCounter + (texel.x ^ texel.y)) & 3;
+            float z_tol = max(0.08, 0.05 * cur_linear_z);
+            float best_npdf = max(cur_pdf * 2.5, 1e-6);
+            for (int si = 0; si < 2; ++si) {
+                int r = (si == 0) ? 2 : 5;
+                ivec2 off = (rot == 0) ? ivec2(r, 0)
+                    : ((rot == 1) ? ivec2(-r, 0) : ((rot == 2) ? ivec2(0, r) : ivec2(0, -r)));
+                ivec2 nb = prev_tap + off;
+                if (!rtgi_in_bounds(nb, grid.gi_active)) {
+                    continue;
+                }
+                uvec4 nb_res = load_di_reservoir(nb, target_res, prev_bank);
+                if ((nb_res.x >> 31u) == 0u) {
+                    continue;
+                }
+                float nb_pdf = uintBitsToFloat(nb_res.w);
+                if (!(nb_pdf > best_npdf)) {
+                    continue;
+                }
+                uvec4 nb_g = prev_even ? texelFetch(rtgi_guide_even_sampler, nb, 0)
+                                       : texelFetch(rtgi_guide_odd_sampler, nb, 0);
+                float nb_d = uintBitsToFloat(nb_g.y);
+                if (!rtgi_guide_matches(nb_g, material) || !(nb_d > 0.0)
+                    || abs(nb_d - cur_linear_z) > z_tol) {
+                    continue;
+                }
+                vec3 nb_wn = rtgi_guide_normal(nb_g);
+                if (!two_sided && dot(world_normal, nb_wn) < 0.90) {
+                    continue;
+                }
+                best_npdf = nb_pdf;
+                prev_tap = nb;
+                prev_world_normal = nb_wn;
+                borrowed_spatial = true;
+            }
+        }
+    }
+#endif
+    // Pack texel, prev_tap (borrowed flag in bit 30), and prev_world_normal across restir_sample_initial.
     uint texel_p = uint(texel.x) | (uint(texel.y) << 16u);
-    uint prev_tap_p = prev_found ? (uint(prev_tap.x) | (uint(prev_tap.y) << 16u)) : 0xFFFFFFFFu;
+    uint prev_tap_p = prev_found
+        ? ((uint(prev_tap.x) & 16383u) | ((uint(prev_tap.y) & 16383u) << 14u)
+           | (borrowed_spatial ? (1u << 30u) : 0u))
+        : 0xFFFFFFFFu;
     uint prev_norm_p = packUnorm2x16(encode_unit_vector(prev_world_normal));
 
     bool emitter_removed = false;
@@ -321,17 +491,42 @@ void main() {
 
     uvec4 initial_p = uvec4(0u);
     if (has_emitters) {
-        initial_p = restir_sample_initial_packed(
-            voxel_sampler, origin, world_normal, lowbias32(seed ^ 0x85ebca77u),
-            two_sided, di_candidates
-        );
+        int cand_n = di_candidates;
+#if INFO <= 3
+        // Already-lit, fully converged half-res pixels (>= 24 frames) only need
+        // 2 fresh RIS candidates per frame; empty/distant/disoccluded pixels keep
+        // full 4 candidates for convergence.
+        if (prev_any_emitter_seen && prev_tap_p != 0xFFFFFFFFu && (prev_tap_p & (1u << 30u)) == 0u && cand_n > 2) {
+            ivec2 pt_chk = ivec2(int(prev_tap_p & 16383u), int((prev_tap_p >> 14u) & 16383u));
+            uvec4 prev_chk = load_di_reservoir(pt_chk, target_res, prev_bank);
+            uint p_cnt = (prev_chk.y >> 20u) & 2047u;
+            if ((prev_chk.x >> 31u) != 0u && p_cnt >= 24u) {
+                cand_n = 2;
+            }
+        }
+#endif
+        // On freshly disoccluded screen edges,
+        // retry once if the first RIS winner was occluded so sharp camera turns
+        // populate visible emitters on Frame 1 instead of leaving empty 16x8 tiles.
+        int max_attempts = (prev_tap_p == 0xFFFFFFFFu && cand_n >= 2) ? 2 : 1;
+        for (int att = 0; att < max_attempts; ++att) {
+            uint att_seed = lowbias32(seed ^ (att == 0 ? 0x85ebca77u : 0x27d4eb2du));
+            initial_p = restir_sample_initial_packed(
+                voxel_sampler, origin, world_normal, att_seed,
+                two_sided, cand_n, start_is_air
+            );
+            if ((initial_p.x >> 31u) != 0u) {
+                break;
+            }
+        }
     }
     if (prev_any_emitter_seen && prev_tap_p != 0xFFFFFFFFu) {
-        ivec2 pt = ivec2(int(prev_tap_p & 65535u), int(prev_tap_p >> 16u));
+        ivec2 pt = ivec2(int(prev_tap_p & 16383u), int((prev_tap_p >> 14u) & 16383u));
+        bool was_borrowed = (prev_tap_p & (1u << 30u)) != 0u;
         RestirReservoir temporal_res = restir_temporal_reuse(
             true, pt, target_res, prev_norm_p, prev_bank,
-            origin, norm_p, initial_p, lowbias32(seed ^ 0xc2b2ae3du), two_sided,
-            emitter_removed, prev_bounce_witness_p
+            origin, norm_p, initial_p, lowbias32(seed ^ 0xc2b2ae3du), two_sided, start_is_air,
+            was_borrowed, emitter_removed, prev_bounce_witness_p
         );
         packed_reservoir = has_emitters ? restir_pack(temporal_res) : uvec4(0u);
     } else {

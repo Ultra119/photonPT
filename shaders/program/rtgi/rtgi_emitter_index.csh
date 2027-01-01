@@ -39,6 +39,9 @@ shared uint word_counts[16];
 // True when all 6 flush faces are buried by adjacent cubes or emitter boxes
 // (matches voxel_occludes_emitter_face in rtgi_emitters.glsl).
 bool emitter_cell_buried(ivec3 cell, EmitterBox box) {
+    if (!emitter_box_is_full_cube(box)) {
+        return false;
+    }
     const ivec3 offs[6] = ivec3[6](
         ivec3(1, 0, 0), ivec3(-1, 0, 0),
         ivec3(0, 1, 0), ivec3(0, -1, 0),

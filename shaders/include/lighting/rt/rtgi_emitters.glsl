@@ -221,6 +221,7 @@ EmitterSelection select_voxel_emitter_global(
     int offset = emitter_level_offset(EMITTER_ROOT_LEVEL);
     float reach_sq = sqr(max_distance + voxel_endpoint_epsilon);
     bvec3 pos_normal = greaterThanEqual(normal, vec3(0.0));
+    bool ok = true;
     for (int level = EMITTER_ROOT_LEVEL - 1; level >= 0; --level) {
         ivec3 size = emitter_level_size(level);
         offset -= size.x * size.y * size.z;
@@ -274,37 +275,38 @@ EmitterSelection select_voxel_emitter_global(
             }
         }
         if (chosen < 0 || total <= 0.0 || chosen_w <= 0.0) {
-            return result;
+            ok = false;
+            break;
         }
         probability *= chosen_w / total;
         leaf = first + ivec3(chosen & 1, (chosen >> 1) & 1, chosen >> 2);
     }
 
-    int leaf_index = emitter_flatten(leaf, emitter_leaf_size);
-    uint count = load_emitter_word(offset + leaf_index);
-    int first_word = leaf_index * emitter_mask_words;
-    if (count == 0u) {
-        return result;
-    }
-
-    if (query) {
-        int bit = emitter_flatten(target & 7, ivec3(8));
-        uint mask = load_emitter_word(first_word + (bit >> 5));
-        if ((mask & (1u << (bit & 31))) != 0u) {
-            result = EmitterSelection(target, probability / float(count));
+    if (ok) {
+        int leaf_index = emitter_flatten(leaf, emitter_leaf_size);
+        uint count = load_emitter_word(offset + leaf_index);
+        if (count > 0u) {
+            if (query) {
+                int first_word = leaf_index * emitter_mask_words;
+                int bit = emitter_flatten(target & 7, ivec3(8));
+                uint mask = load_emitter_word(first_word + (bit >> 5));
+                if ((mask & (1u << (bit & 31))) != 0u) {
+                    result = EmitterSelection(target, probability / float(count));
+                }
+            } else {
+                ivec3 cell = sample_emitter_in_leaf(leaf, count, seed, EMITTER_ROOT_LEVEL);
+                if (cell.x >= 0) {
+                    result = EmitterSelection(cell, probability / float(count));
+                }
+            }
         }
-        return result;
-    }
-
-    ivec3 cell = sample_emitter_in_leaf(leaf, count, seed, EMITTER_ROOT_LEVEL);
-    if (cell.x >= 0) {
-        result = EmitterSelection(cell, probability / float(count));
     }
     return result;
 }
 
 // Sample with a prebuilt EmitterLocalCache, pinning cached local p_global and
 // converging local-query + global-sample lanes into one lockstep octree walk.
+// Single-exit to keep control flow clean across compilers.
 EmitterSelection select_voxel_emitter_sampled(
     vec3 origin, vec3 normal, uint seed, float max_distance, EmitterLocalCache lcache,
     float branch_u, inout ivec3 last_local_cell, inout float last_local_g_pmf
@@ -315,6 +317,7 @@ EmitterSelection select_voxel_emitter_sampled(
     float p_local = 0.0;
     float g_pmf = 0.0;
     bool need_global = true;
+    bool ok = true;
 
     if (take_local) {
         ivec3 l1_size = emitter_level_size(1);
@@ -351,21 +354,21 @@ EmitterSelection select_voxel_emitter_sampled(
                 }
             }
         }
-        if (chosen_p.x < 0 || chosen_cnt == 0u) {
-            return result;
+        if (chosen_p.x >= 0 && chosen_cnt > 0u) {
+            cell = sample_emitter_in_l1(chosen_p, chosen_cnt, seed, EMITTER_ROOT_LEVEL + 12);
         }
-        cell = sample_emitter_in_l1(chosen_p, chosen_cnt, seed, EMITTER_ROOT_LEVEL + 12);
-        if (cell.x < 0) {
-            return result;
-        }
-        p_local = chosen_prob / float(chosen_cnt);
-        if (cell == last_local_cell) {
-            g_pmf = last_local_g_pmf;
-            need_global = false;
+        if (cell.x >= 0) {
+            p_local = chosen_prob / float(chosen_cnt);
+            if (cell == last_local_cell) {
+                g_pmf = last_local_g_pmf;
+                need_global = false;
+            }
+        } else {
+            ok = false;
         }
     }
 
-    if (need_global) {
+    if (ok && need_global) {
         EmitterSelection g = select_voxel_emitter_global(
             origin, normal, take_local ? 0u : seed, cell, max_distance
         );
@@ -373,17 +376,19 @@ EmitterSelection select_voxel_emitter_sampled(
             g_pmf = g.pmf;
             last_local_cell = cell;
             last_local_g_pmf = g_pmf;
-        } else {
-            if (g.pmf <= 0.0) {
-                return result;
-            }
+        } else if (g.pmf > 0.0) {
             cell = g.cell;
             g_pmf = g.pmf;
             p_local = emitter_local_cell_pmf(cell, lcache, origin, normal, max_distance);
+        } else {
+            ok = false;
         }
     }
 
-    return EmitterSelection(cell, (1.0 - lcache.alpha) * g_pmf + lcache.alpha * p_local);
+    if (ok) {
+        result = EmitterSelection(cell, (1.0 - lcache.alpha) * g_pmf + lcache.alpha * p_local);
+    }
+    return result;
 }
 
 // Query exact defensive-mixture PMF p(target) = (1 - alpha) * p_global + alpha * p_local
@@ -412,10 +417,9 @@ vec3 emitter_facing_sides(EmitterBox box, vec3 origin) {
     return vec3(greaterThan(origin, box.hi)) - vec3(lessThan(origin, box.lo));
 }
 
-vec3 emitter_exposed_sides(
-    usampler3D grid, ivec3 cell, uint block_id, EmitterBox box, vec3 origin
+vec3 emitter_exposed_sides_from_facing(
+    usampler3D grid, ivec3 cell, uint block_id, EmitterBox box, vec3 sides
 ) {
-    vec3 sides = emitter_facing_sides(box, origin - vec3(cell));
     if (sides.x != 0.0
         && voxel_occludes_emitter_face(grid, cell + ivec3(int(sides.x), 0, 0), block_id, 0, sides.x, box)) {
         sides.x = 0.0;
@@ -429,6 +433,14 @@ vec3 emitter_exposed_sides(
         sides.z = 0.0;
     }
     return sides;
+}
+
+vec3 emitter_exposed_sides(
+    usampler3D grid, ivec3 cell, uint block_id, EmitterBox box, vec3 origin
+) {
+    return emitter_exposed_sides_from_facing(
+        grid, cell, block_id, box, emitter_facing_sides(box, origin - vec3(cell))
+    );
 }
 
 float emitter_solid_angle_pdf(float pmf, float area_pdf_inv, float distance_sq, float cosine) {

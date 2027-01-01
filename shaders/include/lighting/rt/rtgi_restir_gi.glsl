@@ -5,15 +5,16 @@
 #include "voxel_dda.glsl"
 #include "rtgi_surface.glsl"
 
-const uint restir_gi_temporal_cap = 6u;
-const int restir_gi_spatial_neighbors = 4;
+const uint restir_gi_temporal_cap = 24u;
+const int restir_gi_spatial_neighbors = 20;
 
 // Two-bank race-free decoupled temporal/spatial layout in bufferObject.0:
 //   bank 0: persistent temporal-only history written by deferred1_e, read by next deferred1_b
 //   bank 1: transient temporal output written by deferred1_b, read by current deferred1_e
 // Keeping bank 0 strictly temporal-only (Ouyang 2021 / GRIS) eliminates both
 // multi-frame spatial random-walk blobs and the 90-degree corner m_c = 1.0
-// feedback attractor while low temporal_cap = 6 prevents per-pixel lock-in.
+// feedback attractor, while temporal_cap = 24 paired with 20-tap spatial reuse
+// lifts M_eff to ~504 so sparse high-contrast 2nd-bounce light converges cleanly.
 const int restir_gi_history_bank = 0;
 const int restir_gi_temporal_bank = 1;
 
@@ -265,7 +266,7 @@ bool restir_gi_temporal_eligible(
 // Returns 0 when the shift is symmetrically rejected near concave corners or
 // grazing receiver/hit angles where Jacobian or cos_dst/cos_src would spike.
 // Returns vec2(jacobian, dst_cos_r); x == 0.0 on rejection.
-// Return by value to avoid SPIR-V loop OpPhi register bloat.
+// Return by value to keep loop-carried state minimal.
 vec2 restir_gi_shift_jacobian_pair(
     vec3 src_origin, vec3 src_normal, vec3 dst_origin, vec3 dst_normal, RestirGiSample s,
     bool two_sided
@@ -369,7 +370,7 @@ uint restir_gi_trace_visibility_packed(
     }
     // Single unified DDA call so env (sky) and surface lanes inside a mixed
     // Wave32 march in lockstep instead of serializing two inlined DDA loops.
-    VoxelHit hit = trace_voxel_segment(grid, origin, dir, seg_end, voxel_ray_visibility);
+    VoxelHit hit = trace_voxel_segment(grid, origin, dir, seg_end, voxel_ray_visibility_gi);
     if (hit.status == voxel_distance_limit || (is_env && hit.status == voxel_volume_exit)) {
         return (1u << 31u) | (packUnorm4x8(vec4(clamp01(hit.transmittance), 0.0)) & 0x00FFFFFFu);
     }
